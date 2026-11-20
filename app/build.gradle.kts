@@ -123,6 +123,7 @@ roborazzi {
 
 dependencies {
     implementation(libs.androidx.core.ktx)
+    implementation(libs.zxing.core) // QR code for the Send-to-CLA setup (Settings)
     implementation(libs.androidx.activity.compose)
 
     implementation(platform(libs.compose.bom))

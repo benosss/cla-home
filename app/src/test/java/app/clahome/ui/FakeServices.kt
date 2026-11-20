@@ -13,6 +13,10 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.compose.ui.graphics.asImageBitmap
+import app.clahome.core.RelayState
+import app.clahome.core.RelayStatus
+import app.clahome.core.SendToCarRelay
+import app.clahome.core.SharedRoute
 import app.clahome.core.AppEnvironment
 import app.clahome.core.AppServices
 import app.clahome.core.CallLogEntry
@@ -165,6 +169,13 @@ internal class FakeServices(context: Context) : AppServices {
     }
     override val nextTurn = object : NextTurnSource {
         override val nextTurn = turn
+    }
+    val relayStatus = MutableStateFlow(RelayStatus(RelayState.LISTENING))
+    override val sendToCar = object : SendToCarRelay {
+        override val status = relayStatus
+        override val lastRoute = MutableStateFlow<SharedRoute?>(null)
+        // Fake URL only: the real topic is a secret and must never appear in tests or screenshots.
+        override fun publishUrl(): String? = "https://ntfy.sh/example-topic-for-screenshots"
     }
     override val navigator = NavigatorImpl()
 

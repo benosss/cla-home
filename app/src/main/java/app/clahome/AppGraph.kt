@@ -12,6 +12,7 @@ import app.clahome.core.CallState
 import app.clahome.core.CallSource
 import app.clahome.core.CarDataSource
 import app.clahome.core.ConnectivityProvider
+import app.clahome.core.SendToCarRelay
 import app.clahome.core.DrivingStateProvider
 import app.clahome.core.InputRouter
 import app.clahome.core.InputSource
@@ -93,6 +94,7 @@ class AppGraph(context: Context) : AppServices {
     override val weather: WeatherProvider by lazy { SystemModule.weatherProvider(this) }
     override val waze: WazeHost by lazy { SystemModule.wazeHost(this) }
     override val nextTurn: NextTurnSource by lazy { SystemModule.nextTurnSource(this) }
+    override val sendToCar: SendToCarRelay by lazy { SystemModule.sendToCarRelay(this) }
 
     // ui/
     override val navigator: Navigator by lazy { UiModule.navigator(this) }

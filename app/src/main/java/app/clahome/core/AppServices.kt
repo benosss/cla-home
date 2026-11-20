@@ -40,6 +40,7 @@ interface AppServices {
     val weather: WeatherProvider
     val waze: WazeHost
     val nextTurn: NextTurnSource
+    val sendToCar: SendToCarRelay
 
     // ui/
     val navigator: Navigator
