@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    OPTIONAL. Pushed to /system/etc/permissions/clahome-multidisplay.xml by `deploy/install.sh --multidisplay`
+    only when the ROM doesn't already declare the feature; removed by deploy/rollback.sh.
+
+    AOSP 9 lets an app launch activities onto its own virtual display (android.app.ActivityView, the embedded
+    Waze panel) only when this software feature is declared; otherwise ActivityManager ignores the launch display
+    and Waze would open full screen. It is a software flag for code that ships in every Android 9 build
+    (handheld_core_hardware.xml declares it on most devices).
+-->
+<permissions>
+    <feature name="android.software.activities_on_secondary_displays" />
+</permissions>
