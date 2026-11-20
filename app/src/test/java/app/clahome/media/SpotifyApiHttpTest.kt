@@ -1,0 +1,118 @@
+package app.clahome.media
+
+import app.clahome.media.spotify.ApiResult
+import app.clahome.media.spotify.OkHttpSpotifyApi
+import app.clahome.media.spotify.SpotifyTokens
+import app.clahome.media.spotify.TokenStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.test.runTest
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+/** The HTTP layer: status mapping, token refresh, request shapes (MockWebServer, no real network). */
+class SpotifyApiHttpTest {
+
+    private val server = MockWebServer()
+    private var wall = 1_000_000L
+
+    private class MemoryStore(var tokens: SpotifyTokens?) : TokenStore {
+        override fun load() = tokens
+        override fun save(tokens: SpotifyTokens) { this.tokens = tokens }
+        override fun clear() { tokens = null }
+    }
+
+    @Before fun setUp() = server.start()
+
+    @After fun tearDown() = server.shutdown()
+
+    private fun api(store: TokenStore) = OkHttpSpotifyApi(
+        clientId = "test-client",
+        tokens = store,
+        io = Dispatchers.IO,
+        wallClock = { wall },
+        apiBase = server.url("/v1/"),
+        tokenUrl = server.url("/api/token"),
+    )
+
+    private fun valid() = MemoryStore(SpotifyTokens("access-1", "refresh-1", wall + 3_600_000))
+
+    @Test
+    fun noContentMeansNothingPlaying() = runTest {
+        server.enqueue(MockResponse().setResponseCode(204))
+        val r = api(valid()).player()
+        assertEquals(ApiResult.Ok(null), r)
+        assertEquals("Bearer access-1", server.takeRequest().getHeader("Authorization"))
+    }
+
+    @Test
+    fun parsesPlayerAndDevices() = runTest {
+        server.enqueue(MockResponse().setBody("""{"device":{"id":"p","name":"iPhone","type":"Smartphone","is_active":true},"is_playing":true,"x":1}"""))
+        server.enqueue(MockResponse().setBody("""{"devices":[{"id":"u","name":"8227L","type":"Smartphone","is_active":false}]}"""))
+        val a = api(valid())
+        val p = (a.player() as ApiResult.Ok).value!!
+        assertTrue(p.isPlaying)
+        assertEquals("p", p.device?.id)
+        assertEquals("8227L", (a.devices() as ApiResult.Ok).value.single().name)
+    }
+
+    @Test
+    fun transferSendsDeviceIdsAndPlay() = runTest {
+        server.enqueue(MockResponse().setResponseCode(204))
+        assertEquals(ApiResult.Ok(Unit), api(valid()).transfer("unit"))
+        val req = server.takeRequest()
+        assertEquals("PUT", req.method)
+        assertEquals("/v1/me/player", req.path)
+        assertEquals("""{"device_ids":["unit"],"play":true}""", req.body.readUtf8())
+    }
+
+    @Test
+    fun rateLimitCarriesRetryAfter() = runTest {
+        server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "7"))
+        assertEquals(ApiResult.Http(429, 7), api(valid()).player())
+    }
+
+    @Test
+    fun refreshesAnExpiredTokenBeforeCalling() = runTest {
+        val store = MemoryStore(SpotifyTokens("old", "refresh-1", wall - 1))
+        server.enqueue(MockResponse().setBody("""{"access_token":"new","expires_in":3600}"""))
+        server.enqueue(MockResponse().setResponseCode(204))
+        assertEquals(ApiResult.Ok(null), api(store).player())
+        val tokenReq = server.takeRequest()
+        assertEquals("/api/token", tokenReq.path)
+        val form = tokenReq.body.readUtf8()
+        assertTrue(form.contains("grant_type=refresh_token"))
+        assertTrue(form.contains("client_id=test-client"))
+        assertEquals("Bearer new", server.takeRequest().getHeader("Authorization"))
+        assertEquals("refresh-1", store.tokens!!.refreshToken) // kept when Spotify doesn't rotate it
+    }
+
+    @Test
+    fun retriesOnceAfter401WithARefreshedToken() = runTest {
+        val store = valid()
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(MockResponse().setBody("""{"access_token":"new","expires_in":3600,"refresh_token":"refresh-2"}"""))
+        server.enqueue(MockResponse().setResponseCode(204))
+        assertEquals(ApiResult.Ok(null), api(store).player())
+        assertEquals("refresh-2", store.tokens!!.refreshToken)
+    }
+
+    @Test
+    fun revokedRefreshTokenSignsOut() = runTest {
+        val store = MemoryStore(SpotifyTokens("old", "revoked", wall - 1))
+        server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":"invalid_grant"}"""))
+        assertEquals(ApiResult.Http(400), api(store).player())
+        assertNull(store.tokens)
+        assertEquals(ApiResult.SignedOut, api(store).player())
+    }
+
+    @Test
+    fun tokensNeverAppearInToString() {
+        assertTrue("access" !in SpotifyTokens("access-secret", "refresh-secret", 0).toString().substringBefore("expires"))
+    }
+}

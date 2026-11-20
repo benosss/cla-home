@@ -21,3 +21,6 @@ secrets.properties
 
 # local reference material (decompiled stock firmware, device logs) — never commit
 reference/
+
+# device backups made by deploy/install.sh
+deploy/backups/

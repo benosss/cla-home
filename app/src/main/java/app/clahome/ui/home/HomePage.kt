@@ -1,0 +1,384 @@
+package app.clahome.ui.home
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import app.clahome.core.CarState
+import app.clahome.core.ConnectionKind
+import app.clahome.core.ConnectivityState
+import app.clahome.core.MediaColors
+import app.clahome.core.MediaState
+import app.clahome.core.Packages
+import app.clahome.core.WeatherCondition
+import app.clahome.core.WeatherState
+import app.clahome.ui.Format
+import app.clahome.ui.components.CarOutline
+import app.clahome.ui.components.ClaCard
+import app.clahome.ui.components.Divider
+import app.clahome.ui.components.IconTile
+import app.clahome.ui.components.MetalCircle
+import app.clahome.ui.components.ProgressBar
+import app.clahome.ui.components.SignalBars
+import app.clahome.ui.components.VisualizerBars
+import app.clahome.ui.components.tap
+import app.clahome.ui.is24Hour
+import app.clahome.ui.theme.Icon
+import app.clahome.ui.theme.Icons
+import app.clahome.ui.theme.LocalInk
+import app.clahome.ui.theme.Tokens
+import app.clahome.ui.theme.px
+import app.clahome.ui.theme.sub
+import app.clahome.ui.theme.text
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.sin
+
+/** What the Home page shows; built by UiModule from the graph. */
+internal class HomeModel(
+    val car: CarState,
+    val media: MediaState?,
+    val connectivity: ConnectivityState,
+    val weather: WeatherState?,
+    val wallMs: Long,
+    val nowMs: State<Long>,
+    val levels: State<FloatArray>,
+    val speedKmh: State<Int>,
+    val night: Boolean,
+)
+
+internal class HomeActions(
+    val prev: () -> Unit,
+    val playPause: () -> Unit,
+    val next: () -> Unit,
+    val openApp: (String) -> Unit,
+    val expandWaze: () -> Unit,
+)
+
+/** Home: info column (time/weather + car), music card, and the expand button over the Waze panel. */
+@Composable
+internal fun HomePage(m: HomeModel, a: HomeActions) {
+    Box(Modifier.fillMaxSize()) {
+        TimeWeatherCard(m, Modifier.offset(Tokens.CONTENT_X.px, Tokens.PAD.px).size(Tokens.INFO_W.px, 324.px))
+        CarCard(m.car, Modifier.offset(Tokens.CONTENT_X.px, (Tokens.PAD + 324 + Tokens.GAP).px).size(Tokens.INFO_W.px, 324.px))
+        MusicCard(m, a, Modifier.offset(Tokens.MUSIC_X.px, Tokens.PAD.px).size(Tokens.MUSIC_W.px, Tokens.USABLE_H.px))
+        // The only thing we draw over Waze: expand to full screen (top-right, inset 24).
+        Box(
+            Modifier
+                .offset((Tokens.WAZE_X + Tokens.WAZE_W - 24 - 80).px, (Tokens.PAD + 24).px)
+                .size(80.px)
+                .background(Color(0xE00A0A0C), RoundedCornerShape(24.px))
+                .tap(onClick = a.expandWaze),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Expand, 34, LocalInk.current.silver)
+        }
+    }
+}
+
+@Composable
+private fun TimeWeatherCard(m: HomeModel, modifier: Modifier) {
+    val ink = LocalInk.current
+    ClaCard(modifier, paddingTop = 26) {
+        Column(Modifier.fillMaxSize()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SignalBars(if (m.connectivity.kind == ConnectionKind.OFFLINE) 0 else m.connectivity.bars, Tokens.Sub)
+                Spacer(Modifier.width(10.px))
+                BasicText(connectionLabel(m.connectivity), style = sub(22))
+                m.connectivity.phoneName?.let { phone ->
+                    BasicText("  ·  $phone", style = sub(22), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Spacer(Modifier.height(10.px))
+            BasicText(Format.time(m.wallMs, is24Hour()), style = text(88, FontWeight.SemiBold, letterSpacing = -3f))
+            Spacer(Modifier.height(4.px))
+            BasicText(Format.date(m.wallMs), style = sub(24))
+            Spacer(Modifier.height(20.px))
+            Divider()
+            Spacer(Modifier.height(18.px))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(weatherIcon(m.weather), 46, ink.silver)
+                Spacer(Modifier.width(16.px))
+                // The car's own outside temperature wins over the forecast.
+                val temp = m.car.outsideTempC ?: m.weather?.tempC
+                BasicText(Format.temp(temp) ?: "—", style = text(46, FontWeight.SemiBold))
+                Spacer(Modifier.width(16.px))
+                BasicText(
+                    m.weather?.label ?: if (temp != null) "Outside" else "No weather",
+                    style = text(24),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+internal fun connectionLabel(c: ConnectivityState): String = when (c.kind) {
+    ConnectionKind.SIM -> listOfNotNull("SIM", c.generation).joinToString(" ")
+    ConnectionKind.WIFI -> "Wi-Fi"
+    ConnectionKind.HOTSPOT -> "Hotspot"
+    ConnectionKind.OFFLINE -> "Offline"
+}
+
+internal fun weatherIcon(w: WeatherState?) = when (w?.condition) {
+    WeatherCondition.CLEAR -> if (w.isDay) Icons.Sun else Icons.Moon
+    WeatherCondition.PARTLY_CLOUDY -> Icons.CloudSun
+    WeatherCondition.CLOUDY -> Icons.Cloud
+    WeatherCondition.FOG -> Icons.CloudFog
+    WeatherCondition.DRIZZLE -> Icons.CloudDrizzle
+    WeatherCondition.RAIN -> Icons.CloudRain
+    WeatherCondition.SNOW -> Icons.CloudSnow
+    WeatherCondition.THUNDERSTORM -> Icons.CloudLightning
+    WeatherCondition.UNKNOWN, null -> Icons.CloudSun
+}
+
+/** Car card status pill: green all closed / red door open / amber low tyre. */
+internal data class CarStatus(val text: String, val color: Color)
+
+internal fun carStatus(car: CarState): CarStatus {
+    if (!car.hasData) return CarStatus("No data", Tokens.Sub)
+    val d = car.doors
+    val open = listOfNotNull(
+        "Front left door".takeIf { d.frontLeft },
+        "Driver's door".takeIf { d.frontRight },
+        "Rear left door".takeIf { d.rearLeft },
+        "Rear right door".takeIf { d.rearRight },
+        "Boot".takeIf { d.boot },
+        "Bonnet".takeIf { d.bonnet },
+    )
+    if (open.size == 1) return CarStatus("${open[0]} open", Tokens.Critical)
+    if (open.size > 1) return CarStatus("${open.size} open", Tokens.Critical)
+    val t = car.tpms
+    if (car.tpmsSupported && t != null && listOf(t.frontLeft, t.frontRight, t.rearLeft, t.rearRight).any { it in 1 until 200 }) {
+        return CarStatus("Low tyre", Tokens.Warning)
+    }
+    return CarStatus("All closed", Tokens.Ok)
+}
+
+@Composable
+private fun CarCard(car: CarState, modifier: Modifier) {
+    val status = carStatus(car)
+    ClaCard(modifier, paddingTop = 28) {
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                BasicText("CLA 180", style = text(24, FontWeight.SemiBold))
+                Spacer(Modifier.weight(1f))
+                Pill(status.text, status.color)
+            }
+            Spacer(Modifier.height(24.px))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CarOutline(car.doors, 62.px, 142.px)
+                Spacer(Modifier.width(32.px))
+                Column(verticalArrangement = Arrangement.spacedBy(20.px)) {
+                    Row {
+                        Stat("Range", car.rangeKm?.toString(), "km", Modifier.width(132.px))
+                        Stat("Fuel", car.fuelL100?.let { "%.1f".format(it) }, "L/100")
+                    }
+                    Row {
+                        Stat("Climate", car.climate?.let { Format.temp(it.rightC) }, null, Modifier.width(132.px))
+                        if (car.tpmsSupported) Stat("Tyres", if (status.color == Tokens.Warning) "Low" else "OK", null)
+                        else Stat("Trip time", Format.hoursMinutes(car.tripTimeMin), null)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun Pill(label: String, color: Color) {
+    Box(
+        Modifier
+            .background(color.copy(alpha = 0.12f), RoundedCornerShape(999.px))
+            .padding(horizontal = 14.px, vertical = 6.px),
+    ) {
+        BasicText(label, style = text(20, FontWeight.SemiBold, color = color), maxLines = 1)
+    }
+}
+
+@Composable
+private fun Stat(label: String, value: String?, unit: String?, modifier: Modifier = Modifier) {
+    Column(modifier) {
+        BasicText(label, style = sub(22))
+        Spacer(Modifier.height(4.px))
+        Row(verticalAlignment = Alignment.Bottom) {
+            BasicText(value ?: "—", style = text(30, FontWeight.SemiBold))
+            if (unit != null && value != null) {
+                Spacer(Modifier.width(6.px))
+                BasicText(unit, style = sub(20), modifier = Modifier.padding(bottom = 3.px))
+            }
+        }
+    }
+}
+
+/** linear-gradient(165°, c1@33% 0%, c2@12% 42%, rgba(14,14,18,0.92) 72%), drawn at draw time. */
+internal fun Modifier.songTint(c1: State<Color>, c2: State<Color>, radius: Float): Modifier = drawBehind {
+    val angle = (165.0 - 90.0) * PI / 180.0 // CSS angles start at "to top"
+    val dx = cos(angle).toFloat()
+    val dy = sin(angle).toFloat()
+    val half = (kotlin.math.abs(size.width * dx) + kotlin.math.abs(size.height * dy)) / 2
+    val center = Offset(size.width / 2, size.height / 2)
+    val start = center - Offset(dx * half, dy * half)
+    val end = center + Offset(dx * half, dy * half)
+    val brush = Brush.linearGradient(
+        0f to c1.value.copy(alpha = 0.33f),
+        0.42f to c2.value.copy(alpha = 0.12f),
+        0.72f to Color(0xEB0E0E12),
+        1f to Color(0xEB0E0E12),
+        start = start,
+        end = end,
+    )
+    drawRoundRect(brush, cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius))
+}
+
+@Composable
+private fun MusicCard(m: HomeModel, a: HomeActions, modifier: Modifier) {
+    val media = m.media
+    val colors = media?.colors ?: MediaColors.Neutral
+    val c1 = animateColorAsState(colors.c1, tween(1_500), label = "card-c1")
+    val c2 = animateColorAsState(colors.c2, tween(1_500), label = "card-c2")
+    val shape = RoundedCornerShape(28.px)
+    Box(
+        modifier
+            .then(if (media != null) Modifier.songTint(c1, c2, 28f) else Modifier.background(Color(0xE6141418), shape))
+            .border(1.px, Color(0x1AFFFFFF), shape)
+            .padding(32.px),
+    ) {
+        if (media == null) EmptyMusic(a) else NowPlaying(m, media, a, c1, c2)
+    }
+}
+
+@Composable
+private fun NowPlaying(m: HomeModel, media: MediaState, a: HomeActions, c1: State<Color>, c2: State<Color>) {
+    val ink = LocalInk.current
+    Column(Modifier.fillMaxSize()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            // Recomposes only when the notice flips, not on every tick.
+            val handoff by remember(media) { derivedStateOf { media.showsHandoffNotice(m.nowMs.value) } }
+            Box(Modifier.size(10.px).background(appColor(media.appPackage), CircleShape))
+            Spacer(Modifier.width(10.px))
+            BasicText(if (handoff) "Continued from iPhone" else media.appLabel, style = sub(22))
+        }
+        Spacer(Modifier.height(18.px))
+        val artShape = RoundedCornerShape(20.px)
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(200.px)
+                .shadow(28.px, artShape, ambientColor = c1.value, spotColor = c1.value)
+                .clip(artShape)
+                .background(Color(0xFF1A1A1F)),
+            contentAlignment = Alignment.Center,
+        ) {
+            val art = media.art
+            if (art != null) {
+                Image(
+                    bitmap = art,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    alpha = if (m.night) 0.7f else 1f,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Icon(Icons.Music, 64, ink.silver.copy(alpha = 0.35f))
+            }
+        }
+        Spacer(Modifier.height(18.px))
+        val energy = remember { derivedStateOf { 0.45f + 0.55f * min(1f, m.speedKmh.value / 100f) } }
+        VisualizerBars(m.levels, bars = 40, barWidth = 8, maxHeight = 44, energy = energy, c1 = c1, c2 = c2)
+        Spacer(Modifier.height(20.px))
+        BasicText(
+            media.title,
+            style = text(40, FontWeight.SemiBold, letterSpacing = -0.5f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(6.px))
+        BasicText(media.artist.orEmpty(), style = sub(26), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.height(22.px))
+        val now = m.nowMs
+        ProgressBar(
+            fraction = { if (media.durationMs > 0) media.positionAt(now.value).toFloat() / media.durationMs else 0f },
+            color = ink.silver,
+        )
+        Spacer(Modifier.weight(1f))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(56.px, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
+            IconTile(Icons.SkipBack, size = 88, iconSize = 48, radius = 44, tint = ink.silver, onClick = a.prev)
+            MetalCircle(92, if (media.isPlaying) Icons.Pause else Icons.Play, 38, onClick = a.playPause)
+            IconTile(Icons.SkipForward, size = 88, iconSize = 48, radius = 44, tint = ink.silver, onClick = a.next)
+        }
+    }
+}
+
+@Composable
+private fun EmptyMusic(a: HomeActions) {
+    val ink = LocalInk.current
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        Icon(Icons.Music, 72, ink.silver.copy(alpha = 0.5f))
+        Spacer(Modifier.height(24.px))
+        BasicText("Nothing playing", style = text(40, FontWeight.SemiBold))
+        Spacer(Modifier.height(10.px))
+        BasicText("Start music on the unit or your phone", style = sub(24))
+        Spacer(Modifier.height(40.px))
+        Row(horizontalArrangement = Arrangement.spacedBy(20.px)) {
+            AppButton("Spotify", Tokens.SpotifyGreen) { a.openApp(Packages.SPOTIFY) }
+            AppButton("YT Music", Tokens.YtMusicRed) { a.openApp(Packages.YT_MUSIC) }
+        }
+    }
+}
+
+@Composable
+private fun AppButton(label: String, dot: Color, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .height(88.px)
+            .background(Tokens.Button, RoundedCornerShape(24.px))
+            .tap(onClick = onClick)
+            .padding(horizontal = 28.px),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(12.px).background(dot, CircleShape))
+        Spacer(Modifier.width(12.px))
+        BasicText(label, style = text(26, FontWeight.SemiBold))
+    }
+}
+
+internal fun appColor(pkg: String): Color = when (pkg) {
+    Packages.SPOTIFY -> Tokens.SpotifyGreen
+    Packages.YT_MUSIC -> Tokens.YtMusicRed
+    else -> Tokens.Sub
+}

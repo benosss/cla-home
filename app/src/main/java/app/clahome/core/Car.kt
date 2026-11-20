@@ -27,6 +27,9 @@ data class CarState(
     val tpms: Tpms? = null,
     val climate: Climate? = null,
     val radar: Radar? = null,
+    /** ESP switched off / sport mode, from CAN 0x37. null = this car doesn't report it (hide the row). */
+    val espOff: Boolean? = null,
+    val sport: Boolean? = null,
     /** The car's original Audio 20 screen is shown instead of Android. */
     val originalScreenActive: Boolean = false,
     /** Reverse gear / reverse camera layer is up (drawn by hardware above Android). */

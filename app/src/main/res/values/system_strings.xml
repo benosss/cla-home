@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="system_channel_name">Car connection</string>
+    <string name="system_service_text">Reading car data</string>
+    <string name="system_waze_tile_title">Waze</string>
+    <string name="system_waze_not_installed">Waze is not installed</string>
+    <string name="system_waze_tile_hint">Tap to open full screen</string>
+</resources>

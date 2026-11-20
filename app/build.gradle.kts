@@ -41,6 +41,8 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         buildConfigField("String", "SPOTIFY_CLIENT_ID", "\"$spotifyClientId\"")
+        // MT6771 head unit: ARM only (the only native code is a tiny androidx.graphics helper).
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
     buildTypes {
@@ -130,7 +132,6 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
 
     implementation(libs.androidx.palette.ktx)
-    implementation(libs.androidx.security.crypto)
     implementation(libs.okhttp)
 
     testImplementation(libs.junit)
