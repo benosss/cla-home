@@ -1,11 +1,12 @@
 package app.clahome.media
 
 import android.annotation.SuppressLint
-import android.net.Uri
 import android.os.Bundle
 import android.util.Log
-import android.webkit.CookieManager
+import android.webkit.ConsoleMessage
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -40,16 +41,21 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import app.clahome.appServices
 import app.clahome.media.spotify.Pkce
+import app.clahome.media.spotify.SignInPolicy
+import app.clahome.media.spotify.SignInWebData
 import app.clahome.media.spotify.SpotifyHandoffImpl
 import kotlinx.coroutines.launch
+import java.io.ByteArrayInputStream
 
 /**
- * Spotify sign-in (Authorization Code + PKCE) in a locked-down WebView, because the unit has no browser.
- * - Top-level navigation is allowed only to https://accounts.spotify.com; everything else is blocked, so
- *   JavaScript only ever runs for that origin.
- * - No file/content access, no JavaScript interfaces, no mixed content, nothing saved.
- * - The clahome://callback redirect is caught here and never leaves the WebView.
- * - Hidden while moving (no keyboard while driving).
+ * Spotify sign-in (Authorization Code + PKCE, redirect `clahome://callback`) in a locked-down WebView, because the
+ * unit has no browser. The rules are in [SignInPolicy]:
+ * - Top-level navigation only to Spotify's account hosts over HTTPS, so JavaScript only runs for them.
+ * - Every request must be HTTPS (or inline data); no file/content access, no JavaScript interfaces, no mixed
+ *   content, no form data saved, no remote debugging, page console output never reaches logcat.
+ * - The clahome://callback redirect is caught here (state checked) and never leaves the WebView.
+ * - Cookies and web storage are wiped when sign-in completes: only the encrypted OAuth tokens remain.
+ * - Hidden while moving (no keyboard while driving, REQUIREMENTS A12).
  */
 class SpotifyAuthActivity : ComponentActivity() {
 
@@ -57,7 +63,7 @@ class SpotifyAuthActivity : ComponentActivity() {
     private var state: String = ""
     private val phase = mutableStateOf(Phase.SIGN_IN)
 
-    private enum class Phase { SIGN_IN, EXCHANGING, DONE, FAILED, UNAVAILABLE }
+    private enum class Phase { SIGN_IN, EXCHANGING, DONE, CANCELLED, FAILED, UNAVAILABLE }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -86,12 +92,19 @@ class SpotifyAuthActivity : ComponentActivity() {
             factory = { ctx ->
                 createWebView(ctx) ?: android.widget.FrameLayout(ctx).also { phase.value = Phase.UNAVAILABLE }
             },
-            // Removed while moving and when the activity goes away: never leak a WebView.
-            onRelease = { (it as? WebView)?.destroy() },
+            // Removed while moving and when the activity goes away: never leak a WebView or its data.
+            onRelease = { view ->
+                (view as? WebView)?.apply {
+                    stopLoading()
+                    clearHistory()
+                    clearCache(true)
+                    destroy()
+                }
+            },
         )
     }
 
-    @SuppressLint("SetJavaScriptEnabled") // Needed by the Spotify login page; only that origin can load.
+    @SuppressLint("SetJavaScriptEnabled") // Needed by the Spotify login page; only Spotify's account hosts can load.
     private fun createWebView(ctx: android.content.Context): WebView? {
         val view = try {
             WebView(ctx)
@@ -110,16 +123,36 @@ class SpotifyAuthActivity : ComponentActivity() {
             @Suppress("DEPRECATION")
             allowUniversalAccessFromFileURLs = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            cacheMode = WebSettings.LOAD_NO_CACHE
             @Suppress("DEPRECATION")
             saveFormData = false
+            @Suppress("DEPRECATION")
+            savePassword = false
             setGeolocationEnabled(false)
             setSupportMultipleWindows(false)
             javaScriptCanOpenWindowsAutomatically = false
         }
-        CookieManager.getInstance().setAcceptThirdPartyCookies(view, false)
+        android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(view, false)
         view.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-                if (request.isForMainFrame) !allow(request.url) else false
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                val url = request.url.toString()
+                return when (SignInPolicy.navigation(url, request.isForMainFrame)) {
+                    SignInPolicy.Decision.ALLOW -> false
+                    SignInPolicy.Decision.BLOCK -> true
+                    SignInPolicy.Decision.CALLBACK -> {
+                        onCallback(url)
+                        true
+                    }
+                }
+            }
+
+            // Belt and braces: anything that isn't HTTPS (or inline data) never reaches the network or the disk.
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                if (SignInPolicy.subresourceAllowed(request.url.toString())) null else blocked()
+        }
+        // Page console messages can contain URLs (with the client id or the code): keep them out of logcat.
+        view.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean = true
         }
         val clientId = app.clahome.BuildConfig.SPOTIFY_CLIENT_ID
         if (clientId.isEmpty()) return view
@@ -127,26 +160,26 @@ class SpotifyAuthActivity : ComponentActivity() {
         return view
     }
 
-    /** Returns true if the WebView may load [url] itself. */
-    private fun allow(url: Uri): Boolean {
-        if (url.scheme == "clahome" && url.host == "callback") {
-            onCallback(url)
-            return false
+    private fun blocked() = WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+
+    private fun onCallback(url: String) {
+        if (phase.value != Phase.SIGN_IN) return
+        when (val result = SignInPolicy.parseCallback(url, state)) {
+            is SignInPolicy.Callback.Code -> exchange(result.code)
+            is SignInPolicy.Callback.Denied -> phase.value = Phase.CANCELLED
+            SignInPolicy.Callback.StateMismatch, SignInPolicy.Callback.Invalid -> phase.value = Phase.FAILED
         }
-        return url.scheme == "https" && url.host == ALLOWED_HOST
     }
 
-    private fun onCallback(url: Uri) {
-        val code = url.getQueryParameter("code")
-        if (url.getQueryParameter("state") != state || code.isNullOrEmpty()) {
-            phase.value = Phase.FAILED
-            return
-        }
+    private fun exchange(code: String) {
         val handoff = appServices.spotify as? SpotifyHandoffImpl ?: return
         phase.value = Phase.EXCHANGING
         lifecycleScope.launch {
-            phase.value = if (handoff.completeSignIn(code, verifier)) Phase.DONE else Phase.FAILED
-            if (phase.value == Phase.DONE) finish()
+            val ok = handoff.completeSignIn(code, verifier)
+            // Only the encrypted OAuth tokens are kept; the web session goes either way.
+            SignInWebData.clear()
+            phase.value = if (ok) Phase.DONE else Phase.FAILED
+            if (ok) finish()
         }
     }
 
@@ -157,11 +190,16 @@ class SpotifyAuthActivity : ComponentActivity() {
         fun sp(n: Int) = with(d) { n.toSp() }
         Column(Modifier.fillMaxSize().background(Color(0xFF060608)).padding(px(24))) {
             Row(Modifier.fillMaxWidth().height(px(88)), verticalAlignment = Alignment.CenterVertically) {
-                BasicText(
-                    "Spotify account",
-                    style = TextStyle(color = Color.White, fontSize = sp(34), fontWeight = FontWeight.SemiBold),
-                )
-                Spacer(Modifier.weight(1f))
+                Column(Modifier.weight(1f)) {
+                    BasicText(
+                        "Spotify account",
+                        style = TextStyle(color = Color.White, fontSize = sp(34), fontWeight = FontWeight.SemiBold),
+                    )
+                    BasicText(
+                        "Sign in with your email and password, or the code Spotify emails you. Google, Apple and Facebook sign-in don't work here.",
+                        style = TextStyle(color = Color(0xFFA1A1A6), fontSize = sp(22)),
+                    )
+                }
                 Box(
                     Modifier
                         .size(px(84))
@@ -184,6 +222,7 @@ class SpotifyAuthActivity : ComponentActivity() {
                     phase == Phase.UNAVAILABLE -> Message("Spotify sign-in isn't set up in this build")
                     moving -> Message("Sign in when parked")
                     phase == Phase.EXCHANGING -> Message("Signing in…")
+                    phase == Phase.CANCELLED -> Message("Sign-in was cancelled. Close and try again.")
                     phase == Phase.FAILED -> Message("Sign-in didn't complete. Close and try again.")
                     else -> web()
                 }
@@ -201,7 +240,6 @@ class SpotifyAuthActivity : ComponentActivity() {
 
     private companion object {
         const val TAG = "SpotifyAuth"
-        const val ALLOWED_HOST = "accounts.spotify.com"
         const val KEY_VERIFIER = "pkce_verifier"
         const val KEY_STATE = "pkce_state"
     }

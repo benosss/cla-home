@@ -4,6 +4,7 @@ import app.clahome.media.spotify.ApiResult
 import app.clahome.media.spotify.OkHttpSpotifyApi
 import app.clahome.media.spotify.SpotifyTokens
 import app.clahome.media.spotify.TokenStore
+import app.clahome.media.spotify.TokenStoreUnavailable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
@@ -106,9 +107,51 @@ class SpotifyApiHttpTest {
     fun revokedRefreshTokenSignsOut() = runTest {
         val store = MemoryStore(SpotifyTokens("old", "revoked", wall - 1))
         server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":"invalid_grant"}"""))
-        assertEquals(ApiResult.Http(400), api(store).player())
+        assertEquals(ApiResult.SignedOut, api(store).player())
         assertNull(store.tokens)
         assertEquals(ApiResult.SignedOut, api(store).player())
+        assertEquals("no Web API call after the refresh failed", 1, server.requestCount)
+    }
+
+    @Test
+    fun a401ThatSurvivesTheRefreshIsReportedNotLooped() = runTest {
+        val store = valid()
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(MockResponse().setBody("""{"access_token":"new","expires_in":3600}"""))
+        server.enqueue(MockResponse().setResponseCode(401))
+        assertEquals(ApiResult.Http(401), api(store).player())
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun anUnreadableTokenStoreIsRetryableNotASignOut() = runTest {
+        val broken = object : TokenStore {
+            override fun load(): SpotifyTokens? = throw TokenStoreUnavailable(IllegalStateException("keystore busy"))
+            override fun save(tokens: SpotifyTokens) = throw TokenStoreUnavailable(IllegalStateException("keystore busy"))
+            override fun clear() = Unit
+        }
+        assertTrue(api(broken).player() is ApiResult.Network)
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun serverErrorsAndGarbageMapToRetryableResults() = runTest {
+        server.enqueue(MockResponse().setResponseCode(502))
+        assertEquals(ApiResult.Http(502), api(valid()).transfer("unit"))
+        server.enqueue(MockResponse().setBody("not json"))
+        assertTrue(api(valid()).devices() is ApiResult.Network)
+    }
+
+    @Test
+    fun codeExchangeSendsThePkceVerifierAndStoresTokens() = runTest {
+        val store = MemoryStore(null)
+        server.enqueue(MockResponse().setBody("""{"access_token":"a","expires_in":3600,"refresh_token":"r"}"""))
+        assertEquals(ApiResult.Ok(Unit), api(store).exchangeCode("the-code", "the-verifier"))
+        val form = server.takeRequest().body.readUtf8()
+        assertTrue(form.contains("grant_type=authorization_code"))
+        assertTrue(form.contains("code_verifier=the-verifier"))
+        assertTrue(form.contains("redirect_uri=clahome%3A%2F%2Fcallback"))
+        assertEquals("r", store.tokens!!.refreshToken)
     }
 
     @Test
