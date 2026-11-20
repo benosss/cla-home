@@ -1,8 +1,9 @@
 package app.clahome.ui.components
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -25,30 +26,36 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.unit.Dp
-import app.clahome.core.Doors
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import app.clahome.ui.theme.Icon
 import app.clahome.ui.theme.LocalInk
 import app.clahome.ui.theme.Tokens
 import app.clahome.ui.theme.px
 
-/** The standard card: rgba(17,17,21,0.86), 1 px border, radius 28, padding 32 (px). */
+/**
+ * The standard card: rgba(17,17,21,0.86), 1 px border, radius 28, padding 32 (px).
+ * [border]/[borderWidth]/[surface] let a card turn red or amber when it needs attention (REQUIREMENTS A6).
+ */
 @Composable
 fun ClaCard(
     modifier: Modifier = Modifier,
     padding: Int = 32,
     paddingTop: Int = padding,
+    border: Color = Tokens.CardBorder,
+    borderWidth: Int = 1,
+    surface: Color = Tokens.Card,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val shape = RoundedCornerShape(28.px)
     Box(
         modifier
-            .background(Tokens.Card, shape)
-            .border(1.px, Tokens.CardBorder, shape)
+            .background(surface, shape)
+            .border(borderWidth.px, border, shape)
             .padding(PaddingValues(start = padding.px, end = padding.px, top = paddingTop.px, bottom = padding.px)),
         content = content,
     )
@@ -59,12 +66,23 @@ fun Divider(modifier: Modifier = Modifier) {
     Box(modifier.fillMaxWidth().height(1.px).background(Color(0x1AFFFFFF)))
 }
 
-/** Click without ripple (there's no Material theme; feedback is the knob focus ring and state change). */
+/**
+ * Click without ripple (there's no Material theme; feedback is the knob focus ring and state change).
+ * [onLongClick], when set, fires on a long press instead of [onClick].
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun Modifier.tap(enabled: Boolean = true, onClick: () -> Unit): Modifier =
-    clickable(remember { MutableInteractionSource() }, indication = null, enabled = enabled, onClick = onClick)
+fun Modifier.tap(enabled: Boolean = true, onLongClick: (() -> Unit)? = null, onClick: () -> Unit): Modifier =
+    combinedClickable(
+        interactionSource = remember { MutableInteractionSource() },
+        indication = null,
+        enabled = enabled,
+        role = Role.Button,
+        onLongClick = onLongClick,
+        onClick = onClick,
+    )
 
-/** Knob focus: a 3 px silver ring drawn outside the element when focused. */
+/** Knob focus: a 3 px silver ring drawn 6 px outside the element when focused (REQUIREMENTS F4). */
 @Composable
 fun Modifier.focusRing(focused: Boolean, radius: Int): Modifier {
     if (!focused) return this
@@ -93,15 +111,20 @@ fun IconTile(
     tint: Color = LocalInk.current.silver,
     focused: Boolean = false,
     enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    contentDescription: String? = null,
+    onLongClick: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
 ) {
     val shape = RoundedCornerShape(radius.px)
+    val ink = LocalInk.current
     Box(
-        Modifier
+        modifier
+            .then(if (contentDescription != null) Modifier.semantics { this.contentDescription = contentDescription } else Modifier)
             .focusRing(focused, radius)
             .size(size.px)
-            .then(if (active) Modifier.background(Tokens.Metal, shape) else Modifier.background(background, shape))
-            .then(if (onClick != null) Modifier.tap(enabled, onClick) else Modifier),
+            .then(if (active) Modifier.background(ink.metal, shape) else Modifier.background(background, shape))
+            .then(if (onClick != null) Modifier.tap(enabled, onLongClick, onClick) else Modifier),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, iconSize, if (active) Tokens.OnMetal else tint.copy(alpha = if (enabled) 1f else 0.4f))
@@ -115,13 +138,15 @@ fun MetalCircle(size: Int, icon: ImageVector, iconSize: Int, focused: Boolean = 
         Modifier
             .focusRing(focused, size / 2)
             .size(size.px)
-            .background(Tokens.Metal, CircleShape)
+            .background(LocalInk.current.metal, CircleShape)
             .tap(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, iconSize, Tokens.OnMetal)
     }
 }
+
+private val BAR_HEIGHTS = floatArrayOf(6f, 10f, 14f, 18f)
 
 /** 4 signal bars, 4 px wide, 6/10/14/18 tall. */
 @Composable
@@ -131,8 +156,8 @@ fun SignalBars(bars: Int, color: Color, modifier: Modifier = Modifier) {
         modifier.size(22.px, 18.px).drawBehind {
             val bw = 4f
             val gap = 2f
-            listOf(6, 10, 14, 18).forEachIndexed { i, hPx ->
-                val h = hPx.toFloat()
+            for (i in BAR_HEIGHTS.indices) {
+                val h = BAR_HEIGHTS[i]
                 drawRoundRect(
                     color = if (i < bars) color else color.copy(alpha = 0.25f),
                     topLeft = Offset(i * (bw + gap), size.height - h),
@@ -145,69 +170,9 @@ fun SignalBars(bars: Int, color: Color, modifier: Modifier = Modifier) {
 }
 
 /**
- * Top-down car outline, front at the top. Doors, boot and bonnet light up red when open (doors swing out).
- * RHD: the front RIGHT door is the driver's.
- */
-@Composable
-fun CarOutline(doors: Doors, width: Dp, height: Dp, modifier: Modifier = Modifier) {
-    val ink = LocalInk.current.silver
-    val red = Tokens.Critical
-    Box(
-        modifier.size(width, height).drawBehind {
-            val w = size.width
-            val h = size.height
-            val s = (w / 30f).coerceAtLeast(2f)
-            val line = ink.copy(alpha = 0.55f)
-            val glass = ink.copy(alpha = 0.28f)
-            // Body: rounded nose and tail.
-            drawRoundRect(line, Offset(s / 2, s / 2), Size(w - s, h - s), CornerRadius(w * 0.36f, w * 0.5f), style = Stroke(s))
-            // Bonnet (front) and boot (rear) panels.
-            if (doors.bonnet) {
-                drawRoundRect(red, Offset(w * 0.12f, h * 0.035f), Size(w * 0.76f, h * 0.2f), CornerRadius(w * 0.3f, w * 0.3f))
-            } else {
-                drawLine(line, Offset(w * 0.18f, h * 0.24f), Offset(w * 0.82f, h * 0.24f), s * 0.7f)
-            }
-            if (doors.boot) {
-                drawRoundRect(red, Offset(w * 0.14f, h * 0.83f), Size(w * 0.72f, h * 0.135f), CornerRadius(w * 0.26f, w * 0.26f))
-            } else {
-                drawLine(line, Offset(w * 0.2f, h * 0.84f), Offset(w * 0.8f, h * 0.84f), s * 0.7f)
-            }
-            // Windscreen, roof, rear window.
-            val windscreen = Path().apply {
-                moveTo(w * 0.2f, h * 0.27f); lineTo(w * 0.8f, h * 0.27f); lineTo(w * 0.86f, h * 0.38f); lineTo(w * 0.14f, h * 0.38f); close()
-            }
-            drawPath(windscreen, glass)
-            drawRoundRect(ink.copy(alpha = 0.12f), Offset(w * 0.16f, h * 0.4f), Size(w * 0.68f, h * 0.26f), CornerRadius(w * 0.08f))
-            val rear = Path().apply {
-                moveTo(w * 0.16f, h * 0.68f); lineTo(w * 0.84f, h * 0.68f); lineTo(w * 0.76f, h * 0.76f); lineTo(w * 0.24f, h * 0.76f); close()
-            }
-            drawPath(rear, glass)
-            // Mirrors.
-            drawLine(line, Offset(0f, h * 0.33f), Offset(-w * 0.08f, h * 0.31f), s, StrokeCap.Round)
-            drawLine(line, Offset(w, h * 0.33f), Offset(w * 1.08f, h * 0.31f), s, StrokeCap.Round)
-            // Doors: front 0.36-0.53, rear 0.54-0.70 of the length.
-            fun door(left: Boolean, top: Float, bottom: Float, open: Boolean) {
-                val x = if (left) s / 2 else w - s / 2
-                val y0 = h * top
-                val len = h * (bottom - top)
-                if (open) {
-                    val dx = (if (left) -1 else 1) * len * 0.5f
-                    drawLine(red, Offset(x, y0), Offset(x + dx, y0 + len * 0.85f), s * 1.8f, StrokeCap.Round)
-                } else {
-                    drawLine(ink.copy(alpha = 0.8f), Offset(x, y0 + s), Offset(x, y0 + len - s), s * 1.3f, StrokeCap.Round)
-                }
-            }
-            door(left = true, top = 0.36f, bottom = 0.53f, open = doors.frontLeft)
-            door(left = false, top = 0.36f, bottom = 0.53f, open = doors.frontRight)
-            door(left = true, top = 0.54f, bottom = 0.70f, open = doors.rearLeft)
-            door(left = false, top = 0.54f, bottom = 0.70f, open = doors.rearRight)
-        },
-    )
-}
-
-/**
  * Visualiser bars. [levels] is read only while drawing, so a new frame of audio levels redraws this
- * canvas without recomposing anything.
+ * canvas without recomposing anything. The bars live in their own graphics layer so a frame re-records
+ * only them, not the card around them.
  */
 @Composable
 fun VisualizerBars(
@@ -221,7 +186,7 @@ fun VisualizerBars(
     modifier: Modifier = Modifier,
 ) {
     Box(
-        modifier.fillMaxWidth().height(maxHeight.px).drawWithCache {
+        modifier.fillMaxWidth().height(maxHeight.px).graphicsLayer().drawWithCache {
             // The gradient is rebuilt only when the song colours change; each frame just reads the levels.
             val maxH = size.height
             val brush = Brush.verticalGradient(listOf(c1.value, c2.value), startY = 0f, endY = maxH)
@@ -233,12 +198,7 @@ fun VisualizerBars(
                 if (l.isEmpty()) return@onDrawBehind
                 val e = energy.value
                 for (i in 0 until bars) {
-                    // Downsample bands → bars by taking the loudest band in each slice.
-                    val from = i * l.size / bars
-                    val to = ((i + 1) * l.size / bars).coerceAtLeast(from + 1)
-                    var v = 0f
-                    for (k in from until to) v = maxOf(v, l[k])
-                    val h = (maxH * (0.08f + 0.92f * (v * e).coerceIn(0f, 1f))).coerceAtLeast(bw * 0.5f)
+                    val h = maxH * barFraction(l, i, bars, e)
                     drawRoundRect(brush = brush, topLeft = Offset(i * (bw + gap), maxH - h), size = Size(bw, h), cornerRadius = radius, alpha = 0.9f)
                 }
             }
@@ -246,11 +206,27 @@ fun VisualizerBars(
     )
 }
 
-/** 4 px progress track; [fraction] is read at draw time. Optional seek thumb. */
+/**
+ * Height fraction of bar [i] of [bars]: the loudest band in its slice of [levels], scaled by the speed
+ * [energy] (DESIGN: `energy = 0.45 + 0.55·min(1, v/100)`), never below a 8 % floor so silence still shows a row.
+ */
+internal fun barFraction(levels: FloatArray, i: Int, bars: Int, energy: Float): Float {
+    if (levels.isEmpty() || bars <= 0) return 0.08f
+    val from = i * levels.size / bars
+    val to = ((i + 1) * levels.size / bars).coerceAtLeast(from + 1).coerceAtMost(levels.size)
+    var v = 0f
+    for (k in from until to) v = maxOf(v, levels[k])
+    return 0.08f + 0.92f * (v * energy).coerceIn(0f, 1f)
+}
+
+/** DESIGN: visualiser energy scales with speed, `0.45 + 0.55·min(1, v/100)`. */
+internal fun visualizerEnergy(speedKmh: Int): Float = 0.45f + 0.55f * minOf(1f, speedKmh.coerceAtLeast(0) / 100f)
+
+/** 4 px progress track; [fraction] is read at draw time (in its own layer). Optional seek thumb. */
 @Composable
 fun ProgressBar(fraction: () -> Float, color: Color, thumb: Int = 0, modifier: Modifier = Modifier) {
     Box(
-        modifier.fillMaxWidth().height(maxOf(4, thumb).px).drawBehind {
+        modifier.fillMaxWidth().height(maxOf(4, thumb).px).graphicsLayer().drawBehind {
             val track = 4f
             val y = (size.height - track) / 2
             val f = fraction().coerceIn(0f, 1f)

@@ -130,6 +130,11 @@ object Icons {
     val TurnLeft = icon("turn-left") { path("M9 14 4 9l5-5"); path("M20 20v-7a4 4 0 0 0-4-4H4") }
     val TurnRight = icon("turn-right") { path("m15 14 5-5-5-5"); path("M4 20v-7a4 4 0 0 1 4-4h12") }
     val Straight = icon("straight") { path("m5 12 7-7 7 7"); path("M12 19V5") }
+    val Roundabout = icon("roundabout") { circle(12f, 9f, 4f); path("M12 22v-9"); path("m14.8 6.2 4.7-4.7"); path("M15 1.5h4.5V6") }
+    val QrCode = icon("qr") {
+        rect(3f, 3f, 7f, 7f, 1f); rect(14f, 3f, 7f, 7f, 1f); rect(3f, 14f, 7f, 7f, 1f)
+        path("M14 14h3v3h-3z"); path("M21 14v.01"); path("M14 21h.01"); path("M21 21h-4v-4")
+    }
     val UTurn = icon("u-turn") { path("M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"); path("M3 3v5h5") }
     val Flag = icon("flag") { path("M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"); path("M4 22v-7") }
 }

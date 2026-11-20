@@ -27,13 +27,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import app.clahome.core.CarState
@@ -44,7 +45,11 @@ import app.clahome.core.MediaState
 import app.clahome.core.Packages
 import app.clahome.core.WeatherCondition
 import app.clahome.core.WeatherState
+import app.clahome.ui.Attention
+import app.clahome.ui.CarStatus
 import app.clahome.ui.Format
+import app.clahome.ui.carStatus
+import app.clahome.ui.lowTyre
 import app.clahome.ui.components.CarOutline
 import app.clahome.ui.components.ClaCard
 import app.clahome.ui.components.Divider
@@ -53,6 +58,7 @@ import app.clahome.ui.components.MetalCircle
 import app.clahome.ui.components.ProgressBar
 import app.clahome.ui.components.SignalBars
 import app.clahome.ui.components.VisualizerBars
+import app.clahome.ui.components.visualizerEnergy
 import app.clahome.ui.components.tap
 import app.clahome.ui.is24Hour
 import app.clahome.ui.theme.Icon
@@ -64,7 +70,6 @@ import app.clahome.ui.theme.sub
 import app.clahome.ui.theme.text
 import kotlin.math.PI
 import kotlin.math.cos
-import kotlin.math.min
 import kotlin.math.sin
 
 /** What the Home page shows; built by UiModule from the graph. */
@@ -78,6 +83,10 @@ internal class HomeModel(
     val levels: State<FloatArray>,
     val speedKmh: State<Int>,
     val night: Boolean,
+    /** Car card pill and border (doors red; low tyre or a dismissed warning amber). */
+    val status: CarStatus = carStatus(car),
+    /** Lockouts (A12): the empty state's app buttons open full-screen apps, so they lock while moving. */
+    val moving: Boolean = false,
 )
 
 internal class HomeActions(
@@ -93,7 +102,7 @@ internal class HomeActions(
 internal fun HomePage(m: HomeModel, a: HomeActions) {
     Box(Modifier.fillMaxSize()) {
         TimeWeatherCard(m, Modifier.offset(Tokens.CONTENT_X.px, Tokens.PAD.px).size(Tokens.INFO_W.px, 324.px))
-        CarCard(m.car, Modifier.offset(Tokens.CONTENT_X.px, (Tokens.PAD + 324 + Tokens.GAP).px).size(Tokens.INFO_W.px, 324.px))
+        CarCard(m.car, m.status, Modifier.offset(Tokens.CONTENT_X.px, (Tokens.PAD + 324 + Tokens.GAP).px).size(Tokens.INFO_W.px, 324.px))
         MusicCard(m, a, Modifier.offset(Tokens.MUSIC_X.px, Tokens.PAD.px).size(Tokens.MUSIC_W.px, Tokens.USABLE_H.px))
         // The only thing we draw over Waze: expand to full screen (top-right, inset 24).
         Box(
@@ -101,6 +110,7 @@ internal fun HomePage(m: HomeModel, a: HomeActions) {
                 .offset((Tokens.WAZE_X + Tokens.WAZE_W - 24 - 80).px, (Tokens.PAD + 24).px)
                 .size(80.px)
                 .background(Color(0xE00A0A0C), RoundedCornerShape(24.px))
+                .semantics { contentDescription = "Waze full screen" }
                 .tap(onClick = a.expandWaze),
             contentAlignment = Alignment.Center,
         ) {
@@ -166,38 +176,29 @@ internal fun weatherIcon(w: WeatherState?) = when (w?.condition) {
     WeatherCondition.UNKNOWN, null -> Icons.CloudSun
 }
 
-/** Car card status pill: green all closed / red door open / amber low tyre. */
-internal data class CarStatus(val text: String, val color: Color)
-
-internal fun carStatus(car: CarState): CarStatus {
-    if (!car.hasData) return CarStatus("No data", Tokens.Sub)
-    val d = car.doors
-    val open = listOfNotNull(
-        "Front left door".takeIf { d.frontLeft },
-        "Driver's door".takeIf { d.frontRight },
-        "Rear left door".takeIf { d.rearLeft },
-        "Rear right door".takeIf { d.rearRight },
-        "Boot".takeIf { d.boot },
-        "Bonnet".takeIf { d.bonnet },
-    )
-    if (open.size == 1) return CarStatus("${open[0]} open", Tokens.Critical)
-    if (open.size > 1) return CarStatus("${open.size} open", Tokens.Critical)
-    val t = car.tpms
-    if (car.tpmsSupported && t != null && listOf(t.frontLeft, t.frontRight, t.rearLeft, t.rearRight).any { it in 1 until 200 }) {
-        return CarStatus("Low tyre", Tokens.Warning)
-    }
-    return CarStatus("All closed", Tokens.Ok)
+/** Status colour for an attention level (colour is used only for status, A2). */
+internal fun attentionColor(a: Attention): Color = when (a) {
+    Attention.CRITICAL -> Tokens.Critical
+    Attention.WARNING -> Tokens.Warning
+    Attention.OK -> Tokens.Ok
+    Attention.NONE -> Tokens.Sub
 }
 
 @Composable
-private fun CarCard(car: CarState, modifier: Modifier) {
-    val status = carStatus(car)
-    ClaCard(modifier, paddingTop = 28) {
+private fun CarCard(car: CarState, status: CarStatus, modifier: Modifier) {
+    // The whole card turns red or amber when something needs attention (A6), not just the pill.
+    val (border, surface) = when (status.attention) {
+        Attention.CRITICAL -> Tokens.Critical to Color(0xDB3A0D0D)
+        Attention.WARNING -> Tokens.Warning to Color(0xDB281C06)
+        else -> Tokens.CardBorder to Tokens.Card
+    }
+    val alert = status.attention == Attention.CRITICAL || status.attention == Attention.WARNING
+    ClaCard(modifier, paddingTop = 28, border = border, borderWidth = if (alert) 2 else 1, surface = surface) {
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 BasicText("CLA 180", style = text(24, FontWeight.SemiBold))
                 Spacer(Modifier.weight(1f))
-                Pill(status.text, status.color)
+                Pill(status.text, attentionColor(status.attention))
             }
             Spacer(Modifier.height(24.px))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -205,12 +206,12 @@ private fun CarCard(car: CarState, modifier: Modifier) {
                 Spacer(Modifier.width(32.px))
                 Column(verticalArrangement = Arrangement.spacedBy(20.px)) {
                     Row {
-                        Stat("Range", car.rangeKm?.toString(), "km", Modifier.width(132.px))
-                        Stat("Fuel", car.fuelL100?.let { "%.1f".format(it) }, "L/100")
+                        Stat("Range", car.rangeKm?.takeIf { it > 0 }?.toString(), "km", Modifier.width(132.px))
+                        Stat("Fuel", car.fuelL100?.let { String.format(java.util.Locale.UK, "%.1f", it) }, "L/100")
                     }
                     Row {
                         Stat("Climate", car.climate?.let { Format.temp(it.rightC) }, null, Modifier.width(132.px))
-                        if (car.tpmsSupported) Stat("Tyres", if (status.color == Tokens.Warning) "Low" else "OK", null)
+                        if (car.tpmsSupported) Stat("Tyres", if (lowTyre(car)) "Low" else "OK", null)
                         else Stat("Trip time", Format.hoursMinutes(car.tripTimeMin), null)
                     }
                 }
@@ -278,7 +279,7 @@ private fun MusicCard(m: HomeModel, a: HomeActions, modifier: Modifier) {
             .border(1.px, Color(0x1AFFFFFF), shape)
             .padding(32.px),
     ) {
-        if (media == null) EmptyMusic(a) else NowPlaying(m, media, a, c1, c2)
+        if (media == null) EmptyMusic(a, m.moving) else NowPlaying(m, media, a, c1, c2)
     }
 }
 
@@ -299,8 +300,14 @@ private fun NowPlaying(m: HomeModel, media: MediaState, a: HomeActions, c1: Stat
             Modifier
                 .fillMaxWidth()
                 .height(200.px)
-                .shadow(28.px, artShape, ambientColor = c1.value, spotColor = c1.value)
-                .clip(artShape)
+                // Soft shadow in c1; the colour is read in the layer block so the crossfade doesn't recompose.
+                .graphicsLayer {
+                    shadowElevation = 28f
+                    shape = artShape
+                    clip = true
+                    ambientShadowColor = c1.value
+                    spotShadowColor = c1.value
+                }
                 .background(Color(0xFF1A1A1F)),
             contentAlignment = Alignment.Center,
         ) {
@@ -318,7 +325,7 @@ private fun NowPlaying(m: HomeModel, media: MediaState, a: HomeActions, c1: Stat
             }
         }
         Spacer(Modifier.height(18.px))
-        val energy = remember { derivedStateOf { 0.45f + 0.55f * min(1f, m.speedKmh.value / 100f) } }
+        val energy = remember { derivedStateOf { visualizerEnergy(m.speedKmh.value) } }
         VisualizerBars(m.levels, bars = 40, barWidth = 8, maxHeight = 44, energy = energy, c1 = c1, c2 = c2)
         Spacer(Modifier.height(20.px))
         BasicText(
@@ -345,35 +352,37 @@ private fun NowPlaying(m: HomeModel, media: MediaState, a: HomeActions, c1: Stat
 }
 
 @Composable
-private fun EmptyMusic(a: HomeActions) {
+private fun EmptyMusic(a: HomeActions, moving: Boolean) {
     val ink = LocalInk.current
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         Icon(Icons.Music, 72, ink.silver.copy(alpha = 0.5f))
         Spacer(Modifier.height(24.px))
         BasicText("Nothing playing", style = text(40, FontWeight.SemiBold))
         Spacer(Modifier.height(10.px))
-        BasicText("Start music on the unit or your phone", style = sub(24))
+        BasicText(if (moving) "Apps open when you're parked" else "Start music on the unit or your phone", style = sub(24))
         Spacer(Modifier.height(40.px))
         Row(horizontalArrangement = Arrangement.spacedBy(20.px)) {
-            AppButton("Spotify", Tokens.SpotifyGreen) { a.openApp(Packages.SPOTIFY) }
-            AppButton("YT Music", Tokens.YtMusicRed) { a.openApp(Packages.YT_MUSIC) }
+            // These open the apps full screen: only when parked (A12).
+            AppButton("Spotify", Tokens.SpotifyGreen, locked = moving) { a.openApp(Packages.SPOTIFY) }
+            AppButton("YT Music", Tokens.YtMusicRed, locked = moving) { a.openApp(Packages.YT_MUSIC) }
         }
     }
 }
 
 @Composable
-private fun AppButton(label: String, dot: Color, onClick: () -> Unit) {
+private fun AppButton(label: String, dot: Color, locked: Boolean, onClick: () -> Unit) {
+    val ink = LocalInk.current
     Row(
         Modifier
             .height(88.px)
             .background(Tokens.Button, RoundedCornerShape(24.px))
-            .tap(onClick = onClick)
+            .tap(enabled = !locked, onClick = onClick)
             .padding(horizontal = 28.px),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(12.px).background(dot, CircleShape))
+        if (locked) Icon(Icons.Lock, 24, ink.silver.copy(alpha = 0.6f)) else Box(Modifier.size(12.px).background(dot, CircleShape))
         Spacer(Modifier.width(12.px))
-        BasicText(label, style = text(26, FontWeight.SemiBold))
+        BasicText(label, style = text(26, FontWeight.SemiBold, color = if (locked) Tokens.Sub else ink.primary))
     }
 }
 
@@ -382,3 +391,10 @@ internal fun appColor(pkg: String): Color = when (pkg) {
     Packages.YT_MUSIC -> Tokens.YtMusicRed
     else -> Tokens.Sub
 }
+
+/**
+ * True when the playing session is Bluetooth audio from the phone (the stock launcher's BT music, or an
+ * Android Bluetooth A2DP sink session), so the Media page marks the Bluetooth source as active (B10).
+ */
+internal fun isBluetoothSource(pkg: String?): Boolean =
+    pkg != null && (pkg == Packages.STOCK_LAUNCHER || pkg == "com.android.bluetooth" || pkg.contains("bluetooth", ignoreCase = true))

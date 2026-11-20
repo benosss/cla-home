@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
@@ -36,14 +37,25 @@ import kotlin.math.sin
 
 /** Blob motion and glow (docs/DESIGN.md "Background"). Pure, unit-tested. */
 object BlobMotion {
+    /** REQUIREMENTS A3: the glow is at most 35 % opacity. */
+    const val GLOW_MAX = 0.35f
+
+    /** REQUIREMENTS A11 / DESIGN: at night (low beam) the glow is capped at 15 %. */
+    const val NIGHT_GLOW_MAX = 0.15f
+
     /** dp/dt = 0.375 × (1 + v/30) per second (the mock's 0.045 per 120 ms). */
-    fun phaseRate(speedKmh: Int): Float = 0.375f * (1f + speedKmh / 30f)
+    fun phaseRate(speedKmh: Int): Float = 0.375f * (1f + speedKmh.coerceAtLeast(0) / 30f)
 
-    fun amplitude(speedKmh: Int): Float = 1f + speedKmh / 160f
+    fun amplitude(speedKmh: Int): Float = 1f + speedKmh.coerceAtLeast(0) / 160f
 
+    /**
+     * Blob 1 opacity. DESIGN's curve `min(0.6, 0.42 + v/700)` keeps its shape (livelier with speed, A4) but is
+     * rescaled so its ceiling is REQUIREMENTS A3's 35 %: 0.245 parked, 0.35 from about 126 km/h. Night caps it at 15 %.
+     */
     fun glow(speedKmh: Int, night: Boolean): Float {
-        val g = min(0.6f, 0.42f + speedKmh / 700f)
-        return if (night) min(g, 0.15f) else g
+        val design = min(0.6f, 0.42f + speedKmh.coerceAtLeast(0) / 700f)
+        val g = design / 0.6f * GLOW_MAX
+        return if (night) min(g, NIGHT_GLOW_MAX) else g
     }
 
     /** Offsets in px for the three blobs at phase [p], written as x0,y0,x1,y1,x2,y2 into [out] (no per-frame allocation). */
@@ -89,34 +101,38 @@ fun BlobBackground(colors: MediaColors, speedKmh: State<Int>, night: Boolean, ac
 
     val offsets = remember { FloatArray(6) }
     Box(
-        Modifier.fillMaxSize().drawWithCache {
-            // Rebuilt only when the colours change (track change crossfade), not every frame.
-            val filters = arrayOf(c1.value, c2.value, c1.value).map { ColorFilter.tint(it, BlendMode.SrcIn) }
-            val sx = size.width / 1920f
-            val sy = size.height / 720f
-            onDrawBehind {
-                val v = speedKmh.value
-                val glow = BlobMotion.glow(v, night)
-                BlobMotion.offsets(phase.floatValue, BlobMotion.amplitude(v), offsets)
-                for (i in BLOBS.indices) {
-                    val b = BLOBS[i]
-                    // Soft edge: the gradient covers the blob plus the 140 px blur radius on each side.
-                    val d = (b.size + 2 * BLUR_PX) * sx
-                    val cx = (b.cx + offsets[2 * i]) * sx
-                    val cy = (b.cy + offsets[2 * i + 1]) * sy
-                    drawImage(
-                        image = mask,
-                        srcOffset = IntOffset.Zero,
-                        srcSize = IntSize(mask.width, mask.height),
-                        dstOffset = IntOffset((cx - d / 2).roundToInt(), (cy - d / 2).roundToInt()),
-                        dstSize = IntSize(d.roundToInt(), d.roundToInt()),
-                        alpha = (glow * b.weight).coerceIn(0f, 1f),
-                        colorFilter = filters[i],
-                        filterQuality = FilterQuality.Low,
-                    )
+        Modifier
+            .fillMaxSize()
+            // Own layer: the per-frame redraw re-records only this layer, never the cards and text above it.
+            .graphicsLayer()
+            .drawWithCache {
+                // Rebuilt only when the colours change (track change crossfade), not every frame.
+                val filters = arrayOf(c1.value, c2.value, c1.value).map { ColorFilter.tint(it, BlendMode.SrcIn) }
+                val sx = size.width / 1920f
+                val sy = size.height / 720f
+                onDrawBehind {
+                    val v = speedKmh.value
+                    val glow = BlobMotion.glow(v, night)
+                    BlobMotion.offsets(phase.floatValue, BlobMotion.amplitude(v), offsets)
+                    for (i in BLOBS.indices) {
+                        val b = BLOBS[i]
+                        // Soft edge: the gradient covers the blob plus the 140 px blur radius on each side.
+                        val d = (b.size + 2 * BLUR_PX) * sx
+                        val cx = (b.cx + offsets[2 * i]) * sx
+                        val cy = (b.cy + offsets[2 * i + 1]) * sy
+                        drawImage(
+                            image = mask,
+                            srcOffset = IntOffset.Zero,
+                            srcSize = IntSize(mask.width, mask.height),
+                            dstOffset = IntOffset((cx - d / 2).roundToInt(), (cy - d / 2).roundToInt()),
+                            dstSize = IntSize(d.roundToInt(), d.roundToInt()),
+                            alpha = (glow * b.weight).coerceIn(0f, 1f),
+                            colorFilter = filters[i],
+                            filterQuality = FilterQuality.Low,
+                        )
+                    }
                 }
-            }
-        },
+            },
     )
 }
 
