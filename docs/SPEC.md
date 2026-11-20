@@ -26,7 +26,7 @@ Everything here was verified on the real car on 2026-11-20 unless marked *unveri
   - Its `MainService` runs the MCU/CAN serial link (`/dev/ttyS0`), audio relay, radio and the Bluetooth service for the RDA BT module (`blink` daemon on `/dev/ttyS1`).
   - It is NOT a persistent process. Our app becomes the default HOME, so we must make sure the stock process and its `MainService` still start at boot and stay alive. Verify the approach from the decompiled code.
   - Option: send an explicit broadcast to its exported `ChangeMenuReceiver` (action `com.unibroad.menu.changeMenu`) to start the process. Check `LauncherApplication.onCreate` to confirm it starts `MainService`.
-- **Decompiled source (read-only reference):** `/Users/bhavish/.t3/scratch/2026-11-20-okay-i-have-this-mercedes-acb05a73/pulled/launcher/jadx/sources/`. Key classes:
+- **Decompiled source (read-only reference):** `reference/stock-firmware/launcher/jadx/sources/ (local only, git-ignored)`. Key classes:
   - `com/touchus/benchilauncher/MainService.java`: `handleKey` around L3554; `CANListenner.onHandleIdriver`; `wakeUpFromAcc` ~L1593; `enterAcc` ~L1554
   - `com/backaudio/android/driver/can/CanboxParse.java`: raw CAN-box frame decoding, the source of truth for our decoder
   - `com/backaudio/android/driver/beans/*.java` (CarBaseInfo, CarRunInfo, AirInfo, CarRadarInfo, SCarPanelInfo)

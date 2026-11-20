@@ -18,3 +18,6 @@ captures/
 *.keystore
 spotify_client_id
 secrets.properties
+
+# local reference material (decompiled stock firmware, device logs) — never commit
+reference/
