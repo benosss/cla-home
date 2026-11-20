@@ -15,7 +15,7 @@ import app.clahome.core.CallState
  * | `IF: ...` | hung up |
  * | `IA: ...` / `IB: ...` | HFP disconnected / connected |
  * | `MG: onPhoneStatus() <EPhoneStatus>` | module status (CONNECTED = idle, TALKING, ...) |
- * | `PB: name=<n> number=<x>` | phonebook entry (used only to name callers, kept in memory) |
+ * | `PB: name=<n> number=<x>`, `PD: ...` | phonebook / call-record entry (used only to name callers, kept in memory) |
  * | ` hexstring: MX0<12-char address><name>` | the connected phone's name |
  *
  * Names and numbers stay in memory and are never logged. Not thread-safe; one caller.
@@ -45,6 +45,7 @@ class CallTracker(private val wallClock: () -> Long) {
         when {
             body.startsWith(" hexstring: MX0") -> deviceName(body.removePrefix(" hexstring: MX0"))
             body.startsWith("PB: ") -> phonebookEntry(body.removePrefix("PB: "))
+            body.startsWith("PD: ") -> phonebookEntry(body.removePrefix("PD: "))
             body.startsWith("IA:") -> { connectedPhone = null; endCall() }
             body.startsWith("IB:") -> if (connectedPhone == null) connectedPhone = DEFAULT_PHONE_NAME
             body.startsWith("MG: onPhoneStatus() ") -> status(body.removePrefix("MG: onPhoneStatus() ").trim(), nowMs, live)

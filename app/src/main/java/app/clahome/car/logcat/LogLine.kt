@@ -10,6 +10,8 @@ data class LogLine(
     val level: Char,
     val tag: String,
     val message: String,
+    /** Process id of the writer (the stock launcher's, for every line we read); 0 if unparseable. */
+    val pid: Int = 0,
 ) {
     companion object {
         private const val TIME_LEN = 18 // "11-20 17:05:39.870"
@@ -26,7 +28,20 @@ data class LogLine(
             val pidStart = line.lastIndexOf('(', headerEnd)
             if (pidStart <= TIME_LEN + 3) return null
             val tag = line.substring(TIME_LEN + 3, pidStart)
-            return LogLine(time, level, tag, line.substring(headerEnd + 3))
+            val pid = parsePid(line, pidStart + 1, headerEnd)
+            return LogLine(time, level, tag, line.substring(headerEnd + 3), pid)
+        }
+
+        /** Digits between the parentheses ("( 2099)"), without allocating. */
+        private fun parsePid(line: String, from: Int, to: Int): Int {
+            var pid = 0
+            for (i in from until to) {
+                val c = line[i]
+                if (c == ' ') continue
+                if (c !in '0'..'9' || pid > 9_999_999) return 0
+                pid = pid * 10 + (c - '0')
+            }
+            return pid
         }
     }
 }

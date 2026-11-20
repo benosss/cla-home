@@ -12,7 +12,9 @@ import app.clahome.core.CallSource
 import app.clahome.core.CallState
 import app.clahome.core.CarDataSource
 import app.clahome.core.CarState
+import app.clahome.core.Clock
 import app.clahome.core.DrivingStateProvider
+import app.clahome.core.Gear
 import app.clahome.core.InputEvent
 import app.clahome.core.InputRouter
 import app.clahome.core.InputSource
@@ -28,6 +30,9 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.WeakHashMap
@@ -50,6 +55,10 @@ object CarModule {
         }
     }
 
+    /**
+     * The logcat source. A second source (the data bridge, REQUIREMENTS E5) plugs in here:
+     * `FallbackCarDataSource(graph.env.scope, listOf(logcat, bridge))`.
+     */
     fun carDataSource(graph: AppServices): CarDataSource = LogcatCarDataSource(pipeline(graph))
 
     fun inputSource(graph: AppServices): InputSource = LogcatInputSource(pipeline(graph))
@@ -60,9 +69,19 @@ object CarModule {
 
     fun drivingStateProvider(graph: AppServices): DrivingStateProvider = DrivingStateProviderImpl(graph)
 
-    fun stockLauncher(graph: AppServices): StockLauncher = StockLauncherImpl(graph)
+    fun stockLauncher(graph: AppServices): StockLauncher {
+        val pages = PageKeeper(graph.env.scope, graph.env.clock) { graph.navigator }
+        return StockLauncherImpl(
+            scope = graph.env.scope,
+            clock = graph.env.clock,
+            health = { graph.carData.health },
+            stockPid = { pipeline(graph).stockPid },
+            actions = AndroidStockActions(graph.env.context),
+            onHomeGuard = pages::keepUntil,
+        )
+    }
 
-    fun stockEventSource(graph: AppServices): StockEventSource = StockEventSourceImpl()
+    fun stockEventSource(graph: AppServices): StockEventSource = StockEventSourceImpl(graph.env.clock)
 
     /** Called once per process from AppGraph.start(), off the main thread. */
     fun start(graph: AppServices) {
@@ -77,7 +96,40 @@ object CarModule {
             registerStockReceiver(graph.env.context, events)
         }
 
+        (graph.stockLauncher as? StockLauncherImpl)?.let { watchStockLayers(graph, it) }
         CarOverlayProducer(graph).start(graph.env.scope)
+    }
+
+    /** Keeps the stock launcher's view of the screen in step with the car (360° view, ACC). */
+    private fun watchStockLayers(graph: AppServices, stock: StockLauncherImpl) {
+        val scope = graph.env.scope
+        scope.launch {
+            graph.stockEvents.events.collect {
+                when (it) {
+                    StockEvent.Wake -> stock.onWake()
+                    StockEvent.Standby -> stock.onStandby()
+                    is StockEvent.Zlink -> Unit
+                }
+            }
+        }
+        // A camera layer going away (back to Android) means the 360° view we opened is closed.
+        scope.launch {
+            graph.carData.state.map { it.reverseActive }.distinctUntilChanged().collect { covered ->
+                if (!covered) stock.onCameraClosed()
+            }
+        }
+        // Never leave a 360° view we opened up once the car is really driving (it hides the map).
+        scope.launch {
+            combine(graph.carData.state, graph.driving.state) { car, driving ->
+                driving.speedKmh > CarRules.CAMERA_AUTO_CLOSE_KMH && car.gear != Gear.R
+            }.collect { fast ->
+                // Checked on every update (a few per second at most), so a view opened at speed closes too.
+                if (fast && stock.cameraViewOpen) {
+                    stock.onCameraClosed()
+                    stock.close360()
+                }
+            }
+        }
     }
 
     /**
@@ -124,12 +176,19 @@ private class LogcatCallSource(pipeline: CarLogPipeline, private val context: Co
 /**
  * MCU ACC on/off and ZLink status. [onBroadcast] input is UNTRUSTED (exported receiver): only known actions
  * and bounded string extras are read, and the effects are benign (pause/resume, status text).
+ *
+ * ACC arrives twice (the broadcast and the stock launcher's log line): a repeat of the same ACC event
+ * within [ACC_REPEAT_MS] updates nothing and isn't re-emitted.
  */
-internal class StockEventSourceImpl : StockEventSource {
+internal class StockEventSourceImpl(private val clock: Clock = Clock { System.nanoTime() / 1_000_000L }) : StockEventSource {
     private val _events = MutableSharedFlow<StockEvent>(extraBufferCapacity = 8, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     override val events: SharedFlow<StockEvent> = _events.asSharedFlow()
     private val _status = MutableStateFlow(StockStatus())
     override val status: StateFlow<StockStatus> = _status.asStateFlow()
+
+    private val lock = Any()
+    private var lastAcc: StockEvent? = null
+    private var lastAccAtMs = 0L
 
     override fun onBroadcast(intent: Intent) {
         val event = try {
@@ -149,6 +208,14 @@ internal class StockEventSourceImpl : StockEventSource {
     }
 
     fun onTrusted(event: StockEvent) {
+        if (event is StockEvent.Wake || event is StockEvent.Standby) {
+            synchronized(lock) {
+                val now = clock.nowMs()
+                if (event == lastAcc && now - lastAccAtMs < ACC_REPEAT_MS) return
+                lastAcc = event
+                lastAccAtMs = now
+            }
+        }
         _status.update {
             when (event) {
                 StockEvent.Wake -> it.copy(standby = false)
@@ -159,9 +226,10 @@ internal class StockEventSourceImpl : StockEventSource {
         _events.tryEmit(event)
     }
 
-    private fun String.isSafeToken() = all { it.isLetterOrDigit() || it == '_' || it == '-' }
+    private fun String.isSafeToken() = isNotEmpty() && all { it.isLetterOrDigit() || it == '_' || it == '-' }
 
-    private companion object {
-        const val MAX_EXTRA = 64
+    companion object {
+        private const val MAX_EXTRA = 64
+        const val ACC_REPEAT_MS = 5_000L
     }
 }

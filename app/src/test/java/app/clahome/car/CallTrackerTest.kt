@@ -80,6 +80,27 @@ class CallTrackerTest {
     }
 
     @Test
+    fun callRecordLinesNameCallersToo() {
+        bt("PD: name=Garage number=01632 960123", live = false)
+        bt("PB: invalid protocol name=broken", live = false)
+        bt("ID: onIncomingCall() +441632960123", now = 5)
+        assertEquals(CallState.Ringing("Garage", "+441632960123"), t.state)
+    }
+
+    @Test
+    fun hiddenNumberAndTheStatusOnlyPath() {
+        // Some phones send only the status lines (MG digit -> EPhoneStatus as PhoneStatusProtocol.setPhoneStatus maps it).
+        bt("MG: onPhoneStatus() INCOMING_CALL", now = 1)
+        bt("ID: onIncomingCall() ", now = 2) // withheld number
+        assertEquals(CallState.Ringing(null, null), t.state)
+        bt("MG: onPhoneStatus() TALKING", now = 3)
+        assertEquals(CallState.Active(null, null, sinceMs = 3), t.state)
+        bt("MG: onPhoneStatus() CONNECTED", now = 4) // back to connected = call over
+        assertEquals(CallState.Idle, t.state)
+        assertEquals(Direction.INCOMING, t.recent.single().direction)
+    }
+
+    @Test
     fun unrelatedLinesAreIgnored() {
         assertEquals(false, t.apply("something else", 0, true))
         assertEquals(false, bt(" bluetoothprot recv::0d0a49560d0a"))

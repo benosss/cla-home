@@ -7,6 +7,7 @@ import app.clahome.core.Clock
 import app.clahome.core.Gear
 import app.clahome.core.InputEvent
 import app.clahome.core.InputKey
+import app.clahome.core.SourceHealth
 import app.clahome.core.StockEvent
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
@@ -64,7 +65,77 @@ class CarLogPipelineTest {
         assertEquals(70_129L, s.odometerKm)
         assertNull(s.rpm)
         assertFalse(s.tpmsSupported) // all four sensors read the fixed 260
-        assertTrue(s.canboxVersion!!.startsWith("LY-Benz-V242"))
+        assertEquals("LY-Benz-V242", s.canboxVersion)
+        // Fuel: the cluster showed about half a tank, but this CAN box has no fuel field at all (neither the
+        // raw frames nor the stock CarRunInfo carry one), and range reads 0 with the engine off.
+        assertNull(s.fuelL100)
+        assertNull(s.rangeKm)
+        assertFalse(s.stale)
+    }
+
+    @Test
+    fun rawSessionAcrossTheAccDipAndTheWakeBurst() = runTest {
+        val p = pipeline()
+        val s = p.replay("raw-can-bt-session.log", at = listOf("17:06:59.000", "17:07:34.000", "17:09:30.000"))
+        // 17:06:56: the low beam went off and ACC dropped (standby 17:06:58), back at 17:07:30-33.
+        assertFalse(s.getValue("17:06:59.000").lights.low)
+        val woken = s.getValue("17:07:34.000")
+        assertTrue(woken.lights.low)
+        // The CAN box re-sent everything after the wake: climate, doors (passenger door open), radar.
+        val climate = woken.climate!!
+        assertEquals(20.0f, climate.leftC, 0.01f)
+        assertEquals(20.0f, climate.rightC, 0.01f)
+        assertFalse(climate.on)
+        assertTrue(woken.doors.frontLeft)
+        assertFalse(woken.doors.frontRight)
+        assertTrue(woken.seatbeltWarning)
+        assertEquals(12, woken.radar!!.rearLeft)
+        assertEquals(12, woken.radar!!.frontRight)
+        // 0x35 reported the handbrake off for 70 ms at 17:07:27.2; it's on again (as on the cluster).
+        assertTrue(s.getValue("17:09:30.000").handbrake)
+        // The trip survived the 35 s ACC dip.
+        assertEquals(5, s.getValue("17:09:30.000").tripTimeMin)
+        assertEquals(2099, p.stockPid.value)
+    }
+
+    @Test
+    fun healthReportsFramesPerSecondAndGoesStale() = runTest {
+        val p = pipeline()
+        var last = 0L
+        for (line in Fixtures.lines("raw-can-bt-session.log")) {
+            val t = Fixtures.timeMs(line) ?: continue
+            if (t > Fixtures.timeOfDay("17:05:00.000")) break
+            p.process(line, live = true, nowMs = t)
+            last = t
+        }
+        val h = p.health.value
+        assertEquals(SourceHealth.Status.OK, h.status)
+        assertEquals("logcat", h.source)
+        // ~3 CAN frames and ~1.5 decoded lines per second in this capture.
+        assertTrue("fps ${h.framesPerSecond}", h.framesPerSecond!! in 2f..8f)
+        assertTrue(h.detail!!.contains("frames/s"))
+
+        p.checkHealth(last + 10_000)
+        assertEquals(SourceHealth.Status.OK, p.health.value.status)
+        p.checkHealth(last + CarLogPipeline.STALE_MS + 2_000)
+        assertEquals(SourceHealth.Status.STALE, p.health.value.status)
+        assertTrue(p.state.value.stale)
+        // Frames again: live.
+        p.process("11-20 17:05:30.000 D/driverlog_canbox( 2099): canboxParse:[2e360a3fff000000000000000081]", true, last + 40_000)
+        assertEquals(SourceHealth.Status.OK, p.health.value.status)
+        assertFalse(p.state.value.stale)
+    }
+
+    @Test
+    fun aRestartedStockProcessShowsUpAsANewPid() = runTest {
+        val p = pipeline()
+        assertNull(p.stockPid.value)
+        p.process("11-20 17:05:30.000 D/driverlog_canbox( 2099): canboxParse:[2e360a3fff000000000000000081]", false, 0)
+        assertNull("seeded lines may come from an older process", p.stockPid.value)
+        p.process("11-20 17:05:31.000 D/driverlog_canbox( 2099): canboxParse:[2e360a3fff000000000000000081]", true, 1)
+        assertEquals(2099, p.stockPid.value)
+        p.process("11-20 17:15:31.000 D/listenlogread( 3150): <<<onWakeUp ECarLayer = ANDROID", true, 2)
+        assertEquals(3150, p.stockPid.value)
     }
 
     @Test

@@ -12,11 +12,13 @@ import android.os.Looper
 import androidx.core.content.ContextCompat
 import app.clahome.core.AppServices
 import app.clahome.core.CarState
+import app.clahome.core.Clock
 import app.clahome.core.DrivingState
 import app.clahome.core.DrivingStateProvider
 import app.clahome.core.SpeedSource
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -27,26 +29,87 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.transformLatest
 import kotlin.math.roundToInt
 
-/** moving / night from car data; pure so it can be unit-tested. */
+/** Speed source selection and night, pure so it can be unit-tested. */
 object DrivingRules {
-    fun of(car: CarState, gpsSpeedKmh: Int?): DrivingState {
+    data class Input(val speedKmh: Int, val source: SpeedSource, val night: Boolean)
+
+    /** CAN speed first, GPS only when the CAN box reports none. Night = low beam (owner decision). */
+    fun input(car: CarState, gpsSpeedKmh: Int?): Input {
         val (speed, source) = when {
             car.speedKmh != null -> car.speedKmh to SpeedSource.CAN
             gpsSpeedKmh != null -> gpsSpeedKmh to SpeedSource.GPS
             else -> 0 to SpeedSource.NONE
         }
-        return DrivingState(
-            speedKmh = speed,
-            moving = speed > DrivingState.MOVING_THRESHOLD_KMH,
-            night = car.lights.low,
-            speedSource = source,
-        )
+        return Input(speed, source, night = car.lights.low)
+    }
+
+    /** Stateless view (no hysteresis): moving = speed > 5 km/h. */
+    fun of(car: CarState, gpsSpeedKmh: Int?): DrivingState {
+        val i = input(car, gpsSpeedKmh)
+        return DrivingState(i.speedKmh, i.speedKmh > DrivingState.MOVING_THRESHOLD_KMH, i.night, i.source)
     }
 }
 
-/** CAN speed (0x35/0x36/0x01); GPS speed only while the CAN box reports none. */
+/**
+ * The 5 km/h lockout with hysteresis, so stop-and-go traffic doesn't flip the UI: moving turns on above
+ * [onAboveKmh] at once, and off only after the speed has stayed below [offBelowKmh] for [offHoldMs].
+ * Not thread-safe.
+ */
+class MovingHysteresis(
+    private val onAboveKmh: Int = DrivingState.MOVING_THRESHOLD_KMH,
+    private val offBelowKmh: Int = OFF_BELOW_KMH,
+    private val offHoldMs: Long = OFF_HOLD_MS,
+) {
+    var moving: Boolean = false
+        private set
+    private var slowSinceMs: Long? = null
+
+    /** Feeds one speed sample. Returns when to call again to complete a pending "stopped", or null. */
+    fun update(speedKmh: Int, nowMs: Long): Long? {
+        when {
+            speedKmh > onAboveKmh -> {
+                moving = true
+                slowSinceMs = null
+            }
+            !moving -> slowSinceMs = null
+            speedKmh < offBelowKmh -> {
+                val since = slowSinceMs ?: nowMs.also { slowSinceMs = it }
+                if (nowMs - since >= offHoldMs) {
+                    moving = false
+                    slowSinceMs = null
+                }
+            }
+            // Creeping between the thresholds while moving: still moving.
+            else -> slowSinceMs = null
+        }
+        return slowSinceMs?.let { it + offHoldMs }
+    }
+
+    companion object {
+        const val OFF_BELOW_KMH = 3
+        const val OFF_HOLD_MS = 3_000L
+    }
+}
+
+/** Applies [MovingHysteresis] to a stream of inputs, re-checking on time while a "stopped" is pending. */
+@OptIn(ExperimentalCoroutinesApi::class)
+internal fun Flow<DrivingRules.Input>.withHysteresis(clock: Clock): Flow<DrivingState> {
+    val hysteresis = MovingHysteresis()
+    return transformLatest { input ->
+        var again = hysteresis.update(input.speedKmh, clock.nowMs())
+        emit(DrivingState(input.speedKmh, hysteresis.moving, input.night, input.source))
+        while (again != null) {
+            delay((again - clock.nowMs()).coerceAtLeast(1L))
+            again = hysteresis.update(input.speedKmh, clock.nowMs())
+            emit(DrivingState(input.speedKmh, hysteresis.moving, input.night, input.source))
+        }
+    }.distinctUntilChanged()
+}
+
+/** CAN speed (0x01 / 0x36); GPS speed only while the CAN box reports none. */
 @OptIn(ExperimentalCoroutinesApi::class)
 internal class DrivingStateProviderImpl(graph: AppServices) : DrivingStateProvider {
 
@@ -57,8 +120,9 @@ internal class DrivingStateProviderImpl(graph: AppServices) : DrivingStateProvid
             .map { it.speedKmh == null }
             .distinctUntilChanged()
             .flatMapLatest { needGps -> if (needGps) gpsSpeedKmh() else flowOf(null) }
-        combine(graph.carData.state, gps) { car, gpsSpeed -> DrivingRules.of(car, gpsSpeed) }
+        combine(graph.carData.state, gps, DrivingRules::input)
             .distinctUntilChanged()
+            .withHysteresis(graph.env.clock)
             .stateIn(graph.env.scope, SharingStarted.WhileSubscribed(5_000), DrivingState())
     }
 
