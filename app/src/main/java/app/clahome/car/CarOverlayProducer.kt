@@ -6,9 +6,12 @@ import app.clahome.core.AppServices
 import app.clahome.core.ButtonState
 import app.clahome.core.CarState
 import app.clahome.core.DrivingState
+import app.clahome.core.Gear
+import app.clahome.core.InputEvent
 import app.clahome.core.InputKey
 import app.clahome.core.OverlayEvent
 import app.clahome.core.SafetyIssue
+import app.clahome.core.StockEvent
 import app.clahome.core.WarningKind
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -27,8 +30,11 @@ object CarRules {
     /** Below this (raw, 260 = 2.6 bar) a tyre counts as low. Only used when TPMS is really fitted. */
     const val LOW_TYRE_RAW = 200
 
-    /** Lights on with the engine off and the handbrake on for this long → amber warning. */
+    /** Lights on, parked, engine known to be off for this long → amber warning. */
     const val LIGHTS_ON_PARKED_MS = 120_000L
+
+    /** A 360° view we opened is closed above this speed (the reverse camera is never touched). */
+    const val CAMERA_AUTO_CLOSE_KMH = 20
 
     fun safetyIssues(car: CarState): List<SafetyIssue> = buildList {
         if (!car.hasData) return@buildList
@@ -43,7 +49,7 @@ object CarRules {
         if (car.handbrake) add(SafetyIssue.HANDBRAKE)
     }
 
-    /** The safety banner shows only while moving. */
+    /** The safety banner shows only while moving and stays until the issue is fixed (or the car stops). */
     fun safetyAlert(car: CarState, driving: DrivingState): OverlayEvent.SafetyAlert? {
         if (!driving.moving) return null
         val issues = safetyIssues(car)
@@ -60,12 +66,55 @@ object CarRules {
         return OverlayEvent.Warning(TYRE_ID, WarningKind.LOW_TYRE, "Low tyre pressure", detail)
     }
 
-    /** Engine off is what the CAN box reports as RPM 0x3FFF (decoded to null). */
-    fun lightsOnParked(car: CarState): Boolean =
-        car.hasData && car.lights.low && car.handbrake && car.rpm == null && (car.speedKmh ?: 0) == 0
+    enum class LightsOn { NO, LEAVING, ENGINE_OFF }
+
+    private fun parked(car: CarState) = (car.speedKmh ?: 0) == 0 && (car.handbrake || car.gear == Gear.P)
+
+    /**
+     * Lights left on when parked:
+     * - [LightsOn.LEAVING]: parked with the lights on and the driver's door (front RIGHT, RHD) open. Warn now.
+     * - [LightsOn.ENGINE_OFF]: parked with the lights on and the engine off. Only once this CAN box has shown
+     *   that it reports RPM at all ([rpmReported]); otherwise "no RPM" says nothing about the engine.
+     */
+    fun lightsOnParked(car: CarState, rpmReported: Boolean): LightsOn {
+        if (!car.hasData || car.stale || !parked(car) || !(car.lights.low || car.lights.high)) return LightsOn.NO
+        return when {
+            car.doors.frontRight -> LightsOn.LEAVING
+            rpmReported && (car.rpm == null || car.rpm == 0) -> LightsOn.ENGINE_OFF
+            else -> LightsOn.NO
+        }
+    }
+
+    fun lightsWarning(kind: LightsOn): OverlayEvent.Warning? = when (kind) {
+        LightsOn.NO -> null
+        LightsOn.LEAVING -> OverlayEvent.Warning(LIGHTS_ID, WarningKind.LIGHTS_ON_PARKED, "Lights are on", "Switch them off before you leave")
+        LightsOn.ENGINE_OFF -> OverlayEvent.Warning(LIGHTS_ID, WarningKind.LIGHTS_ON_PARKED, "Lights are on", "The engine is off")
+    }
 
     const val TYRE_ID = "tyre"
     const val LIGHTS_ID = "lights"
+}
+
+/**
+ * Mute as the stock launcher tracks it: MUTE toggles, VOL+/- unmute (`MainService.addVolume`). The stock
+ * mute switches the amplifier through the MCU, not Android's stream mute, so we mirror it. Not thread-safe.
+ */
+internal class MuteTracker {
+    var muted: Boolean = false
+        private set
+
+    fun onKey(event: InputEvent) {
+        if (event.btnState != ButtonState.UP) return
+        when (event.key) {
+            InputKey.MUTE -> muted = !muted
+            InputKey.VOL_ADD, InputKey.VOL_DES -> muted = false
+            else -> Unit
+        }
+    }
+
+    fun reset() {
+        muted = false
+    }
 }
 
 /** Posts the car's overlays: safety alerts, warnings, climate and volume feedback (docs/CONTRACTS.md section 5). */
@@ -73,12 +122,18 @@ internal class CarOverlayProducer(private val graph: AppServices) {
 
     fun start(scope: CoroutineScope) {
         val overlays = graph.overlays
+        val stock = graph.stockLauncher as? StockControl
 
         scope.launch {
             combine(graph.carData.state, graph.driving.state, CarRules::safetyAlert)
                 .distinctUntilChanged()
                 .collect { alert ->
-                    if (alert == null) overlays.resolve(OverlayEvent.SafetyAlert.KEY) else overlays.post(alert)
+                    if (alert == null) {
+                        overlays.resolve(OverlayEvent.SafetyAlert.KEY)
+                    } else {
+                        overlays.post(alert)
+                        stock?.wakeScreen() // A safety alert must be seen, even if the driver switched the screen off.
+                    }
                 }
         }
 
@@ -89,38 +144,56 @@ internal class CarOverlayProducer(private val graph: AppServices) {
         }
 
         scope.launch {
-            graph.carData.state.map(CarRules::lightsOnParked).distinctUntilChanged().collectLatest { on ->
-                val key = OverlayEvent.Warning.keyFor(CarRules.LIGHTS_ID)
-                if (!on) {
-                    overlays.resolve(key)
-                    return@collectLatest
+            var rpmReported = false
+            graph.carData.state
+                .map { car ->
+                    if ((car.rpm ?: 0) > 0) rpmReported = true
+                    CarRules.lightsOnParked(car, rpmReported)
                 }
-                delay(CarRules.LIGHTS_ON_PARKED_MS)
-                overlays.post(OverlayEvent.Warning(CarRules.LIGHTS_ID, WarningKind.LIGHTS_ON_PARKED, "Lights are on", "The engine is off"))
-            }
+                .distinctUntilChanged()
+                .collectLatest { kind ->
+                    val key = OverlayEvent.Warning.keyFor(CarRules.LIGHTS_ID)
+                    val warning = CarRules.lightsWarning(kind)
+                    if (warning == null) {
+                        overlays.resolve(key)
+                        return@collectLatest
+                    }
+                    if (kind == CarRules.LightsOn.ENGINE_OFF) delay(CarRules.LIGHTS_ON_PARKED_MS)
+                    overlays.post(warning)
+                }
         }
 
-        // Climate card on every change after the first report.
+        // Climate card on every change after the first report (the CAN box re-sends 0x03 on each change).
         scope.launch {
             graph.carData.state.map { it.climate }.filterNotNull().distinctUntilChanged().drop(1).collect {
                 overlays.post(OverlayEvent.ClimateFeedback(it))
             }
         }
 
-        // The stock launcher changes the volume; we only show it. Read it back once the change has landed.
+        // Incoming call while the screen is off: the stock BT service doesn't wake a screen we switched off.
         scope.launch {
-            val audio = graph.env.context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@launch
+            graph.calls.state.map { it.isActive }.distinctUntilChanged().filter { it }.collect { stock?.wakeScreen() }
+        }
+
+        // The stock launcher changes the volume; we only show it. Read it back once the change has landed.
+        val mute = MuteTracker()
+        scope.launch {
+            graph.stockEvents.events.collect { if (it is StockEvent.Wake || it is StockEvent.Standby) mute.reset() }
+        }
+        scope.launch {
+            val audio = graph.env.context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             graph.input.events
                 .filter { it.key == InputKey.VOL_ADD || it.key == InputKey.VOL_DES || it.key == InputKey.MUTE }
                 .filter { it.btnState == ButtonState.DOWN || it.btnState == ButtonState.UP }
-                .collectLatest {
+                .collectLatest { event ->
+                    mute.onKey(event)
                     delay(VOLUME_SETTLE_MS)
                     val stream = AudioManager.STREAM_MUSIC
                     overlays.post(
                         OverlayEvent.VolumeFeedback(
-                            level = audio.getStreamVolume(stream),
-                            max = audio.getStreamMaxVolume(stream).coerceAtLeast(1),
-                            muted = audio.isStreamMute(stream),
+                            level = audio?.getStreamVolume(stream) ?: 0,
+                            max = (audio?.getStreamMaxVolume(stream) ?: 1).coerceAtLeast(1),
+                            muted = mute.muted || audio?.isStreamMute(stream) == true,
                         ),
                     )
                 }

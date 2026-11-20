@@ -37,6 +37,11 @@ data class CarState(
     val canboxVersion: String? = null,
     /** [Clock] time of the last decoded frame; null = no data yet (don't show "All closed" before this). */
     val lastFrameAtMs: Long? = null,
+    /**
+     * The source has gone quiet (no frame for 15 s while it was running, see [SourceHealth.Status.STALE]): every value
+     * above is the last one seen, not live. Show the data as stale (e.g. grey pill "No signal").
+     */
+    val stale: Boolean = false,
 ) {
     val hasData: Boolean get() = lastFrameAtMs != null
 }
@@ -82,6 +87,8 @@ data class Climate(
     val ac: Boolean,
     val recirc: Boolean,
     val defrost: Boolean,
+    /** The climate system is switched on (stock `iAirOpen`). false = "Off": the temperatures are only set points. */
+    val on: Boolean = true,
 )
 
 /** Parking radar, one raw distance level per sensor as decoded (the stock driver's idle value is 12). */
@@ -105,6 +112,8 @@ data class SourceHealth(
     val lastFrameAtMs: Long? = null,
     val restarts: Int = 0,
     val detail: String? = null,
+    /** Decoded frames per second over the last few seconds; null before the first frame. */
+    val framesPerSecond: Float? = null,
 ) {
     enum class Status { STOPPED, STARTING, OK, STALE, ERROR }
 }

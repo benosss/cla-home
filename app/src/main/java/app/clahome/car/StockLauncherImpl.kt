@@ -4,17 +4,25 @@ import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.util.Log
-import app.clahome.core.AppServices
+import android.os.SystemClock
+import app.clahome.core.CameraView
+import app.clahome.core.Clock
 import app.clahome.core.Packages
+import app.clahome.core.SourceHealth
+import app.clahome.core.StockHooks
 import app.clahome.core.StockLauncher
 import app.clahome.core.StockMenu
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Broadcasts understood by the stock launcher. Always package-targeted, never implicit. */
 internal object StockBroadcasts {
@@ -48,86 +56,331 @@ internal object StockBroadcasts {
     }
 }
 
+/** How the stock launcher handles each `changeMenu` command (decompiled `ChangeMenuReceiver` / `MainService`). */
+internal val StockMenu.injectsHome: Boolean
+    get() = when (this) {
+        // Handled through MainService message 1036: inject KEYCODE_HOME, then Launcher.goToIcon 200 ms later.
+        StockMenu.ORIGINAL, StockMenu.RADIO, StockMenu.PHONE, StockMenu.BT_MUSIC,
+        StockMenu.INSTRUMENT, StockMenu.SETTINGS -> true
+        // Sent straight to the MCU from the receiver.
+        StockMenu.OPEN_360, StockMenu.CAMERA_LEFT, StockMenu.CAMERA_RIGHT, StockMenu.CAMERA_REAR,
+        StockMenu.CAMERA_FRONT, StockMenu.CLOSE_360, StockMenu.CLOSE_SCREEN, StockMenu.OPEN_SCREEN -> false
+    }
+
+/** The command switches a fragment or dialog inside the stock Launcher activity, so that must be in front. */
+internal val StockMenu.showsStockScreen: Boolean
+    get() = this == StockMenu.PHONE || this == StockMenu.BT_MUSIC || this == StockMenu.SETTINGS
+
+internal val StockMenu.opensCamera: Boolean
+    get() = CameraView.entries.any { it.menu == this }
+
+/** One step of carrying out a stock command. */
+internal sealed interface StockStep {
+    /** Start (or bring to front) the stock `Launcher` activity. */
+    data object ShowStockLauncher : StockStep
+
+    /** Bring our HOME activity back to the front. */
+    data object ShowOurHome : StockStep
+
+    data class Broadcast(val menu: StockMenu) : StockStep
+
+    data class Wait(val ms: Long) : StockStep
+
+    /** The stock launcher is about to inject KEYCODE_HOME: don't treat it as the user's (G4). */
+    data class ExpectInjectedHome(val ms: Long) : StockStep
+}
+
+/**
+ * Plans a `changeMenu` command. Pure, so the ordering rules are unit-tested.
+ *
+ * - **Priming**: `ChangeMenuReceiver` ignores every command while `LauncherApplication.launcherHandler` is
+ *   null, and only `Launcher.onCreate` sets it. After a stock process (re)start, e.g. MainService restarted
+ *   as a sticky service, that's the case even though CAN frames flow. So unless we know the Launcher ran
+ *   in the current stock process ([primed]), start it first and give its onCreate time.
+ * - **HOME injection**: commands handled via MainService message 1036 inject KEYCODE_HOME (we're HOME).
+ * - **Stock screens** (phone, BT music, settings) live inside the stock Launcher activity, which is behind
+ *   us after that injected HOME: bring it to the front once `goToIcon` (at +200 ms) has switched it.
+ * - After priming for anything else, put our HOME back in front of the stock launcher we raised.
+ */
+internal object StockCommandPlanner {
+    const val PRIME_MS = 1_500L
+    const val HOME_GUARD_MS = 2_500L
+    const val FRONT_DELAY_MS = 900L
+
+    fun plan(menu: StockMenu, primed: Boolean): List<StockStep> = buildList {
+        if (!primed) {
+            // MainService.onCreate injects KEYCODE_HOME too if this is what starts it.
+            add(StockStep.ExpectInjectedHome(PRIME_MS + HOME_GUARD_MS))
+            add(StockStep.ShowStockLauncher)
+            add(StockStep.Wait(PRIME_MS))
+        }
+        if (menu.injectsHome) add(StockStep.ExpectInjectedHome(HOME_GUARD_MS))
+        add(StockStep.Broadcast(menu))
+        when {
+            menu.showsStockScreen -> {
+                add(StockStep.Wait(FRONT_DELAY_MS))
+                add(StockStep.ShowStockLauncher)
+            }
+            !primed -> {
+                add(StockStep.Wait(FRONT_DELAY_MS))
+                add(StockStep.ShowOurHome)
+            }
+        }
+    }
+}
+
+/** What the input router and the overlay producer need from the stock launcher besides [StockLauncher]. */
+internal interface StockControl : StockHooks {
+    /** A 360° view we opened (not the reverse camera) is probably on screen. */
+    val cameraViewOpen: Boolean
+
+    /** Bring our HOME activity to the front (knob star while a stock screen or another app is in front). */
+    fun showOurHome()
+}
+
+/** The Android side of [StockLauncherImpl]; replaced by a recorder in tests. */
+internal interface StockActions {
+    fun broadcast(menu: StockMenu)
+
+    /** Starts (or brings to front) the stock Launcher activity. False if it can't be started. */
+    fun showStockLauncher(): Boolean
+
+    fun showOurHome(): Boolean
+
+    /** The stock pid whose Launcher we know has run, if remembered for this boot. */
+    fun loadPrimedPid(): Int?
+
+    fun savePrimedPid(pid: Int)
+}
+
+internal class AndroidStockActions(private val context: Context) : StockActions {
+    private val prefs by lazy { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+
+    override fun broadcast(menu: StockMenu) = StockBroadcasts.changeMenu(context, menu)
+
+    override fun showStockLauncher(): Boolean = start(
+        Intent(Intent.ACTION_MAIN)
+            .setComponent(ComponentName(Packages.STOCK_LAUNCHER, STOCK_LAUNCHER_ACTIVITY))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
+    )
+
+    override fun showOurHome(): Boolean = start(
+        Intent(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_HOME)
+            .setPackage(Packages.SELF)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
+    )
+
+    override fun loadPrimedPid(): Int? = runCatching {
+        if (prefs.getLong(KEY_BOOT, 0L) == bootId()) prefs.getInt(KEY_PID, 0).takeIf { it > 0 } else null
+    }.getOrNull()
+
+    override fun savePrimedPid(pid: Int) {
+        runCatching { prefs.edit().putInt(KEY_PID, pid).putLong(KEY_BOOT, bootId()).apply() }
+    }
+
+    /** Device boot time at minute resolution: pids are only comparable within one boot. */
+    private fun bootId(): Long = (System.currentTimeMillis() - SystemClock.elapsedRealtime()) / 60_000L
+
+    private fun start(intent: Intent): Boolean = try {
+        context.startActivity(intent)
+        true
+    } catch (e: ActivityNotFoundException) {
+        CarLog.w(TAG, "Activity not found: ${intent.component ?: intent.`package`}")
+        false
+    } catch (e: SecurityException) {
+        CarLog.w(TAG, "Not allowed to start ${intent.component ?: intent.`package`}")
+        false
+    }
+
+    private companion object {
+        const val TAG = "StockLauncher"
+        const val PREFS = "car_stock_launcher"
+        const val KEY_PID = "primed_pid"
+        const val KEY_BOOT = "primed_boot"
+        const val STOCK_LAUNCHER_ACTIVITY = "com.touchus.benchilauncher.Launcher"
+    }
+}
+
 /**
  * Remote control of the stock launcher, and keeping its MainService (CAN/MCU link, BT, radio) alive.
+ * Commands run one at a time, in order, on [scope]; every public method returns at once.
  *
  * MainService is not exported and only the stock `Launcher` activity starts it (`Launcher.onCreate`);
  * `LauncherApplication.onCreate` doesn't, so a broadcast that merely wakes the process is not enough.
  * [ensureRunning] therefore starts that activity once, waits for CAN frames to appear in the log (which
  * proves MainService runs) and returns to our HOME. It only does so when the log has gone quiet, and at
  * most once per [MIN_RELAUNCH_INTERVAL_MS], because it briefly shows the stock screen.
+ *
+ * @param health the car data source health (CAN frames in the log = MainService runs).
+ * @param stockPid the stock launcher's process id from its log lines (see [CarLogPipeline.stockPid]).
+ * @param onHomeGuard told when an injected KEYCODE_HOME is expected, until when (see [PageKeeper]).
  */
-internal class StockLauncherImpl(private val graph: AppServices) : StockLauncher {
+internal class StockLauncherImpl(
+    private val scope: CoroutineScope,
+    private val clock: Clock,
+    private val health: () -> StateFlow<SourceHealth>,
+    private val stockPid: () -> StateFlow<Int?>,
+    private val actions: StockActions,
+    private val onHomeGuard: (untilMs: Long) -> Unit = {},
+) : StockLauncher, StockControl {
 
-    private val context = graph.env.context
-    private val mutex = Mutex()
-    private var lastLaunchAtMs: Long? = null
-
-    override fun changeMenu(menu: StockMenu) {
-        StockBroadcasts.changeMenu(context, menu)
+    private sealed interface Job {
+        data class Menu(val menu: StockMenu) : Job
+        data object EnsureRunning : Job
+        data object OurHome : Job
     }
 
-    override fun ensureRunning() {
-        graph.env.scope.launch {
-            if (!mutex.tryLock()) return@launch // Already in progress.
-            try {
-                ensureRunningLocked()
-            } finally {
-                mutex.unlock()
+    private val jobs = Channel<Job>(capacity = 8, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    private val workerStarted = AtomicBoolean(false)
+
+    @Volatile private var homeGuardUntilMs = Long.MIN_VALUE
+    @Volatile private var primedPid: Int? = null
+    private var primedLoaded = false
+    @Volatile private var lastLaunchAtMs: Long? = null
+    @Volatile private var cameraOpenedAtMs: Long? = null
+    private val wakeQueued = AtomicBoolean(false)
+
+    private val _screenOff = MutableStateFlow(false)
+    override val screenOff: StateFlow<Boolean> = _screenOff.asStateFlow()
+
+    override val cameraViewOpen: Boolean
+        get() = cameraOpenedAtMs?.let { clock.nowMs() - it < CAMERA_TIMEOUT_MS } ?: false
+
+    override fun isInjectedHomeExpected(): Boolean = clock.nowMs() < homeGuardUntilMs
+
+    override fun changeMenu(menu: StockMenu) = submit(Job.Menu(menu))
+
+    override fun ensureRunning() = submit(Job.EnsureRunning)
+
+    override fun showOurHome() = submit(Job.OurHome)
+
+    override fun wakeScreen() {
+        if (_screenOff.value && wakeQueued.compareAndSet(false, true)) changeMenu(StockMenu.OPEN_SCREEN)
+    }
+
+    /** The 360° view is gone (the layer went back to Android, or we closed it). */
+    fun onCameraClosed() {
+        cameraOpenedAtMs = null
+    }
+
+    /** ACC off: any 360° view goes with it. A screen we switched off stays "off" until the wake. */
+    fun onStandby() {
+        cameraOpenedAtMs = null
+    }
+
+    /** ACC on: make sure a screen we switched off before standby comes back on. */
+    fun onWake() {
+        cameraOpenedAtMs = null
+        wakeScreen()
+    }
+
+    private fun submit(job: Job) {
+        if (workerStarted.compareAndSet(false, true)) {
+            scope.launch {
+                for (j in jobs) {
+                    try {
+                        run(j)
+                    } catch (e: RuntimeException) {
+                        CarLog.w(TAG, "Stock command failed: ${e.javaClass.simpleName}")
+                    }
+                }
+            }
+        }
+        jobs.trySend(job)
+    }
+
+    private suspend fun run(job: Job) {
+        if (!primedLoaded) {
+            primedLoaded = true
+            primedPid = actions.loadPrimedPid()
+        }
+        when (job) {
+            is Job.Menu -> runMenu(job.menu)
+            Job.EnsureRunning -> ensureRunningNow()
+            Job.OurHome -> actions.showOurHome()
+        }
+    }
+
+    private suspend fun runMenu(menu: StockMenu) {
+        val pid = stockPid().value
+        val primed = pid != null && pid == primedPid
+        for (step in StockCommandPlanner.plan(menu, primed)) {
+            when (step) {
+                StockStep.ShowStockLauncher -> actions.showStockLauncher()
+                StockStep.ShowOurHome -> actions.showOurHome()
+                is StockStep.Wait -> delay(step.ms)
+                is StockStep.ExpectInjectedHome -> guardHome(step.ms)
+                is StockStep.Broadcast -> {
+                    if (!primed) markPrimed()
+                    send(step.menu)
+                }
             }
         }
     }
 
-    private suspend fun ensureRunningLocked() {
-        val clock = graph.env.clock
+    private fun send(menu: StockMenu) {
+        actions.broadcast(menu)
+        when {
+            menu == StockMenu.CLOSE_SCREEN -> _screenOff.value = true
+            menu == StockMenu.OPEN_SCREEN -> {
+                _screenOff.value = false
+                wakeQueued.set(false)
+            }
+            menu == StockMenu.CLOSE_360 -> cameraOpenedAtMs = null
+            menu.opensCamera -> cameraOpenedAtMs = clock.nowMs()
+        }
+    }
+
+    /** The stock Launcher has run in the current stock process (we just started it). */
+    private suspend fun markPrimed() {
+        // If the stock process was not running, its first log line names the new process.
+        val pid = stockPid().value ?: withTimeoutOrNull(WAIT_FOR_SERVICE_MS) { stockPid().first { it != null } }
+        primedPid = pid
+        // Remembered across our own restarts (same boot), so an app update doesn't flash the stock screen.
+        if (pid != null) actions.savePrimedPid(pid)
+    }
+
+    private fun guardHome(ms: Long) {
+        homeGuardUntilMs = maxOf(homeGuardUntilMs, clock.nowMs() + ms)
+        onHomeGuard(homeGuardUntilMs)
+    }
+
+    private suspend fun ensureRunningNow() {
         if (logIsFresh()) return
         val last = lastLaunchAtMs
         if (last != null && clock.nowMs() - last < MIN_RELAUNCH_INTERVAL_MS) return
 
         val launchedAt = clock.nowMs()
         lastLaunchAtMs = launchedAt
-        val launched = startActivity(
-            Intent(Intent.ACTION_MAIN)
-                .setComponent(ComponentName(Packages.STOCK_LAUNCHER, STOCK_LAUNCHER_ACTIVITY))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
-        )
-        if (!launched) return
-        Log.i(TAG, "Started the stock launcher to bring up its MainService")
+        // MainService.onCreate injects KEYCODE_HOME when it starts; we also return HOME ourselves below.
+        guardHome(WAIT_FOR_SERVICE_MS + SETTLE_MS + HOME_RETURN_GUARD_MS)
+        if (!actions.showStockLauncher()) return
+        CarLog.i(TAG, "Started the stock launcher to bring up its MainService")
         val frame = withTimeoutOrNull(WAIT_FOR_SERVICE_MS) {
-            graph.carData.health.first { (it.lastFrameAtMs ?: Long.MIN_VALUE) >= launchedAt }
+            health().first { (it.lastFrameAtMs ?: Long.MIN_VALUE) >= launchedAt }
         }
-        if (frame == null) Log.w(TAG, "No CAN frames ${WAIT_FOR_SERVICE_MS}ms after starting the stock launcher")
+        if (frame == null) CarLog.w(TAG, "No CAN frames ${WAIT_FOR_SERVICE_MS}ms after starting the stock launcher")
+        markPrimed()
         delay(SETTLE_MS)
-        startActivity(
-            Intent(Intent.ACTION_MAIN)
-                .addCategory(Intent.CATEGORY_HOME)
-                .setPackage(Packages.SELF)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
-        )
+        guardHome(HOME_RETURN_GUARD_MS)
+        actions.showOurHome()
     }
 
     private fun logIsFresh(): Boolean {
-        val last = graph.carData.health.value.lastFrameAtMs ?: return false
-        return graph.env.clock.nowMs() - last < FRESH_MS
+        val last = health().value.lastFrameAtMs ?: return false
+        return clock.nowMs() - last < FRESH_MS
     }
 
-    private fun startActivity(intent: Intent): Boolean = try {
-        context.startActivity(intent)
-        true
-    } catch (e: ActivityNotFoundException) {
-        Log.w(TAG, "Activity not found: ${intent.component ?: intent.`package`}")
-        false
-    } catch (e: SecurityException) {
-        Log.w(TAG, "Not allowed to start ${intent.component ?: intent.`package`}")
-        false
-    }
-
-    private companion object {
-        const val TAG = "StockLauncher"
-        const val STOCK_LAUNCHER_ACTIVITY = "com.touchus.benchilauncher.Launcher"
+    companion object {
+        private const val TAG = "StockLauncher"
         const val FRESH_MS = 10_000L
         const val WAIT_FOR_SERVICE_MS = 6_000L
         const val SETTLE_MS = 400L
+        const val HOME_RETURN_GUARD_MS = 1_500L
         const val MIN_RELAUNCH_INTERVAL_MS = 10 * 60_000L
+
+        /** Forget a 360° view we opened after this long, in case its close was never seen. */
+        const val CAMERA_TIMEOUT_MS = 10 * 60_000L
     }
 }

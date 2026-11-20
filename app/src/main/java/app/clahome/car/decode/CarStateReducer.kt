@@ -9,38 +9,64 @@ import app.clahome.core.Tpms
  * Folds raw CAN frames and the stock launcher's decoded callback lines into one [CarState].
  * Raw frames win: a decoded line only updates a category that has had no raw frame for [rawPreferenceMs].
  * Not thread-safe; the log pipeline calls it from one coroutine.
+ *
+ * Original screen and reverse: the MCU's layer callbacks (`onShowOrHideCarLayer`) are authoritative. The
+ * CAN box's original-view flag (0x12 / `onOriginalCarView`, repeated every few seconds) only counts when
+ * it changes, so a repeated stale "original" can never re-hide the overlays after the layer went back to
+ * ANDROID. When unsure we prefer "Android visible": a wrong "covered" would hide safety alerts.
  */
 class CarStateReducer(private val rawPreferenceMs: Long = 5_000L) {
 
     private var state = CarState()
     private val lastRawAt = LongArray(CanUpdate.Category.entries.size) { Long.MIN_VALUE / 2 }
+    private val trip = TripComputer()
 
     private var reversingBit = false
     private var inP = false
     private var inPReported = false
     private var layerReverse = false
-    private var layerOriginal = false
+    private var layerCovered = false
     private var viewOriginal = false
+    private var lastRawView: Boolean? = null
+    private var lastLogView: Boolean? = null
     private var tpmsSupported = false
-    private var tripStartAtMs: Long? = null
+    private var tpmsPlausibleReports = 0
+    private var reportedAvgSpeed: Int? = null
     private var lastPublishedFrameAtMs: Long? = null
 
     val current: CarState get() = state
 
-    /** ACC on after standby: the trip timer restarts. */
-    fun onWake(nowMs: Long) {
-        tripStartAtMs = nowMs
+    /** The car's clock from the last 0x08 frame (diagnostics; the stock launcher sets the system time). */
+    var carClock: CanUpdate.CarClock? = null
+        private set
+
+    /** Distance driven this trip, km (diagnostics and tests). */
+    val tripDistanceKm: Double get() = trip.distanceKm
+
+    /** ACC on after standby: a long standby starts a new trip. */
+    fun onWake(nowMs: Long) = trip.onWake(nowMs)
+
+    /** ACC off. */
+    fun onStandby(nowMs: Long) = trip.onStandby(nowMs)
+
+    /** Marks the data stale (no frames for a while) or live again. Returns true if the state changed. */
+    fun setStale(stale: Boolean): Boolean {
+        if (state.stale == stale) return false
+        state = state.copy(stale = stale)
+        return true
     }
 
     /** Returns true if the published state changed. */
     fun applyRaw(update: CanUpdate, nowMs: Long): Boolean {
         lastRawAt[update.category.ordinal] = nowMs
+        trip.onFrame(nowMs)
         var s = state
         when (update) {
             is CanUpdate.Base -> {
                 inP = update.inP
                 if (update.inP) inPReported = true
                 reversingBit = update.reversing
+                update.speedKmh?.let { trip.onSpeed(it, nowMs) }
                 s = s.copy(lights = s.lights.copy(low = update.lowBeam), speedKmh = update.speedKmh ?: s.speedKmh)
             }
             is CanUpdate.Doors -> s = s.copy(
@@ -54,10 +80,14 @@ class CarStateReducer(private val rawPreferenceMs: Long = 5_000L) {
                 ),
                 seatbeltWarning = update.seatbeltWarning,
             )
-            is CanUpdate.Running -> s = s.copy(speedKmh = update.speedKmh ?: s.speedKmh, rpm = update.rpm)
+            is CanUpdate.Running -> {
+                update.speedKmh?.let { trip.onSpeed(it, nowMs) }
+                s = s.copy(speedKmh = update.speedKmh ?: s.speedKmh, rpm = update.rpm)
+            }
             is CanUpdate.Running35 -> s = s.copy(
                 lights = s.lights.copy(low = update.lowBeam, high = update.highBeam, fog = update.fog),
                 handbrake = update.handbrake,
+                // 0 = not reported in this frame (seen with the engine off): keep the last real range.
                 rangeKm = update.rangeKm ?: s.rangeKm,
                 rpm = update.rpm,
                 outsideTempC = update.outsideTempC ?: s.outsideTempC,
@@ -65,45 +95,73 @@ class CarStateReducer(private val rawPreferenceMs: Long = 5_000L) {
             )
             is CanUpdate.Air -> s = s.copy(climate = update.climate)
             is CanUpdate.RadarUpdate -> s = s.copy(radar = s.radar.withLevels(update.rear, update.levels))
-            is CanUpdate.OriginalView -> viewOriginal = update.original
-            is CanUpdate.Panel -> s = s.copy(espOff = update.espOff, sport = update.sport)
-            is CanUpdate.Version -> s = s.copy(canboxVersion = update.text)
+            is CanUpdate.OriginalView -> if (update.original != lastRawView) {
+                lastRawView = update.original
+                viewOriginal = update.original
+            }
+            is CanUpdate.Version -> s = s.copy(canboxVersion = update.model.ifEmpty { null } ?: s.canboxVersion)
+            is CanUpdate.CarClock -> carClock = update
+            is CanUpdate.Key, is CanUpdate.Unknown -> Unit
         }
         return publish(s, nowMs)
     }
 
     /** Returns true if the published state changed. */
     fun applyLog(event: StockLogEvent, nowMs: Long): Boolean {
+        trip.onFrame(nowMs)
         var s = state
         when (event) {
             is StockLogEvent.BaseInfo -> s = applyBaseInfo(s, event.fields, nowMs)
             is StockLogEvent.RunningInfo -> {
-                if (fresh(CanUpdate.Category.RUNNING, nowMs)) return publish(s, nowMs)
                 val f = event.fields
+                // Smartpie-only fields; on this car they read 0 and stay "not reported".
+                reportedAvgSpeed = f.int("averSpeed")?.takeIf { it > 0 } ?: reportedAvgSpeed
+                if (fresh(CanUpdate.Category.RUNNING, nowMs)) return publish(s, nowMs)
+                val speed = f.int("curSpeed")?.let(CanFrameDecoder::validSpeed)
+                speed?.let { trip.onSpeed(it, nowMs) }
                 s = s.copy(
-                    speedKmh = f.int("curSpeed") ?: s.speedKmh,
-                    avgSpeedKmh = f.int("averSpeed")?.takeIf { it > 0 } ?: s.avgSpeedKmh,
+                    speedKmh = speed ?: s.speedKmh,
                     rangeKm = f.int("mileage")?.let(CanFrameDecoder::validRange) ?: s.rangeKm,
                     odometerKm = f.long("totalMileage")?.takeIf { it > 0 }?.let { it / 10 } ?: s.odometerKm,
                     outsideTempC = f["outsideTemp"]?.toFloatOrNull()?.let(CanFrameDecoder::validTemp) ?: s.outsideTempC,
                     rpm = f.int("revolutions")?.let(CanFrameDecoder::validRpm),
-                    // Only the Smartpie protocol fills this (unverified scale: 0.1 L/100 km).
+                    // Unverified scale (0.1 L/100 km); only the Smartpie protocol fills it.
                     fuelL100 = f.int("oilConsumption")?.takeIf { it > 0 }?.let { it / 10f } ?: s.fuelL100,
                 )
             }
             is StockLogEvent.AirInfo -> if (!fresh(CanUpdate.Category.AIR, nowMs)) s = s.copy(climate = event.climate)
-            is StockLogEvent.OriginalView -> if (!fresh(CanUpdate.Category.VIEW, nowMs)) viewOriginal = event.original
-            is StockLogEvent.Layer -> {
-                val name = event.name
-                layerReverse = "REVERSE" in name || "360" in name
-                layerOriginal = !layerReverse && (name == "ORIGINAL" || name == "BT_CONNECT")
-                // Back to Android also means the original screen is gone, whatever the last 0x12 frame said.
-                if (name == "ANDROID") viewOriginal = false
+            is StockLogEvent.OriginalView -> if (event.original != lastLogView) {
+                lastLogView = event.original
+                if (!fresh(CanUpdate.Category.VIEW, nowMs)) viewOriginal = event.original
             }
-            is StockLogEvent.CanboxInfo -> s = s.copy(canboxVersion = s.canboxVersion ?: event.text)
+            is StockLogEvent.Layer -> applyLayer(event.name)
+            is StockLogEvent.CanboxInfo -> s = s.copy(canboxVersion = s.canboxVersion ?: event.model)
             is StockLogEvent.Key, StockLogEvent.Wake, StockLogEvent.Standby -> return false
         }
         return publish(s, nowMs)
+    }
+
+    /** `ECarLayer` names from `onShowOrHideCarLayer` (see the stock MainService switch). */
+    private fun applyLayer(name: String) {
+        when {
+            name == "QUERY" -> Unit
+            name == "ANDROID" || name == "SCREEN_OFF" -> {
+                layerReverse = false
+                layerCovered = false
+                // Back to Android also means the original screen is gone, whatever 0x12 said last.
+                viewOriginal = false
+            }
+            // REVERSE, REVERSE_AHD1-4, REVERSE_360, REVERSE_360_1, VGA_360_1/2, ADH_360, ORIGINAL_REVERSE.
+            "REVERSE" in name || "360" in name -> {
+                layerReverse = true
+                layerCovered = false
+            }
+            // ORIGINAL, BT_CONNECT, RECORDER, DV, DTV: another video source covers Android.
+            else -> {
+                layerReverse = false
+                layerCovered = true
+            }
+        }
     }
 
     private fun applyBaseInfo(start: CarState, f: Map<String, String>, nowMs: Long): CarState {
@@ -135,20 +193,22 @@ class CarStateReducer(private val rawPreferenceMs: Long = 5_000L) {
                 handbrake = f.bool("iBrake") ?: s.handbrake,
             )
         }
-        // TPMS has no raw frame on this protocol path.
+        // TPMS has no raw frame on this protocol path (only Smartpie's 0x0D fills psi_*).
         val psi = listOf("psi_fl", "psi_fr", "psi_rl", "psi_rr").map { f.int(it) }
         if (psi.all { it != null }) {
-            val (fl, fr, rl, rr) = psi.map { it!! }
-            val values = listOf(fl, fr, rl, rr)
-            // Unsupported while every sensor reports the fixed placeholder (260 on this car). Sticky once real.
-            if (values.all { it > 0 } && values.any { it != TPMS_PLACEHOLDER }) tpmsSupported = true
-            s = s.copy(tpms = Tpms(fl, fr, rl, rr))
+            val values = psi.map { it!! }
+            val plausible = values.all { it in TPMS_MIN_RAW..TPMS_MAX_RAW }
+            val placeholder = values.all { it == TPMS_PLACEHOLDER }
+            // Supported once real-looking values (not the fixed placeholder) arrive several times in a row.
+            // Sticky: a sensor dropping out later must not hide the tyres again.
+            tpmsPlausibleReports = if (plausible && !placeholder) tpmsPlausibleReports + 1 else 0
+            if (tpmsPlausibleReports >= TPMS_CONFIRM_REPORTS) tpmsSupported = true
+            s = s.copy(tpms = Tpms(values[0], values[1], values[2], values[3]))
         }
         return s
     }
 
     private fun publish(candidate: CarState, nowMs: Long): Boolean {
-        if (tripStartAtMs == null) tripStartAtMs = nowMs
         val reverse = reversingBit || layerReverse
         val gear = when {
             reversingBit -> Gear.R
@@ -160,10 +220,12 @@ class CarStateReducer(private val rawPreferenceMs: Long = 5_000L) {
         var next = candidate.copy(
             gear = gear,
             reverseActive = reverse,
-            originalScreenActive = !reverse && (layerOriginal || viewOriginal),
+            originalScreenActive = !reverse && (layerCovered || viewOriginal),
             tpmsSupported = tpmsSupported,
-            tripTimeMin = ((nowMs - (tripStartAtMs ?: nowMs)) / 60_000L).toInt(),
+            tripTimeMin = trip.tripMinutes(nowMs),
+            avgSpeedKmh = reportedAvgSpeed ?: trip.averageKmh(nowMs),
             lastFrameAtMs = state.lastFrameAtMs,
+            stale = false,
         )
         // Refresh lastFrameAtMs on real changes, else at most every few seconds, so a steady stream of
         // identical frames doesn't re-emit the state several times a second.
@@ -190,8 +252,14 @@ class CarStateReducer(private val rawPreferenceMs: Long = 5_000L) {
     private fun Map<String, String>.int(key: String): Int? = this[key]?.toIntOrNull()
     private fun Map<String, String>.long(key: String): Long? = this[key]?.toLongOrNull()
 
-    private companion object {
+    companion object {
+        /** What every sensor reads on this car, which has no TPMS fitted. */
         const val TPMS_PLACEHOLDER = 260
-        const val FRAME_TIME_REFRESH_MS = 5_000L
+
+        /** Plausible raw pressure range (1.2 to 4.5 bar). */
+        const val TPMS_MIN_RAW = 120
+        const val TPMS_MAX_RAW = 450
+        const val TPMS_CONFIRM_REPORTS = 3
+        private const val FRAME_TIME_REFRESH_MS = 5_000L
     }
 }

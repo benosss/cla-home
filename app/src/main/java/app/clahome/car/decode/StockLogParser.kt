@@ -29,7 +29,7 @@ object StockLogParser {
             "onHandleIdriver" -> key(body)
             "onWakeUp" -> StockLogEvent.Wake
             "onEnterStandbyMode" -> StockLogEvent.Standby
-            "onCanboxInfo" -> body.substringAfter("info--", "").trim().takeIf { it.isNotEmpty() }
+            "onCanboxInfo" -> body.substringAfter("info--", "").filter { it in ' '..'~' }.trim().takeIf { it.isNotEmpty() }
                 ?.let { StockLogEvent.CanboxInfo(it.take(64)) }
             else -> null
         }
@@ -80,6 +80,7 @@ object StockLogParser {
                 ac = f["iACOpen"] == "true",
                 recirc = f["iInnerLoop"] == "true",
                 defrost = f["iMaxFrontWind"] == "true",
+                on = f["iAirOpen"] != "false",
             ),
         )
     }
@@ -96,5 +97,8 @@ sealed interface StockLogEvent {
     data class Key(val key: InputKey, val state: ButtonState, val raw: String) : StockLogEvent
     data object Wake : StockLogEvent
     data object Standby : StockLogEvent
-    data class CanboxInfo(val text: String) : StockLogEvent
+    data class CanboxInfo(val text: String) : StockLogEvent {
+        /** The stable first field (`LY-Benz-V242`); see [CanUpdate.Version]. */
+        val model: String get() = text.substringBefore(',').trim()
+    }
 }
