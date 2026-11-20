@@ -20,13 +20,15 @@ internal class NavigatorImpl : Navigator {
     }
 
     /** Knob slide: the neighbouring rail page (pages off the rail count as their rail parent). */
-    fun railNeighbour(delta: Int): Page {
-        val current = railPageOf(_page.value)
-        val i = Page.rail.indexOf(current)
-        return Page.rail[(i + delta).coerceIn(0, Page.rail.lastIndex)]
-    }
+    fun railNeighbour(delta: Int): Page = railNeighbour(_page.value, delta)
 
     companion object {
+        /** The rail page [delta] steps from [page] (pages off the rail count as their rail parent), clamped. */
+        fun railNeighbour(page: Page, delta: Int): Page {
+            val i = Page.rail.indexOf(railPageOf(page))
+            return Page.rail[(i + delta).coerceIn(0, Page.rail.lastIndex)]
+        }
+
         fun parentOf(page: Page): Page? = when (page) {
             Page.HOME -> null
             Page.SPOTIFY_SIGN_IN -> Page.SETTINGS

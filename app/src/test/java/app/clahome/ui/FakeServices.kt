@@ -17,6 +17,7 @@ import app.clahome.core.RelayState
 import app.clahome.core.RelayStatus
 import app.clahome.core.SendToCarRelay
 import app.clahome.core.SharedRoute
+import app.clahome.core.AppDispatchers
 import app.clahome.core.AppEnvironment
 import app.clahome.core.AppServices
 import app.clahome.core.CallLogEntry
@@ -66,11 +67,27 @@ import kotlin.math.sin
 /** A graph of fixed sample states for screenshot tests: no logcat, no binder, no network. */
 internal class FakeServices(context: Context) : AppServices {
     val now = 100_000L
+    // IO runs inline so screenshots don't race background loads (e.g. the Apps list).
     override val env = AppEnvironment(
         context = context.applicationContext,
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
         clock = Clock { now },
+        dispatchers = AppDispatchers(main = Dispatchers.Main.immediate, default = Dispatchers.Unconfined, io = Dispatchers.Unconfined),
     )
+
+    /** Every stock-launcher command the UI sent, in order. */
+    val stockCommands = mutableListOf<StockMenu>()
+
+    /** Every panel rect the UI reported to the Waze host (null = panel not on screen). */
+    val wazeBounds = mutableListOf<Rect?>()
+
+    /** The Waze panel view handed to the UI, and its colour (tests make it loud to spot leaks). */
+    var wazeView: View? = null
+    var wazeColor: Int = 0xFF2B3440.toInt()
+    var wazeFullScreen = 0
+    var answered = 0
+    var hungUp = 0
+    val mediaCommands = mutableListOf<String>()
     override val overlays = OverlayQueue(env.scope, env.clock)
     override val homeVisible = MutableStateFlow(true)
 
@@ -94,22 +111,29 @@ internal class FakeServices(context: Context) : AppServices {
     override val input = object : InputSource {
         override val events = MutableSharedFlow<InputEvent>()
     }
+    val uiActions = MutableSharedFlow<UiAction>(extraBufferCapacity = 16)
     override val inputRouter = object : InputRouter {
-        override val actions = MutableSharedFlow<UiAction>()
+        override val actions = uiActions
         override val context = MutableStateFlow(InputContext())
     }
     override val calls = object : CallSource {
         override val state = call
         override val recent = recentCalls
         override val connectedPhone = MutableStateFlow<String?>("iPhone")
-        override fun answer() = Unit
-        override fun hangUp() = Unit
+        override fun answer() {
+            answered++
+        }
+        override fun hangUp() {
+            hungUp++
+        }
     }
     override val driving = object : DrivingStateProvider {
         override val state = drivingState
     }
     override val stockLauncher = object : StockLauncher {
-        override fun changeMenu(menu: StockMenu) = Unit
+        override fun changeMenu(menu: StockMenu) {
+            stockCommands += menu
+        }
         override fun ensureRunning() = Unit
     }
     override val stockEvents = object : StockEventSource {
@@ -119,14 +143,26 @@ internal class FakeServices(context: Context) : AppServices {
     }
     override val media = object : MediaRepository {
         override val state = mediaState
-        override fun next() = Unit
-        override fun previous() = Unit
-        override fun playPause() = Unit
-        override fun seekTo(positionMs: Long) = Unit
-        override fun openApp(packageName: String) = Unit
+        override fun next() {
+            mediaCommands += "next"
+        }
+        override fun previous() {
+            mediaCommands += "previous"
+        }
+        override fun playPause() {
+            mediaCommands += "playPause"
+        }
+        override fun seekTo(positionMs: Long) {
+            mediaCommands += "seek:$positionMs"
+        }
+        override fun openApp(packageName: String) {
+            mediaCommands += "open:$packageName"
+        }
     }
+    // A plausible spectrum: strong lows, a mid bump, falling highs (the screenshot shows real-looking bars).
+    val levelsState = MutableStateFlow(FloatArray(VisualizerSource.BANDS) { i -> sampleLevel(i) })
     override val visualizer = object : VisualizerSource {
-        override val levels = MutableStateFlow(FloatArray(VisualizerSource.BANDS) { i -> (0.55f + 0.35f * sin(i * 0.45f)) * (1f - i / 110f) })
+        override val levels = levelsState
         override val mode = MutableStateFlow(VisualizerMode.REAL)
         override fun start() = Unit
         override fun stop() = Unit
@@ -150,12 +186,16 @@ internal class FakeServices(context: Context) : AppServices {
         override val strategy = MutableStateFlow(WazeStrategy.ACTIVITY_VIEW)
         override val diagnostics = MutableStateFlow(WazeDiagnostics(active = WazeStrategy.ACTIVITY_VIEW, log = listOf("ACTIVITY_VIEW is working")))
         override fun setPreferredStrategy(strategy: WazeStrategy) = Unit
-        override fun setPanelBounds(rectPx: Rect?) = Unit
-        override fun openFullScreen() = Unit
+        override fun setPanelBounds(rectPx: Rect?) {
+            wazeBounds += rectPx?.let(::Rect)
+        }
+        override fun openFullScreen() {
+            wazeFullScreen++
+        }
 
         // Stands in for the embedded Waze surface.
-        override fun createPanelView(context: Context): View = FrameLayout(context).apply {
-            setBackgroundColor(0xFF2B3440.toInt())
+        override fun createPanelView(context: Context): View = FrameLayout(context).also { wazeView = it }.apply {
+            setBackgroundColor(wazeColor)
             addView(
                 TextView(context).apply {
                     text = "Waze (embedded)"
@@ -171,15 +211,30 @@ internal class FakeServices(context: Context) : AppServices {
         override val nextTurn = turn
     }
     val relayStatus = MutableStateFlow(RelayStatus(RelayState.LISTENING))
+    val lastRoute = MutableStateFlow<SharedRoute?>(null)
+
+    /** Fake URL only: the real topic is a secret and must never appear in tests or screenshots. */
+    var publishUrl: String? = FAKE_PUBLISH_URL
     override val sendToCar = object : SendToCarRelay {
         override val status = relayStatus
-        override val lastRoute = MutableStateFlow<SharedRoute?>(null)
-        // Fake URL only: the real topic is a secret and must never appear in tests or screenshots.
-        override fun publishUrl(): String? = "https://ntfy.sh/example-topic-for-screenshots"
+        override val lastRoute = this@FakeServices.lastRoute
+        override fun publishUrl(): String? = this@FakeServices.publishUrl
     }
     override val navigator = NavigatorImpl()
 
     fun withCar(state: CarState) = apply { car.value = state }
+
+    companion object {
+        const val FAKE_PUBLISH_URL = "https://ntfy.sh/example-topic-for-screenshots"
+
+        fun sampleLevel(i: Int): Float {
+            val x = i / (VisualizerSource.BANDS - 1f)
+            val lows = 0.85f * kotlin.math.exp(-x * 4f)
+            val mids = 0.45f * kotlin.math.exp(-((x - 0.45f) * (x - 0.45f)) / 0.02f)
+            val ripple = 0.12f * (0.5f + 0.5f * sin(i * 1.7f))
+            return (0.18f + lows + mids + ripple).coerceIn(0f, 1f)
+        }
+    }
 
     private fun sampleArt() = Bitmap.createBitmap(600, 600, Bitmap.Config.ARGB_8888).also { bmp ->
         val p = Paint().apply {

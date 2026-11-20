@@ -29,15 +29,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import app.clahome.core.Maneuver
 import app.clahome.core.MediaColors
 import app.clahome.core.MediaState
 import app.clahome.core.NextTurn
 import app.clahome.core.Packages
+import app.clahome.core.RepeatMode
 import app.clahome.ui.BindKnobFocus
 import app.clahome.ui.Format
 import app.clahome.ui.LocalKnobFocus
@@ -45,10 +46,13 @@ import app.clahome.ui.components.ClaCard
 import app.clahome.ui.components.IconTile
 import app.clahome.ui.components.MetalCircle
 import app.clahome.ui.components.ProgressBar
+import app.clahome.ui.components.NextTurnChip
 import app.clahome.ui.components.VisualizerBars
+import app.clahome.ui.components.visualizerEnergy
 import app.clahome.ui.components.focusRing
 import app.clahome.ui.components.tap
 import app.clahome.ui.home.appColor
+import app.clahome.ui.home.isBluetoothSource
 import app.clahome.ui.home.songTint
 import app.clahome.ui.theme.Icon
 import app.clahome.ui.theme.Icons
@@ -57,7 +61,6 @@ import app.clahome.ui.theme.Tokens
 import app.clahome.ui.theme.px
 import app.clahome.ui.theme.sub
 import app.clahome.ui.theme.text
-import kotlin.math.min
 
 internal class MediaModel(
     val media: MediaState?,
@@ -91,14 +94,12 @@ private val NEXT_W = Tokens.SCREEN_W - Tokens.PAD - NEXT_X
 @Composable
 internal fun MediaPage(m: MediaModel, a: MediaActions) {
     val focus = LocalKnobFocus.current
-    val sources = listOf(
-        Source("Spotify", sourceSubtitle(m.media, Packages.SPOTIFY), Icons.Spotify, m.media?.appPackage == Packages.SPOTIFY) { a.openApp(Packages.SPOTIFY) },
-        Source("YT Music", sourceSubtitle(m.media, Packages.YT_MUSIC), Icons.Youtube, m.media?.appPackage == Packages.YT_MUSIC) { a.openApp(Packages.YT_MUSIC) },
-        Source("Car radio", "Audio 20 screen", Icons.Radio, false, a.openRadio),
-        Source("Bluetooth", "Phone audio", Icons.Bluetooth, false, a.openBtMusic),
-    )
-    val transport = listOf(a.prev, a.playPause, a.next)
-    BindKnobFocus(sources.size + transport.size) { i -> if (i < sources.size) sources[i].onClick() else transport[i - sources.size]() }
+    val sources = mediaSources(m.media, m.moving, a)
+    // Knob order: the four sources, then the transport row left to right (only the controls that exist).
+    val transport = transportControls(m.media, a)
+    BindKnobFocus(sources.size + transport.size) { i ->
+        if (i < sources.size) sources[i].takeIf { !it.locked }?.onClick?.invoke() else transport[i - sources.size].action()
+    }
 
     Box(Modifier.fillMaxSize()) {
         ClaCard(Modifier.offset(Tokens.CONTENT_X.px, Tokens.PAD.px).size(SOURCES_W.px, Tokens.USABLE_H.px), padding = 24) {
@@ -108,23 +109,63 @@ internal fun MediaPage(m: MediaModel, a: MediaActions) {
                 sources.forEachIndexed { i, s -> SourceRow(s, focus.isFocused(i)) }
             }
         }
-        NowPlayingCard(m, a, Modifier.offset(NOW_X.px, Tokens.PAD.px).size(NOW_W.px, Tokens.USABLE_H.px), focusBase = sources.size)
+        NowPlayingCard(m, a, transport, Modifier.offset(NOW_X.px, Tokens.PAD.px).size(NOW_W.px, Tokens.USABLE_H.px), focusBase = sources.size)
         UpNextCard(m, Modifier.offset(NEXT_X.px, Tokens.PAD.px).size(NEXT_W.px, Tokens.USABLE_H.px))
     }
 }
 
-private class Source(
+internal class Source(
     val label: String,
     val subtitle: String,
-    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val icon: ImageVector,
     val active: Boolean,
+    /** Opens a full-screen app UI while moving: locked (A12). */
+    val locked: Boolean,
     val onClick: () -> Unit,
 )
 
-private fun sourceSubtitle(media: MediaState?, pkg: String) = when {
-    media?.appPackage == pkg && media.isPlaying -> "Playing"
-    media?.appPackage == pkg -> "Paused"
-    else -> "Open"
+/**
+ * The Media page sources (D6, B1, B10). Spotify and YT Music open their own full-screen apps, so they lock
+ * while moving unless they are already the playing source (then a tap does nothing new). Car radio opens the
+ * car's own Audio 20 screen and Bluetooth the stock BT music screen: both are the car's driving UIs.
+ */
+internal fun mediaSources(media: MediaState?, moving: Boolean, a: MediaActions): List<Source> {
+    val bt = isBluetoothSource(media?.appPackage)
+    fun app(label: String, pkg: String, icon: ImageVector): Source {
+        val active = media?.appPackage == pkg
+        val locked = moving && !active
+        val subtitle = when {
+            locked -> "When parked"
+            active && media?.isPlaying == true -> "Playing"
+            active -> "Paused"
+            else -> "Open"
+        }
+        return Source(label, subtitle, icon, active, locked) { if (!active || !moving) a.openApp(pkg) }
+    }
+    return listOf(
+        app("Spotify", Packages.SPOTIFY, Icons.Spotify),
+        app("YT Music", Packages.YT_MUSIC, Icons.Youtube),
+        Source("Car radio", "Audio 20 screen", Icons.Radio, active = false, locked = false, onClick = a.openRadio),
+        Source("Bluetooth", if (bt) (if (media?.isPlaying == true) "Playing from phone" else "Paused") else "Phone audio", Icons.Bluetooth, active = bt, locked = false, onClick = a.openBtMusic),
+    )
+}
+
+/** One control of the transport row, for knob focus. */
+internal class TransportControl(val kind: Kind, val action: () -> Unit) {
+    enum class Kind { SHUFFLE, PREV, PLAY_PAUSE, NEXT, REPEAT, LIKE }
+}
+
+/** The transport controls the active app supports, left to right, then the heart (when the app exposes likes). */
+internal fun transportControls(media: MediaState?, a: MediaActions): List<TransportControl> {
+    if (media == null) return emptyList()
+    return buildList {
+        if (media.shuffle != null) add(TransportControl(TransportControl.Kind.SHUFFLE, a.shuffle))
+        add(TransportControl(TransportControl.Kind.PREV, a.prev))
+        add(TransportControl(TransportControl.Kind.PLAY_PAUSE, a.playPause))
+        add(TransportControl(TransportControl.Kind.NEXT, a.next))
+        if (media.repeat != null) add(TransportControl(TransportControl.Kind.REPEAT, a.repeat))
+        if (media.liked != null) add(TransportControl(TransportControl.Kind.LIKE, a.like))
+    }
 }
 
 @Composable
@@ -135,24 +176,29 @@ private fun SourceRow(s: Source, focused: Boolean) {
             .focusRing(focused, 20)
             .fillMaxWidth()
             .height(100.px)
-            .tap(onClick = s.onClick)
+            .tap(enabled = !s.locked, onClick = s.onClick)
             .padding(horizontal = 8.px),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconTile(s.icon, size = 60, iconSize = 30, radius = 18, active = s.active, background = Tokens.Button, tint = ink.silver)
+        IconTile(s.icon, size = 60, iconSize = 30, radius = 18, active = s.active, background = Tokens.Button, tint = ink.silver, enabled = !s.locked)
         Spacer(Modifier.width(20.px))
-        Column {
-            BasicText(s.label, style = text(24, FontWeight.SemiBold))
+        Column(Modifier.weight(1f)) {
+            BasicText(s.label, style = text(24, FontWeight.SemiBold, color = if (s.locked) Tokens.Sub else ink.primary))
             Spacer(Modifier.height(4.px))
             BasicText(s.subtitle, style = sub(20))
         }
+        if (s.locked) Icon(Icons.Lock, 26, ink.silver.copy(alpha = 0.6f))
     }
 }
 
 @Composable
-private fun NowPlayingCard(m: MediaModel, a: MediaActions, modifier: Modifier, focusBase: Int) {
+private fun NowPlayingCard(m: MediaModel, a: MediaActions, transport: List<TransportControl>, modifier: Modifier, focusBase: Int) {
     val ink = LocalInk.current
     val focus = LocalKnobFocus.current
+    fun focused(kind: TransportControl.Kind): Boolean {
+        val i = transport.indexOfFirst { it.kind == kind }
+        return i >= 0 && focus.isFocused(focusBase + i)
+    }
     val media = m.media
     val colors = media?.colors ?: MediaColors.Neutral
     val c1 = animateColorAsState(colors.c1, tween(1_500), label = "np-c1")
@@ -196,12 +242,12 @@ private fun NowPlayingCard(m: MediaModel, a: MediaActions, modifier: Modifier, f
                     BasicText(media.album.orEmpty(), style = sub(20), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.weight(1f))
                     if (media.liked != null) {
-                        IconTile(Icons.Heart, size = 80, iconSize = 36, radius = 24, background = Tokens.Button, tint = ink.silver, onClick = a.like)
+                        IconTile(Icons.Heart, size = 80, iconSize = 36, radius = 24, background = Tokens.Button, tint = ink.silver, active = media.liked == true, focused = focused(TransportControl.Kind.LIKE), onClick = a.like)
                     }
                 }
             }
             Spacer(Modifier.height(28.px))
-            val energy = remember { derivedStateOf { 0.45f + 0.55f * min(1f, m.speedKmh.value / 100f) } }
+            val energy = remember { derivedStateOf { visualizerEnergy(m.speedKmh.value) } }
             VisualizerBars(m.levels, bars = 64, barWidth = 8, maxHeight = 84, energy = energy, c1 = c1, c2 = c2)
             Spacer(Modifier.height(24.px))
             val now = m.nowMs
@@ -226,11 +272,11 @@ private fun NowPlayingCard(m: MediaModel, a: MediaActions, modifier: Modifier, f
                 horizontalArrangement = Arrangement.spacedBy(64.px, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconTile(Icons.Shuffle, size = 80, iconSize = 30, radius = 40, tint = ink.silver, enabled = media.shuffle != null, onClick = a.shuffle)
-                IconTile(Icons.SkipBack, size = 88, iconSize = 42, radius = 44, tint = ink.silver, focused = focus.isFocused(focusBase), onClick = a.prev)
-                MetalCircle(96, if (media.isPlaying) Icons.Pause else Icons.Play, 40, focused = focus.isFocused(focusBase + 1), onClick = a.playPause)
-                IconTile(Icons.SkipForward, size = 88, iconSize = 42, radius = 44, tint = ink.silver, focused = focus.isFocused(focusBase + 2), onClick = a.next)
-                IconTile(Icons.Repeat, size = 80, iconSize = 30, radius = 40, tint = ink.silver, enabled = media.repeat != null, onClick = a.repeat)
+                IconTile(Icons.Shuffle, size = 80, iconSize = 30, radius = 40, tint = ink.silver, enabled = media.shuffle != null, active = media.shuffle == true, focused = focused(TransportControl.Kind.SHUFFLE), onClick = a.shuffle)
+                IconTile(Icons.SkipBack, size = 88, iconSize = 42, radius = 44, tint = ink.silver, focused = focused(TransportControl.Kind.PREV), onClick = a.prev)
+                MetalCircle(96, if (media.isPlaying) Icons.Pause else Icons.Play, 40, focused = focused(TransportControl.Kind.PLAY_PAUSE), onClick = a.playPause)
+                IconTile(Icons.SkipForward, size = 88, iconSize = 42, radius = 44, tint = ink.silver, focused = focused(TransportControl.Kind.NEXT), onClick = a.next)
+                IconTile(Icons.Repeat, size = 80, iconSize = 30, radius = 40, tint = ink.silver, enabled = media.repeat != null, active = media.repeat == RepeatMode.ALL || media.repeat == RepeatMode.ONE, focused = focused(TransportControl.Kind.REPEAT), onClick = a.repeat)
             }
         }
     }
@@ -242,23 +288,14 @@ private fun UpNextCard(m: MediaModel, modifier: Modifier) {
     ClaCard(modifier, padding = 28) {
         Column(Modifier.fillMaxSize()) {
             m.nextTurn?.let { turn ->
-                Row(
-                    Modifier.fillMaxWidth().height(88.px).background(Tokens.Button, RoundedCornerShape(24.px)).padding(horizontal = 20.px),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(maneuverIcon(turn.maneuver), 40, ink.silver)
-                    Spacer(Modifier.width(18.px))
-                    BasicText(turn.distanceLabel, style = text(36, FontWeight.Bold))
-                    Spacer(Modifier.width(16.px))
-                    BasicText(turn.street.orEmpty(), style = sub(22), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
+                NextTurnChip(turn, Modifier.fillMaxWidth(), maxWidth = NEXT_W)
                 Spacer(Modifier.height(28.px))
             }
             BasicText("Up next", style = sub(22))
             Spacer(Modifier.height(16.px))
             val queue = m.media?.queue.orEmpty().take(4)
             if (queue.isEmpty()) {
-                BasicText("The app doesn't share its queue", style = sub(22))
+                BasicText(if (m.media == null) "Nothing queued" else "The app doesn't share its queue", style = sub(22))
             }
             queue.forEach { item ->
                 Row(Modifier.fillMaxWidth().height(84.px), verticalAlignment = Alignment.CenterVertically) {
@@ -277,12 +314,4 @@ private fun UpNextCard(m: MediaModel, modifier: Modifier) {
             }
         }
     }
-}
-
-internal fun maneuverIcon(m: Maneuver) = when (m) {
-    Maneuver.LEFT, Maneuver.SHARP_LEFT, Maneuver.SLIGHT_LEFT -> Icons.TurnLeft
-    Maneuver.RIGHT, Maneuver.SHARP_RIGHT, Maneuver.SLIGHT_RIGHT, Maneuver.EXIT -> Icons.TurnRight
-    Maneuver.U_TURN, Maneuver.ROUNDABOUT -> Icons.UTurn
-    Maneuver.ARRIVE -> Icons.Flag
-    Maneuver.STRAIGHT, Maneuver.UNKNOWN -> Icons.Straight
 }

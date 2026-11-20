@@ -1,0 +1,350 @@
+package app.clahome.ui
+
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.ApplicationInfo
+import android.content.pm.ResolveInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Rect
+import android.provider.Settings
+import android.view.View
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import app.clahome.core.CallState
+import app.clahome.core.DrivingState
+import app.clahome.core.OverlayEvent
+import app.clahome.core.Packages
+import app.clahome.core.Page
+import app.clahome.core.SafetyIssue
+import app.clahome.core.Samples
+import app.clahome.core.SharedRoute
+import app.clahome.core.StockMenu
+import app.clahome.core.UiAction
+import app.clahome.core.WarningKind
+import app.clahome.ui.theme.LocalAnimate
+import app.clahome.ui.theme.LocalWallClock
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowLog
+
+/** The UI wired to a fake graph: rail, Waze panel, knob, lockouts, overlays and the Send-to-CLA setup. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class UiInteractionTest {
+
+    @get:Rule
+    val compose = createComposeRule()
+
+    private lateinit var fake: FakeServices
+
+    @Before
+    fun setUp() {
+        ShadowLog.clear()
+        fake = FakeServices(RuntimeEnvironment.getApplication())
+    }
+
+    private var rootView: View? = null
+
+    private fun show(page: Page = Page.HOME) {
+        fake.navigator.navigate(page)
+        compose.setContent {
+            rootView = LocalView.current
+            CompositionLocalProvider(LocalAnimate provides false, LocalWallClock provides { WALL_MS }) {
+                UiModule.Root(fake)
+            }
+        }
+        compose.waitForIdle()
+    }
+
+    private fun knob(vararg actions: UiAction) {
+        actions.forEach {
+            fake.uiActions.tryEmit(it)
+            compose.waitForIdle()
+        }
+    }
+
+    private fun page() = fake.navigator.page.value
+
+    /** The whole window, drawn in software (Robolectric has no window capture). */
+    private fun snapshot(): Bitmap {
+        compose.waitForIdle()
+        val v = rootView!!.rootView
+        val bmp = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
+        compose.runOnIdle { v.draw(Canvas(bmp)) }
+        return bmp
+    }
+
+    @Test
+    fun railNavigatesAndLongPressOnHomeTurnsTheScreenOff() {
+        show(Page.CAR)
+        compose.onNodeWithContentDescription("Media").performClick()
+        compose.waitForIdle()
+        assertEquals(Page.MEDIA, page())
+        compose.onNodeWithContentDescription("Home").performTouchInput { longClick() }
+        compose.waitForIdle()
+        assertEquals(listOf(StockMenu.CLOSE_SCREEN), fake.stockCommands)
+        assertEquals(Page.MEDIA, page()) // a long press doesn't also navigate
+        compose.onNodeWithContentDescription("Home").performClick()
+        compose.waitForIdle()
+        assertEquals(Page.HOME, page())
+    }
+
+    @Test
+    fun wazePanelIsHiddenOffHomeAndItsBoundsComeBack() {
+        show(Page.HOME)
+        val panel = Rect(1168, 24, 1896, 696)
+        assertEquals(View.VISIBLE, fake.wazeView!!.visibility)
+        assertEquals(panel, fake.wazeBounds.last())
+
+        compose.runOnIdle { fake.navigator.navigate(Page.MEDIA) }
+        compose.waitForIdle()
+        assertEquals(View.INVISIBLE, fake.wazeView!!.visibility)
+        assertNull(fake.wazeBounds.last())
+
+        // Back on Home: the rect is re-sent even though the layout never moved (freeform window strategy).
+        compose.runOnIdle { fake.navigator.navigate(Page.HOME) }
+        compose.waitForIdle()
+        assertEquals(View.VISIBLE, fake.wazeView!!.visibility)
+        assertEquals(panel, fake.wazeBounds.last())
+    }
+
+    @Test
+    fun hiddenWazePanelDrawsNothing() {
+        // A loud panel colour and neutral glow: any Waze pixel on another page would be obvious.
+        fake.wazeColor = 0xFFFF0000.toInt()
+        fake.mediaState.value = null
+        show(Page.SPOTIFY_SIGN_IN) // the one page that leaves the panel area empty
+        val bmp = snapshot()
+        assertEquals(1920, bmp.width)
+        var red = 0
+        for (y in 30 until 690 step 6) for (x in 1170 until 1894 step 6) {
+            val c = bmp.getPixel(x, y)
+            if ((c shr 16 and 0xFF) > 120 && (c shr 8 and 0xFF) < 60) red++
+        }
+        assertEquals(0, red)
+        // And on Home it is really there.
+        compose.runOnIdle { fake.navigator.navigate(Page.HOME) }
+        compose.waitForIdle()
+        val home = snapshot().getPixel(1500, 400)
+        assertTrue((home shr 16 and 0xFF) > 200)
+    }
+
+    @Test
+    fun knobMovesBySelectionAndByRowOnTheAppsGrid() {
+        installApps()
+        show(Page.APPS)
+        knob(UiAction.FocusNext) // first use: Waze
+        knob(UiAction.ScrollDown) // one row down: Google Maps
+        knob(UiAction.ScrollDown) // no row below: stays
+        knob(UiAction.FocusNext, UiAction.FocusNext, UiAction.FocusNext) // → Settings (last tile)
+        knob(UiAction.Activate)
+        assertEquals(Page.SETTINGS, page())
+        knob(UiAction.Back)
+        assertEquals(Page.APPS, page())
+        knob(UiAction.RailPrev)
+        assertEquals(Page.CAR, page())
+        knob(UiAction.Home)
+        assertEquals(Page.HOME, page())
+    }
+
+    @Test
+    fun knobOpensTheFocusedTile() {
+        installApps()
+        show(Page.APPS)
+        knob(UiAction.Activate, UiAction.Activate) // first push shows the focus on Waze, second opens it
+        assertEquals(1, fake.wazeFullScreen)
+    }
+
+    @Test
+    fun cameraViewsOpenFromTheCarPageAndBackClosesThem() {
+        show(Page.CAR)
+        compose.onNodeWithText("Front").performClick()
+        compose.onNodeWithText("Cameras").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(StockMenu.CAMERA_FRONT, StockMenu.OPEN_360), fake.stockCommands)
+        knob(UiAction.Back) // the 360 view covers our screen: Back closes it first
+        assertEquals(StockMenu.CLOSE_360, fake.stockCommands.last())
+        assertEquals(Page.CAR, page())
+        knob(UiAction.Back)
+        assertEquals(Page.HOME, page())
+        assertEquals(3, fake.stockCommands.size)
+        compose.onNodeWithContentDescription("Car").performClick()
+        compose.onNodeWithText("Original screen").performClick()
+        compose.waitForIdle()
+        assertEquals(StockMenu.ORIGINAL, fake.stockCommands.last())
+    }
+
+    @Test
+    fun knobDrivesTheCallCardOnOtherPages() {
+        fake.overlays.post(OverlayEvent.Call(Samples.incomingCall))
+        show(Page.MEDIA)
+        knob(UiAction.FocusNext, UiAction.FocusNext, UiAction.Activate) // Decline → Answer (right, driver's side)
+        assertEquals(1, fake.answered)
+        assertEquals(0, fake.hungUp)
+        compose.onNodeWithText("Answer").performClick()
+        compose.waitForIdle()
+        assertEquals(2, fake.answered)
+    }
+
+    @Test
+    fun phonePageShowsTheCallInsteadOfTheCard() {
+        fake.call.value = Samples.incomingCall
+        fake.overlays.post(OverlayEvent.Call(Samples.incomingCall))
+        show(Page.PHONE)
+        compose.onAllNodesWithText("Incoming call · Mobile").assertCountEquals(0)
+        compose.onNodeWithText("Incoming call").assertExists()
+        knob(UiAction.FocusNext, UiAction.FocusNext, UiAction.Activate)
+        assertEquals(1, fake.answered)
+        // On another page the card is back.
+        compose.runOnIdle { fake.navigator.navigate(Page.CAR) }
+        compose.waitForIdle()
+        compose.onNodeWithText("Incoming call · Mobile").assertExists()
+    }
+
+    @Test
+    fun backDismissesAWarningAndTheCarCardStaysAmber() {
+        fake.overlays.post(OverlayEvent.Warning("lights", WarningKind.LIGHTS_ON_PARKED, "Lights are on", "The engine is off"))
+        show(Page.HOME)
+        compose.onNodeWithText("Lights are on").assertExists()
+        compose.onNodeWithText("Lights on").assertExists() // the car card pill
+        knob(UiAction.Back)
+        compose.onAllNodesWithText("Lights are on").assertCountEquals(0)
+        compose.onNodeWithText("Lights on").assertExists()
+        compose.onAllNodesWithText("All closed").assertCountEquals(0)
+        compose.runOnIdle { fake.overlays.resolve(OverlayEvent.Warning.keyFor("lights")) }
+        compose.waitForIdle()
+        compose.onNodeWithText("All closed").assertExists()
+    }
+
+    @Test
+    fun fullScreenAppsLockWhileMoving() {
+        fake.drivingState.value = DrivingState(speedKmh = 40, moving = true)
+        show(Page.MEDIA)
+        compose.onNodeWithText("YT Music").performClick()
+        compose.onNodeWithText("Car radio").performClick()
+        compose.waitForIdle()
+        assertFalse(fake.mediaCommands.any { it.startsWith("open:") })
+        assertEquals(listOf(StockMenu.ORIGINAL), fake.stockCommands) // the car's own screen is fine
+        compose.runOnIdle { fake.drivingState.value = DrivingState() }
+        compose.waitForIdle()
+        compose.onNodeWithText("YT Music").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf("open:${Packages.YT_MUSIC}"), fake.mediaCommands)
+    }
+
+    @Test
+    fun emptyHomeLocksTheAppButtonsWhileMoving() {
+        fake.mediaState.value = null
+        fake.drivingState.value = DrivingState(speedKmh = 40, moving = true)
+        show(Page.HOME)
+        compose.onNodeWithText("Spotify").performClick()
+        compose.waitForIdle()
+        assertTrue(fake.mediaCommands.isEmpty())
+    }
+
+    @Test
+    fun setupCodeIsOnlyEverAQrCodeAndOnlyWhenParked() {
+        show(Page.SETTINGS)
+        compose.onNodeWithText("Listening for routes").assertExists()
+        compose.onNodeWithText("Show setup code").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Hide").assertExists()
+        // The topic never appears as text, on screen or in the log.
+        compose.onAllNodesWithText("example-topic", substring = true).assertCountEquals(0)
+        assertTrue(ShadowLog.getLogs().none { it.msg?.contains("example-topic") == true })
+        // Moving hides it and locks the button.
+        compose.runOnIdle { fake.drivingState.value = DrivingState(speedKmh = 30, moving = true) }
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Hide").assertCountEquals(0)
+        compose.onNodeWithText("Show setup code").performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Hide").assertCountEquals(0)
+    }
+
+    @Test
+    fun sendToCarIsOffWithoutATopic() {
+        fake.publishUrl = null
+        show(Page.SETTINGS)
+        compose.onNodeWithText("Not set up in this build").assertExists()
+        compose.onAllNodesWithText("Show setup code").assertCountEquals(0)
+    }
+
+    @Test
+    fun routeFromIphoneShowsBrieflyAndNeverOverAnAlert() {
+        fake.lastRoute.value = SharedRoute("Queen Victoria Street", fake.now - 1_000)
+        show(Page.HOME)
+        compose.onNodeWithText("Route from iPhone").assertExists()
+        compose.runOnIdle { fake.overlays.post(OverlayEvent.SafetyAlert(listOf(SafetyIssue.BOOT), 20)) }
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Route from iPhone").assertCountEquals(0)
+    }
+
+    @Test
+    fun anOldRouteIsNotAnnounced() {
+        fake.lastRoute.value = SharedRoute("Queen Victoria Street", fake.now - 60_000)
+        show(Page.HOME)
+        compose.onAllNodesWithText("Route from iPhone").assertCountEquals(0)
+    }
+
+    @Test
+    fun nextTurnChipShowsOnEveryPageButHome() {
+        fake.turn.value = app.clahome.core.NextTurn(app.clahome.core.Maneuver.RIGHT, "300 m", "Queen Victoria Street", 0)
+        show(Page.HOME)
+        compose.onAllNodesWithText("300 m").assertCountEquals(0)
+        for (p in listOf(Page.MEDIA, Page.PHONE, Page.CAR, Page.APPS, Page.SETTINGS, Page.SPOTIFY_SIGN_IN)) {
+            compose.runOnIdle { fake.navigator.navigate(p) }
+            compose.waitForIdle()
+            compose.onNodeWithText("300 m").assertExists()
+        }
+    }
+
+    @Test
+    fun activeCallTimerOnThePhonePage() {
+        fake.call.value = CallState.Active("Alex Morgan", null, sinceMs = fake.now - 95_000)
+        show(Page.PHONE)
+        compose.onNodeWithText("On call · 1:35").assertExists()
+        compose.onNodeWithText("Hang up").assertDoesNotExist()
+        knob(UiAction.FocusNext, UiAction.Activate)
+        assertEquals(1, fake.hungUp)
+    }
+
+    private fun installApps() {
+        val pm = shadowOf(RuntimeEnvironment.getApplication().packageManager)
+        listOf(Packages.WAZE, Packages.SPOTIFY, Packages.YT_MUSIC, Packages.GOOGLE_MAPS, Packages.PLAY_STORE, "com.example.podcasts").forEach { pkg ->
+            val info = ResolveInfo().apply {
+                activityInfo = ActivityInfo().apply {
+                    packageName = pkg
+                    name = "$pkg.Main"
+                    applicationInfo = ApplicationInfo().apply { packageName = pkg }
+                }
+                nonLocalizedLabel = if (pkg == "com.example.podcasts") "Podcasts" else pkg
+            }
+            pm.addResolveInfoForIntent(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg), info)
+            pm.addResolveInfoForIntent(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), info)
+        }
+        Settings.System.putString(RuntimeEnvironment.getApplication().contentResolver, Settings.System.TIME_12_24, "24")
+    }
+
+    private companion object {
+        const val WALL_MS = 1_795_194_300_000L // Friday 20 November 2026, 17:05 UTC
+    }
+}

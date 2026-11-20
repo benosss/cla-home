@@ -2,22 +2,41 @@ package app.clahome.ui
 
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.ApplicationInfo
 import android.content.pm.ResolveInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RadialGradient
+import android.graphics.Shader
+import android.provider.Settings
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import app.clahome.core.CallState
 import app.clahome.core.Climate
 import app.clahome.core.Doors
 import app.clahome.core.DrivingState
 import app.clahome.core.Gear
 import app.clahome.core.Maneuver
+import app.clahome.core.MediaColors
 import app.clahome.core.NextTurn
 import app.clahome.core.OverlayEvent
 import app.clahome.core.Packages
 import app.clahome.core.Page
+import app.clahome.core.QueueItem
+import app.clahome.core.Radar
+import app.clahome.core.RelayState
+import app.clahome.core.RelayStatus
+import app.clahome.core.RepeatMode
 import app.clahome.core.SafetyIssue
 import app.clahome.core.Samples
+import app.clahome.core.SharedRoute
+import app.clahome.core.UiAction
 import app.clahome.core.WarningKind
 import app.clahome.ui.theme.LocalAnimate
 import app.clahome.ui.theme.LocalWallClock
@@ -33,8 +52,10 @@ import org.robolectric.annotation.GraphicsMode
 import java.util.TimeZone
 
 /**
- * Every screen and overlay at 1920x720 / density 240, rendered from [FakeServices].
- * `./gradlew recordRoborazziDebug` writes src/test/screenshots/ui/<name>.png.
+ * Every page and overlay at 1920x720 / density 240, rendered from [FakeServices], including night mode, the
+ * moving lockouts, alerts and knob focus (REQUIREMENTS A13). Sample data follows DESIGN.md's mock.
+ * `scripts/gradle-locked.sh recordRoborazziDebug` writes src/test/screenshots/ui/<name>.png.
+ * The Send-to-CLA QR encodes a FAKE URL: the real topic must never reach a screenshot.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -48,10 +69,23 @@ class ScreenshotTest {
     @Before
     fun setUp() {
         TimeZone.setDefault(TimeZone.getTimeZone("Europe/London"))
-        fake = FakeServices(RuntimeEnvironment.getApplication())
+        val app = RuntimeEnvironment.getApplication()
+        Settings.System.putString(app.contentResolver, Settings.System.TIME_12_24, "24")
+        fake = FakeServices(app)
+        // DESIGN's mock: Ocean Static / Tidewater, deep teal and blue art, 26° outside.
+        fake.mediaState.value = Samples.media.copy(
+            title = "Ocean Static",
+            artist = "Tidewater",
+            album = "Low Tide Radio",
+            art = oceanArt(),
+            colors = MediaColors(c1 = Color(0xFF0E7490), c2 = Color(0xFF1E3A8A)),
+            positionUpdatedAtMs = fake.now,
+            queue = listOf(QueueItem("Harbour Lights", "Tidewater"), QueueItem("Northbound", "Tidewater"), QueueItem("Salt Air", "Coastline")),
+        )
+        fake.withCar(Samples.carParked.copy(outsideTempC = 26f))
     }
 
-    private fun shoot(name: String, page: Page = Page.HOME) {
+    private fun render(page: Page) {
         fake.navigator.navigate(page)
         compose.setContent {
             CompositionLocalProvider(LocalAnimate provides false, LocalWallClock provides { WALL_MS }) {
@@ -59,10 +93,34 @@ class ScreenshotTest {
             }
         }
         compose.waitForIdle()
+    }
+
+    private fun capture(name: String) {
+        compose.waitForIdle()
         compose.onRoot().captureRoboImage("src/test/screenshots/ui/$name.png")
     }
 
+    private fun shoot(name: String, page: Page = Page.HOME) {
+        render(page)
+        capture(name)
+    }
+
+    private fun knob(vararg actions: UiAction) = actions.forEach {
+        fake.uiActions.tryEmit(it)
+        compose.waitForIdle()
+    }
+
+    private val turn = NextTurn(Maneuver.RIGHT, "300 m", "Queen Victoria Street", 0)
+
+    // ---- Home ----
+
     @Test fun home() = shoot("home")
+
+    @Test
+    fun homeNight() {
+        fake.drivingState.value = DrivingState(night = true)
+        shoot("home_night")
+    }
 
     @Test
     fun homeNightNothingPlaying() {
@@ -72,8 +130,158 @@ class ScreenshotTest {
     }
 
     @Test
-    fun homeDoorOpenWhileMovingShowsSafetyAlert() {
-        fake.withCar(Samples.carParked.copy(doors = Doors(rearLeft = true), handbrake = false, speedKmh = 32))
+    fun homeMovingNothingPlaying() {
+        fake.mediaState.value = null
+        fake.drivingState.value = DrivingState(speedKmh = 48, moving = true)
+        shoot("home_moving_empty")
+    }
+
+    @Test
+    fun homeContinuedFromIphone() {
+        fake.mediaState.value = fake.mediaState.value!!.copy(handoffNoticeUntilMs = fake.now + 3_000)
+        shoot("home_handoff")
+    }
+
+    @Test
+    fun homeDoorOpenParked() {
+        fake.withCar(Samples.carParked.copy(outsideTempC = 26f, doors = Doors(frontRight = true)))
+        shoot("home_door_open")
+    }
+
+    @Test
+    fun homeWarningDismissedStaysAmber() {
+        fake.overlays.post(OverlayEvent.Warning("lights", WarningKind.LIGHTS_ON_PARKED, "Lights are on", "The engine is off"))
+        render(Page.HOME)
+        knob(UiAction.Back)
+        capture("home_warning_dismissed")
+    }
+
+    // ---- Pages ----
+
+    @Test
+    fun media() {
+        fake.turn.value = turn
+        fake.mediaState.value = fake.mediaState.value!!.copy(shuffle = false, repeat = RepeatMode.OFF, liked = true)
+        shoot("media", Page.MEDIA)
+    }
+
+    @Test
+    fun mediaMoving() {
+        fake.drivingState.value = DrivingState(speedKmh = 64, moving = true)
+        shoot("media_moving", Page.MEDIA)
+    }
+
+    @Test
+    fun mediaNight() {
+        fake.drivingState.value = DrivingState(night = true)
+        shoot("media_night", Page.MEDIA)
+    }
+
+    @Test
+    fun mediaNothingPlaying() {
+        fake.mediaState.value = null
+        shoot("media_empty", Page.MEDIA)
+    }
+
+    @Test
+    fun phone() {
+        fake.turn.value = turn
+        shoot("phone", Page.PHONE)
+    }
+
+    @Test
+    fun phoneDuringCall() {
+        fake.call.value = CallState.Active("Alex Morgan", "+44 7700 900123", sinceMs = fake.now - 95_000)
+        shoot("phone_active_call", Page.PHONE)
+    }
+
+    @Test
+    fun phoneIncomingCallWithKnobFocus() {
+        fake.call.value = Samples.incomingCall
+        fake.overlays.post(OverlayEvent.Call(Samples.incomingCall))
+        render(Page.PHONE)
+        knob(UiAction.FocusNext, UiAction.FocusNext) // Answer, on the driver's side
+        capture("phone_incoming_focus")
+    }
+
+    @Test
+    fun car() {
+        fake.turn.value = turn
+        fake.withCar(
+            Samples.carParked.copy(
+                outsideTempC = 26f,
+                doors = Doors(frontRight = true, boot = true),
+                gear = Gear.R,
+                radar = Radar(12, 12, 12, 12, rearLeft = 5, rearLeftMid = 2, rearRightMid = 4, rearRight = 12),
+            ),
+        )
+        shoot("car", Page.CAR)
+    }
+
+    @Test
+    fun carAllClosedNight() {
+        fake.drivingState.value = DrivingState(night = true)
+        shoot("car_closed_night", Page.CAR)
+    }
+
+    @Test
+    fun carKnobFocus() {
+        render(Page.CAR)
+        knob(UiAction.FocusNext, UiAction.ScrollDown, UiAction.ScrollDown, UiAction.ScrollDown, UiAction.ScrollDown) // → Cameras
+        capture("car_focus")
+    }
+
+    @Test
+    fun apps() {
+        installApps()
+        shoot("apps", Page.APPS)
+    }
+
+    @Test
+    fun appsWhileMoving() {
+        installApps()
+        fake.turn.value = turn
+        fake.drivingState.value = DrivingState(speedKmh = 48, moving = true)
+        render(Page.APPS)
+        knob(UiAction.FocusNext, UiAction.FocusNext) // Spotify: locked
+        capture("apps_moving")
+    }
+
+    @Test
+    fun settings() {
+        fake.lastRoute.value = SharedRoute("Borough Market, London", fake.now - 300_000)
+        shoot("settings", Page.SETTINGS)
+    }
+
+    @Test
+    fun settingsSetupCode() {
+        fake.relayStatus.value = RelayStatus(RelayState.LISTENING)
+        render(Page.SETTINGS)
+        compose.onNodeWithText("Show setup code").performClick()
+        capture("settings_setup_code")
+    }
+
+    @Test
+    fun settingsRelayDisabled() {
+        fake.publishUrl = null
+        fake.relayStatus.value = RelayStatus(RelayState.DISABLED)
+        shoot("settings_relay_disabled", Page.SETTINGS)
+    }
+
+    @Test fun spotifyAccount() = shoot("spotify_account", Page.SPOTIFY_SIGN_IN)
+
+    @Test
+    fun spotifyAccountSignedOutMoving() {
+        (fake.spotify.isSignedIn as kotlinx.coroutines.flow.MutableStateFlow<Boolean>).value = false
+        fake.drivingState.value = DrivingState(speedKmh = 30, moving = true)
+        shoot("spotify_account_moving", Page.SPOTIFY_SIGN_IN)
+    }
+
+    // ---- Overlays ----
+
+    @Test
+    fun safetyAlertWhileMoving() {
+        fake.withCar(Samples.carParked.copy(outsideTempC = 26f, doors = Doors(rearLeft = true), handbrake = false, speedKmh = 32))
         fake.drivingState.value = DrivingState(speedKmh = 32, moving = true)
         fake.overlays.post(OverlayEvent.SafetyAlert(listOf(SafetyIssue.DOOR_REAR_LEFT), 32))
         shoot("overlay_safety")
@@ -83,6 +291,14 @@ class ScreenshotTest {
     fun incomingCall() {
         fake.overlays.post(OverlayEvent.Call(Samples.incomingCall))
         shoot("overlay_call")
+    }
+
+    @Test
+    fun activeCallOnTheMediaPageWithKnobFocus() {
+        fake.overlays.post(OverlayEvent.Call(CallState.Active("Alex Morgan", "+44 7700 900123", sinceMs = fake.now - 95_000)))
+        render(Page.MEDIA)
+        knob(UiAction.FocusNext)
+        capture("overlay_call_active")
     }
 
     @Test
@@ -104,40 +320,51 @@ class ScreenshotTest {
     }
 
     @Test
-    fun media() {
-        fake.turn.value = NextTurn(Maneuver.RIGHT, "300 m", "Queen Victoria Street", 0)
-        shoot("media", Page.MEDIA)
+    fun routeFromIphone() {
+        fake.lastRoute.value = SharedRoute("Borough Market, London", fake.now - 500)
+        shoot("overlay_route")
     }
 
     @Test
-    fun car() {
-        fake.withCar(Samples.carParked.copy(doors = Doors(frontRight = true, boot = true), gear = Gear.P, sport = false))
-        shoot("car", Page.CAR)
+    fun overlayOnCarPageNight() {
+        fake.drivingState.value = DrivingState(night = true)
+        fake.overlays.post(OverlayEvent.Call(Samples.incomingCall))
+        shoot("overlay_call_night", Page.CAR)
     }
 
-    @Test
-    fun phoneDuringCall() {
-        fake.call.value = CallState.Active("Alex Morgan", "+44 7700 900123", sinceMs = fake.now - 95_000)
-        shoot("phone_active_call", Page.PHONE)
-    }
-
-    @Test
-    fun appsWhileMoving() {
-        // Pretend the unit's apps are installed (ZLink stays hidden, as on the car today).
+    private fun installApps() {
         val pm = shadowOf(RuntimeEnvironment.getApplication().packageManager)
         listOf(Packages.WAZE, Packages.SPOTIFY, Packages.YT_MUSIC, Packages.GOOGLE_MAPS, Packages.PLAY_STORE).forEach { pkg ->
-            val info = ResolveInfo().apply { activityInfo = ActivityInfo().apply { packageName = pkg; name = "$pkg.Main" } }
+            val info = ResolveInfo().apply {
+                activityInfo = ActivityInfo().apply {
+                    packageName = pkg
+                    name = "$pkg.Main"
+                    applicationInfo = ApplicationInfo().apply { packageName = pkg }
+                }
+                nonLocalizedLabel = pkg
+            }
             pm.addResolveInfoForIntent(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg), info)
+            pm.addResolveInfoForIntent(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), info)
         }
-        fake.drivingState.value = DrivingState(speedKmh = 48, moving = true)
-        shoot("apps_moving", Page.APPS)
     }
 
-    @Test fun settings() = shoot("settings", Page.SETTINGS)
-
-    @Test fun spotifyAccount() = shoot("spotify_account", Page.SPOTIFY_SIGN_IN)
+    /** A stand-in album cover: deep teal water with a pale sun. */
+    private fun oceanArt() = Bitmap.createBitmap(600, 600, Bitmap.Config.ARGB_8888).also { bmp ->
+        val c = Canvas(bmp)
+        c.drawColor(0xFF0B3A4A.toInt())
+        val sea = Paint().apply {
+            shader = android.graphics.LinearGradient(0f, 300f, 0f, 600f, intArrayOf(0xFF0E7490.toInt(), 0xFF1E3A8A.toInt()), null, Shader.TileMode.CLAMP)
+        }
+        c.drawRect(0f, 330f, 600f, 600f, sea)
+        val sun = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(420f, 230f, 110f, intArrayOf(0xFFF6E7C1.toInt(), 0x00F6E7C1), null, Shader.TileMode.CLAMP)
+        }
+        c.drawCircle(420f, 230f, 110f, sun)
+        val line = Paint().apply { color = 0x55FFFFFF }
+        for (i in 0 until 6) c.drawRect(60f + i * 70f, 360f + i * 38f, 300f + i * 40f, 364f + i * 38f, line)
+    }.asImageBitmap()
 
     private companion object {
-        const val WALL_MS = 1_795_194_300_000L // Friday 20 November 2026, 17:05 UTC
+        const val WALL_MS = 1_795_194_300_000L - 4_980_000L // Friday 20 November 2026, 15:42 London time
     }
 }

@@ -51,12 +51,19 @@ object Tokens {
     const val USABLE_H = SCREEN_H - 2 * PAD // 672
 }
 
-/** Text and icon colours; night (low beam) dims whites to #E0E0E0. */
+/**
+ * Text, icon and accent colours. Night (low beam) dims every white to #E0E0E0 (docs/DESIGN.md, REQUIREMENTS A11),
+ * including the white end of the metal accent, so nothing on screen is brighter than #E0E0E0 at night.
+ */
 @Immutable
-data class Ink(val primary: Color, val silver: Color, val night: Boolean) {
+data class Ink(val primary: Color, val silver: Color, val metalTop: Color, val metalBottom: Color, val night: Boolean) {
+    /** The metal accent (active rail item, play button, primary buttons). Content on it is [Tokens.OnMetal]. */
+    val metal: Brush get() = if (night) NightMetal else Tokens.Metal
+
     companion object {
-        val Day = Ink(primary = Color.White, silver = Color(0xFFE6E8EB), night = false)
-        val Night = Ink(primary = Color(0xFFE0E0E0), silver = Color(0xFFD9DBDE), night = true)
+        val Day = Ink(primary = Color.White, silver = Color(0xFFE6E8EB), metalTop = Tokens.MetalTop, metalBottom = Tokens.MetalBottom, night = false)
+        val Night = Ink(primary = Color(0xFFE0E0E0), silver = Color(0xFFD9DBDE), metalTop = Color(0xFFE0E0E0), metalBottom = Color(0xFFA2A7AF), night = true)
+        private val NightMetal: Brush = Brush.verticalGradient(listOf(Night.metalTop, Night.metalBottom))
     }
 }
 

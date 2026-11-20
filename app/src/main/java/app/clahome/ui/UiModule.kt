@@ -1,8 +1,9 @@
 package app.clahome.ui
 
+import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Rect
+import android.util.Log
 import android.view.View
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
@@ -24,11 +25,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.boundsInWindow
@@ -43,13 +49,17 @@ import androidx.lifecycle.repeatOnLifecycle
 import app.clahome.BuildConfig
 import app.clahome.core.AppServices
 import app.clahome.core.CarState
+import app.clahome.core.Clock
 import app.clahome.core.DrivingState
 import app.clahome.core.HandoffReason
 import app.clahome.core.MediaColors
 import app.clahome.core.Navigator
+import app.clahome.core.NextTurn
 import app.clahome.core.OverlayEvent
 import app.clahome.core.Packages
 import app.clahome.core.Page
+import app.clahome.core.SendToCarRelay
+import app.clahome.core.SharedRoute
 import app.clahome.core.UiAction
 import app.clahome.ui.components.BlobBackground
 import app.clahome.ui.components.ClaCard
@@ -58,8 +68,10 @@ import app.clahome.ui.home.HomeActions
 import app.clahome.ui.home.HomeModel
 import app.clahome.ui.home.HomePage
 import app.clahome.ui.overlay.OverlayActions
+import app.clahome.ui.overlay.OverlayButton
 import app.clahome.ui.overlay.OverlayLayer
-import app.clahome.ui.pages.APP_PACKAGES
+import app.clahome.ui.overlay.overlayButtons
+import app.clahome.ui.overlay.overlayFor
 import app.clahome.ui.pages.AppTile
 import app.clahome.ui.pages.AppsPage
 import app.clahome.ui.pages.CarActions
@@ -70,6 +82,8 @@ import app.clahome.ui.pages.MediaPage
 import app.clahome.ui.pages.PhoneActions
 import app.clahome.ui.pages.PhoneModel
 import app.clahome.ui.pages.PhonePage
+import app.clahome.ui.pages.SendToCarModel
+import app.clahome.ui.pages.SettingsActions
 import app.clahome.ui.pages.SettingsModel
 import app.clahome.ui.pages.SettingsPage
 import app.clahome.ui.pages.SettingsRow
@@ -78,12 +92,16 @@ import app.clahome.ui.pages.SpotifyAccountModel
 import app.clahome.ui.pages.SpotifyAccountPage
 import app.clahome.ui.theme.Icons
 import app.clahome.ui.theme.Ink
+import app.clahome.ui.theme.LocalAnimate
 import app.clahome.ui.theme.LocalInk
 import app.clahome.ui.theme.Tokens
 import app.clahome.ui.theme.px
 import app.clahome.ui.theme.text
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.scan
+import kotlinx.coroutines.withContext
 
 /** UI area factory: the navigator and HomeActivity's whole content. */
 object UiModule {
@@ -93,26 +111,38 @@ object UiModule {
     /** HomeActivity's whole content: background, rail, pages, the Waze panel and overlays. */
     @Composable
     fun Root(graph: AppServices) {
+        RecomposeProbe.Mark("Root")
         val page by graph.navigator.page.collectAsStateWithLifecycle()
         // Speed changes several times a second while driving: only draw code reads it (blobs, bars).
         val drivingState = graph.driving.state.collectAsStateWithLifecycle()
         val night by remember { derivedStateOf { drivingState.value.night } }
+        val moving by remember { derivedStateOf { drivingState.value.moving } }
         val speed = remember { derivedStateOf { drivingState.value.speedKmh } }
         val media by graph.media.state.collectAsStateWithLifecycle()
         val stock by graph.stockEvents.status.collectAsStateWithLifecycle()
-        val overlay by graph.overlays.visible.collectAsStateWithLifecycle()
+        val queued by graph.overlays.visible.collectAsStateWithLifecycle()
+        val overlay = overlayFor(queued, page)
         val focus = remember(page) { KnobFocus() }
+        // A fresh focus for every overlay (and for a ringing call turning into an active one).
+        val overlayFocus = remember(overlay?.key, overlayButtons(overlay)) { KnobFocus() }
+        val ui = remember { UiState() }
         val clock = graph.env.clock
-        // 2 Hz is plenty for a 4 px progress bar and the call timer; it only redraws, it doesn't recompose.
+        // 2 Hz is plenty for a 4 px progress bar and the call timer; readers are draw code and derived states.
         val now = rememberTicker(clock::nowMs, 500L, active = media?.isPlaying == true || overlay is OverlayEvent.Call || page == Page.PHONE)
+        val route by rememberRouteBanner(graph.sendToCar, clock)
+        val overlayActions = remember(graph) {
+            OverlayActions(answer = graph.calls::answer, hangUp = graph.calls::hangUp, dismiss = { graph.overlays.dismiss(it) })
+        }
 
-        KnobActions(graph, focus, overlay)
+        BindOverlayFocus(overlayFocus, overlay, overlayActions)
+        KnobActions(graph, focus, overlayFocus, overlay, ui)
         VisualizerLease(graph, on = media != null && (page == Page.HOME || page == Page.MEDIA))
+        SetupCodeTimeout(ui, page, moving)
 
         CompositionLocalProvider(LocalInk provides if (night) Ink.Night else Ink.Day) {
             Box(Modifier.fillMaxSize().background(Tokens.Background)) {
                 BlobBackground(media?.colors ?: MediaColors.Neutral, speed, night, active = !stock.standby)
-                Rail(page, onSelect = graph.navigator::navigate)
+                Rail(page, onSelect = graph.navigator::navigate, onHomeLongPress = graph.stockLauncher::closeScreen)
                 WazePanel(graph, onHome = page == Page.HOME)
                 AnimatedContent(
                     targetState = page,
@@ -120,31 +150,84 @@ object UiModule {
                     label = "page",
                     modifier = Modifier.fillMaxSize(),
                 ) { p ->
-                    // Only the page that is current binds the knob.
-                    CompositionLocalProvider(LocalKnobFocus provides if (p == page) focus else remember { KnobFocus() }) {
-                        PageContent(graph, p, now, drivingState)
+                    // Only the page that is current binds the knob; a page fading out gets a throwaway focus.
+                    val pageFocus = if (p == page) focus else remember { KnobFocus() }
+                    CompositionLocalProvider(LocalKnobFocus provides pageFocus) {
+                        PageContent(graph, p, now, drivingState, ui)
                     }
                 }
-                OverlayLayer(
-                    overlay,
-                    now,
-                    OverlayActions(answer = graph.calls::answer, hangUp = graph.calls::hangUp, dismiss = { graph.overlays.dismiss(it) }),
-                )
+                OverlayLayer(overlay, now, overlayActions, overlayFocus, route, wazeOnScreen = page == Page.HOME)
             }
         }
     }
 }
 
+/** UI-only state that outlives a page: the camera session and the Send-to-CLA setup code. */
+@Stable
+internal class UiState {
+    /** A 360 camera view was opened from the Car page; Back/Home close it (it covers our screen). */
+    var cameraOpen = false
+
+    /** The secret setup QR is on screen (Settings, parked, for at most a minute). */
+    var setupCodeRevealed by mutableStateOf(false)
+}
+
+/** How long the setup code stays on screen once revealed. */
+internal const val SETUP_CODE_MS = 60_000L
+
+/** How long "Route from iPhone" shows after the relay hands a route to Waze. */
+internal const val ROUTE_BANNER_MS = 4_000L
+
+/** Hides the setup QR after a minute, when leaving Settings and as soon as the car moves. */
 @Composable
-private fun PageContent(graph: AppServices, page: Page, now: State<Long>, drivingState: State<DrivingState>) {
+private fun SetupCodeTimeout(ui: UiState, page: Page, moving: Boolean) {
+    val animate = LocalAnimate.current
+    if (page != Page.SETTINGS || moving) SideEffect { ui.setupCodeRevealed = false }
+    LaunchedEffect(ui.setupCodeRevealed, animate) {
+        if (ui.setupCodeRevealed && animate) {
+            delay(SETUP_CODE_MS)
+            ui.setupCodeRevealed = false
+        }
+    }
+}
+
+/**
+ * The route the relay just accepted, for [ROUTE_BANNER_MS] after it arrived (REQUIREMENTS C6), else null.
+ * A route that is already older than that when we start (e.g. after a restart) is never shown.
+ */
+@Composable
+private fun rememberRouteBanner(relay: SendToCarRelay, clock: Clock): State<SharedRoute?> {
+    val route by relay.lastRoute.collectAsStateWithLifecycle()
+    val shown = remember { mutableStateOf<SharedRoute?>(null) }
+    val animate = LocalAnimate.current
+    LaunchedEffect(route, animate) {
+        val r = route
+        val left = if (r == null) 0L else r.receivedAtMs + ROUTE_BANNER_MS - clock.nowMs()
+        if (r == null || left <= 0) {
+            shown.value = null
+            return@LaunchedEffect
+        }
+        shown.value = r
+        if (!animate) return@LaunchedEffect // screenshot tests keep it up
+        delay(left)
+        shown.value = null
+    }
+    return shown
+}
+
+@Composable
+private fun PageContent(graph: AppServices, page: Page, now: State<Long>, drivingState: State<DrivingState>, ui: UiState) {
+    RecomposeProbe.Mark("Page:$page")
     // Pages recompose on what they show, not on every CAN frame: speed, RPM and frame time are stripped.
-    val car by remember { graph.carData.state.map(::displayed).distinctUntilChanged() }
-        .collectAsStateWithLifecycle(displayed(graph.carData.state.value))
+    val rawCar = graph.carData.state.collectAsStateWithLifecycle()
+    val car by remember { derivedStateOf { displayed(rawCar.value) } }
     val moving by remember { derivedStateOf { drivingState.value.moving } }
     val night by remember { derivedStateOf { drivingState.value.night } }
     val speed = remember { derivedStateOf { drivingState.value.speedKmh } }
     val media by graph.media.state.collectAsStateWithLifecycle()
     val levels = graph.visualizer.levels.collectAsStateWithLifecycle()
+    // Waze keeps navigating on every page: the next turn shows everywhere except Home, where the map is (C3).
+    val turn by graph.nextTurn.nextTurn.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val stock = graph.stockLauncher
 
@@ -152,48 +235,59 @@ private fun PageContent(graph: AppServices, page: Page, now: State<Long>, drivin
         Page.HOME -> {
             val connectivity by graph.connectivity.state.collectAsStateWithLifecycle()
             val weather by graph.weather.state.collectAsStateWithLifecycle()
+            val warnings by rememberWarnings(graph)
             val wall by rememberWallTime()
             HomePage(
-                HomeModel(car, media, connectivity, weather, wall, now, levels, speed, night),
+                HomeModel(car, media, connectivity, weather, wall, now, levels, speed, night, carStatus(car, warnings), moving),
                 HomeActions(graph.media::previous, graph.media::playPause, graph.media::next, graph.media::openApp, graph.waze::openFullScreen),
             )
         }
-        Page.MEDIA -> {
-            val turn by graph.nextTurn.nextTurn.collectAsStateWithLifecycle()
-            MediaPage(
-                MediaModel(media, turn, moving, now, levels, speed, night),
-                MediaActions(
-                    openApp = graph.media::openApp,
-                    openRadio = stock::openOriginalScreen,
-                    openBtMusic = stock::openBtMusic,
-                    prev = graph.media::previous,
-                    playPause = graph.media::playPause,
-                    next = graph.media::next,
-                    seekTo = graph.media::seekTo,
-                    shuffle = graph.media::toggleShuffle,
-                    repeat = graph.media::cycleRepeat,
-                    like = graph.media::toggleLike,
-                ),
-            )
-        }
+        Page.MEDIA -> MediaPage(
+            MediaModel(media, turn, moving, now, levels, speed, night),
+            MediaActions(
+                openApp = graph.media::openApp,
+                openRadio = stock::openOriginalScreen,
+                openBtMusic = stock::openBtMusic,
+                prev = graph.media::previous,
+                playPause = graph.media::playPause,
+                next = graph.media::next,
+                seekTo = graph.media::seekTo,
+                shuffle = graph.media::toggleShuffle,
+                repeat = graph.media::cycleRepeat,
+                like = graph.media::toggleLike,
+            ),
+        )
         Page.PHONE -> {
             val call by graph.calls.state.collectAsStateWithLifecycle()
             val recent by graph.calls.recent.collectAsStateWithLifecycle()
             val phone by graph.calls.connectedPhone.collectAsStateWithLifecycle()
-            PhonePage(PhoneModel(call, recent, phone, now, moving), PhoneActions(stock::openPhone, graph.calls::answer, graph.calls::hangUp))
+            PhonePage(PhoneModel(call, recent, phone, now, moving, turn), PhoneActions(stock::openPhone, graph.calls::answer, graph.calls::hangUp))
         }
-        Page.CAR -> CarPage(car, CarActions(openCamera = { stock.open360(it) }, openOriginal = stock::openOriginalScreen))
-        Page.APPS -> {
-            val installed = remember { installedApps(context.packageManager) }
-            val tiles = listOf(
-                AppTile("Waze", Icons.Navigation, fullScreen = false, available = Packages.WAZE in installed, hint = "Not installed", onClick = graph.waze::openFullScreen),
-                AppTile("Spotify", Icons.Spotify, fullScreen = true, available = Packages.SPOTIFY in installed, hint = "Not installed") { graph.media.openApp(Packages.SPOTIFY) },
-                AppTile("YT Music", Icons.Youtube, fullScreen = true, available = Packages.YT_MUSIC in installed, hint = "Not installed") { graph.media.openApp(Packages.YT_MUSIC) },
-                AppTile("CarPlay", Icons.Smartphone, fullScreen = true, available = Packages.ZLINK in installed, hint = "Not enabled yet") { launch(context, Packages.ZLINK) },
-                AppTile("Google Maps", Icons.Map, fullScreen = true, available = Packages.GOOGLE_MAPS in installed, hint = "Not installed") { launch(context, Packages.GOOGLE_MAPS) },
-                AppTile("Play Store", Icons.Store, fullScreen = true, available = Packages.PLAY_STORE in installed, hint = "Not installed") { launch(context, Packages.PLAY_STORE) },
-                AppTile("Settings", Icons.Settings, fullScreen = false) { graph.navigator.navigate(Page.SETTINGS) },
+        Page.CAR -> {
+            val warnings by rememberWarnings(graph)
+            CarPage(
+                car,
+                warnings,
+                turn,
+                CarActions(
+                    openCamera = { view ->
+                        ui.cameraOpen = true
+                        stock.open360(view)
+                    },
+                    openOriginal = stock::openOriginalScreen,
+                ),
             )
+        }
+        Page.APPS -> {
+            // Queried each time the page opens (cheap), off the main thread.
+            val installed by produceState<List<LaunchableApp>?>(null) {
+                value = withContext(graph.env.dispatchers.io) {
+                    runCatching { AppCatalog.query(context.packageManager, APP_ICON_PX) }
+                        .onFailure { Log.w(TAG, "App list unavailable: ${it.javaClass.simpleName}") }
+                        .getOrDefault(emptyList())
+                }
+            }
+            val tiles = remember(installed, turn) { appTiles(installed, turn, graph, context) }
             AppsPage(tiles, moving)
         }
         Page.SETTINGS -> {
@@ -201,26 +295,38 @@ private fun PageContent(graph: AppServices, page: Page, now: State<Long>, drivin
             val waze by graph.waze.diagnostics.collectAsStateWithLifecycle()
             val vis by graph.visualizer.mode.collectAsStateWithLifecycle()
             val handoff by graph.spotify.status.collectAsStateWithLifecycle()
+            val relay by graph.sendToCar.status.collectAsStateWithLifecycle()
+            val lastRoute by graph.sendToCar.lastRoute.collectAsStateWithLifecycle()
+            // SECRET: only ever drawn as the QR code (SettingsPage), never as text and never logged.
+            val publishUrl = remember(relay.state) { graph.sendToCar.publishUrl() }
             val rows = listOf(
-                SettingsRow("Sound", "Equaliser in the Mercedes settings", Icons.Sliders, stock::openSettings),
-                SettingsRow("Brightness", "Display settings", Icons.Brightness, stock::openSettings),
+                SettingsRow("Sound", "Bass, treble and balance (Mercedes settings)", Icons.Sliders, stock::openSettings),
+                SettingsRow("Brightness", "Screen brightness (Mercedes settings)", Icons.Brightness, stock::openSettings),
                 SettingsRow("Screen off", "Tap the screen to wake it", Icons.Power, stock::closeScreen),
                 SettingsRow("Spotify account", if (graph.spotify.isConfigured) "Sign in for handoff" else "Not set up", Icons.Spotify) { graph.navigator.navigate(Page.SPOTIFY_SIGN_IN) },
                 SettingsRow("Mercedes system settings", "The stock settings", Icons.Car, stock::openSettings),
             )
             SettingsPage(
                 rows,
-                SettingsModel(health, graph.env.clock.nowMs(), waze, vis, handoff, car.canboxVersion, BuildConfig.VERSION_NAME),
-                onWazeStrategy = graph.waze::setPreferredStrategy,
+                SettingsModel(
+                    health, graph.env.clock.nowMs(), waze, vis, handoff, car.canboxVersion, BuildConfig.VERSION_NAME,
+                    SendToCarModel(relay, publishUrl, lastRoute, ui.setupCodeRevealed, moving),
+                    turn,
+                ),
+                SettingsActions(
+                    onWazeStrategy = graph.waze::setPreferredStrategy,
+                    revealSetupCode = { if (!moving) ui.setupCodeRevealed = true },
+                    hideSetupCode = { ui.setupCodeRevealed = false },
+                ),
             )
         }
         Page.SPOTIFY_SIGN_IN -> {
             val signedIn by graph.spotify.isSignedIn.collectAsStateWithLifecycle()
             val status by graph.spotify.status.collectAsStateWithLifecycle()
             SpotifyAccountPage(
-                SpotifyAccountModel(graph.spotify.isConfigured, signedIn, status, moving),
+                SpotifyAccountModel(graph.spotify.isConfigured, signedIn, status, moving, turn),
                 SpotifyAccountActions(
-                    signIn = { context.startActivity(graph.spotify.signInIntent(context)) },
+                    signIn = { if (!moving) startSafely(context, graph.spotify.signInIntent(context)) },
                     signOut = graph.spotify::signOut,
                     handoffNow = { graph.spotify.trigger(HandoffReason.MANUAL) },
                 ),
@@ -229,27 +335,67 @@ private fun PageContent(graph: AppServices, page: Page, now: State<Long>, drivin
     }
 }
 
+/** Active and dismissed warnings, for the car card and the Car page (G1.4). */
+@Composable
+private fun rememberWarnings(graph: AppServices): State<List<OverlayEvent.Warning>> =
+    remember(graph) {
+        graph.overlays.state.scan(emptyMap(), ::foldWarnings).map { it.values.toList() }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(emptyList())
+
+private const val TAG = "ClaHomeUi"
+private const val APP_ICON_PX = 96
+
 /** The car state as the pages show it: no current speed, RPM or frame time (they change constantly). */
-private fun displayed(c: CarState): CarState =
+internal fun displayed(c: CarState): CarState =
     c.copy(speedKmh = null, rpm = null, lastFrameAtMs = c.lastFrameAtMs?.let { 0L })
 
-private fun installedApps(pm: PackageManager): Set<String> = APP_PACKAGES.filterTo(HashSet()) { pkg ->
-    pm.getLaunchIntentForPackage(pkg) != null
+/**
+ * Apps page tiles: the pinned apps in DESIGN order (always shown; a missing one says why), the other
+ * launchable apps, then our Settings. [installed] null = still loading (pinned tiles show as available).
+ */
+internal fun appTiles(installed: List<LaunchableApp>?, turn: NextTurn?, graph: AppServices, context: Context): List<AppTile> {
+    val present = installed?.map { it.packageName }?.toSet()
+    fun has(pkg: String) = present == null || pkg in present
+    val pinned = listOf(
+        AppTile("Waze", Icons.Navigation, fullScreen = false, available = has(Packages.WAZE), hint = "Not installed", nextTurn = turn, onClick = graph.waze::openFullScreen),
+        AppTile("Spotify", Icons.Spotify, fullScreen = true, available = has(Packages.SPOTIFY), hint = "Not installed") { graph.media.openApp(Packages.SPOTIFY) },
+        AppTile("YT Music", Icons.Youtube, fullScreen = true, available = has(Packages.YT_MUSIC), hint = "Not installed") { graph.media.openApp(Packages.YT_MUSIC) },
+        AppTile("CarPlay", Icons.Smartphone, fullScreen = true, available = has(Packages.ZLINK), hint = "Not enabled yet") { launch(context, Packages.ZLINK) },
+        AppTile("Google Maps", Icons.Map, fullScreen = true, available = has(Packages.GOOGLE_MAPS), hint = "Not installed") { launch(context, Packages.GOOGLE_MAPS) },
+        AppTile("Play Store", Icons.Store, fullScreen = true, available = has(Packages.PLAY_STORE), hint = "Not installed") { launch(context, Packages.PLAY_STORE) },
+    )
+    val others = AppCatalog.arrange(installed.orEmpty()).filter { it.packageName !in AppCatalog.PINNED }.map { app ->
+        AppTile(app.label, icon = null, fullScreen = true, image = app.icon) { launch(context, app.packageName) }
+    }
+    return pinned + others + AppTile("Settings", Icons.Settings, fullScreen = false) { graph.navigator.navigate(Page.SETTINGS) }
 }
 
-private fun launch(context: android.content.Context, pkg: String) {
+private fun launch(context: Context, pkg: String) {
     val intent = context.packageManager.getLaunchIntentForPackage(pkg) ?: return
-    context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    startSafely(context, intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }
 
-/** Left rail: five icon-only items; the clock sits on top on every page except Home. */
+/** Starting another app must never crash the HOME screen (e.g. the app was just disabled). */
+private fun startSafely(context: Context, intent: Intent) {
+    try {
+        context.startActivity(intent)
+    } catch (e: RuntimeException) {
+        Log.w(TAG, "Couldn't start activity: ${e.javaClass.simpleName}")
+    }
+}
+
+/**
+ * Left rail: five icon-only items; the clock sits on top on every page except Home (A5).
+ * Long-pressing Home turns the screen off through the stock `main_close_screen` command (B14).
+ */
 @Composable
-private fun Rail(page: Page, onSelect: (Page) -> Unit) {
+private fun Rail(page: Page, onSelect: (Page) -> Unit, onHomeLongPress: () -> Unit) {
     val ink = LocalInk.current
     val railPage = NavigatorImpl.railPageOf(page)
     ClaCard(Modifier.offset(Tokens.PAD.px, Tokens.PAD.px).size(Tokens.RAIL_W.px, Tokens.USABLE_H.px), padding = 16, paddingTop = 36) {
         Column(
-            Modifier.fillMaxSize().padding(bottom = 4.px),
+            // DESIGN: vertical padding 36 (the card's own bottom padding is 16).
+            Modifier.fillMaxSize().padding(bottom = 20.px),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -265,11 +411,21 @@ private fun Rail(page: Page, onSelect: (Page) -> Unit) {
                     radius = 26,
                     active = p == railPage,
                     tint = ink.silver,
+                    contentDescription = railLabel(p),
+                    onLongClick = if (p == Page.HOME) onHomeLongPress else null,
                     onClick = { onSelect(p) },
                 )
             }
         }
     }
+}
+
+internal fun railLabel(p: Page) = when (p) {
+    Page.HOME -> "Home"
+    Page.MEDIA -> "Media"
+    Page.PHONE -> "Phone"
+    Page.CAR -> "Car"
+    else -> "Apps"
 }
 
 private fun railIcon(p: Page) = when (p) {
@@ -281,9 +437,10 @@ private fun railIcon(p: Page) = when (p) {
 }
 
 /**
- * The Waze panel. Its view lives as long as the activity: on other pages it is hidden (the embedded display
- * keeps running without a surface), so switching pages never relaunches Waze. The panel rect is reported
- * only while it is really on screen.
+ * The Waze panel. Its view lives as long as the activity: on other pages it is INVISIBLE and its container
+ * draws nothing (A14), while the embedded display keeps running without a surface, so switching pages never
+ * relaunches Waze. The panel rect is reported only while it is really on screen, and re-sent whenever the
+ * panel comes back (the layout doesn't move, so a position callback alone wouldn't).
  */
 @Composable
 private fun WazePanel(graph: AppServices, onHome: Boolean) {
@@ -291,8 +448,8 @@ private fun WazePanel(graph: AppServices, onHome: Boolean) {
     val visible by graph.homeVisible.collectAsStateWithLifecycle()
     val shown = onHome && visible
     val view = remember { graph.waze.createPanelView(context) }
-    val latestShown by rememberUpdatedState(shown)
-    LaunchedEffect(shown) { if (!shown) graph.waze.setPanelBounds(null) }
+    var bounds by remember { mutableStateOf<Rect?>(null) }
+    LaunchedEffect(shown, bounds) { graph.waze.setPanelBounds(if (shown) bounds else null) }
     DisposableEffect(Unit) { onDispose { graph.waze.setPanelBounds(null) } }
     val shape = RoundedCornerShape(28.px)
     Box(
@@ -307,45 +464,83 @@ private fun WazePanel(graph: AppServices, onHome: Boolean) {
             modifier = Modifier
                 .fillMaxSize()
                 .onGloballyPositioned { c ->
-                    if (latestShown) {
-                        val b = c.boundsInWindow()
-                        graph.waze.setPanelBounds(Rect(b.left.toInt(), b.top.toInt(), b.right.toInt(), b.bottom.toInt()))
-                    }
+                    val b = c.boundsInWindow()
+                    val r = Rect(b.left.toInt(), b.top.toInt(), b.right.toInt(), b.bottom.toInt())
+                    if (r != bounds && !r.isEmpty) bounds = r
                 },
             update = { it.visibility = if (shown) View.VISIBLE else View.INVISIBLE },
         )
     }
 }
 
+/** Binds the overlay's buttons to its knob focus (non-Home pages: turn moves, push presses). */
+@Composable
+private fun BindOverlayFocus(focus: KnobFocus, overlay: OverlayEvent?, a: OverlayActions) {
+    val buttons = overlayButtons(overlay)
+    val latest by rememberUpdatedState(overlay)
+    SideEffect {
+        focus.bind(buttons.size) { i ->
+            when (buttons.getOrNull(i)) {
+                OverlayButton.ANSWER -> a.answer()
+                OverlayButton.DECLINE, OverlayButton.HANG_UP -> a.hangUp()
+                OverlayButton.DISMISS -> latest?.let { a.dismiss(it.key) }
+                null -> Unit
+            }
+        }
+    }
+}
+
 /** Knob/wheel actions for the UI while it is visible. Media transport is handled app-wide by AppGraph. */
 @Composable
-private fun KnobActions(graph: AppServices, focus: KnobFocus, overlay: OverlayEvent?) {
+private fun KnobActions(graph: AppServices, focus: KnobFocus, overlayFocus: KnobFocus, overlay: OverlayEvent?, ui: UiState) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val currentFocus by rememberUpdatedState(focus)
+    val currentOverlayFocus by rememberUpdatedState(overlayFocus)
     val currentOverlay by rememberUpdatedState(overlay)
     LaunchedEffect(graph, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             graph.inputRouter.actions.collect { action ->
-                val nav = graph.navigator
-                when (action) {
-                    UiAction.Back -> {
-                        val o = currentOverlay
-                        if (o != null && o.dismissible) graph.overlays.dismiss(o.key) else nav.back()
-                    }
-                    UiAction.Home -> nav.navigate(Page.HOME)
-                    UiAction.RailPrev, UiAction.RailNext -> {
-                        val delta = if (action == UiAction.RailNext) 1 else -1
-                        val target = (nav as? NavigatorImpl)?.railNeighbour(delta)
-                            ?: Page.rail[(Page.rail.indexOf(NavigatorImpl.railPageOf(nav.page.value)) + delta).coerceIn(0, Page.rail.lastIndex)]
-                        nav.navigate(target)
-                    }
-                    UiAction.FocusPrev, UiAction.ScrollUp -> currentFocus.move(-1)
-                    UiAction.FocusNext, UiAction.ScrollDown -> currentFocus.move(1)
-                    UiAction.Activate -> currentFocus.activate()
-                    UiAction.NextTrack, UiAction.PrevTrack, UiAction.PlayPause -> Unit
-                }
+                handleKnob(action, graph, currentFocus, currentOverlayFocus, currentOverlay, ui)
             }
         }
+    }
+}
+
+/**
+ * What a knob action does in the UI (F4, other pages). While an overlay with buttons is up (call card,
+ * warning), turn and push go to its buttons. Back first closes a 360 camera view opened from the Car page,
+ * then dismisses a warning, then goes up a page; Home also closes the camera view.
+ */
+internal fun handleKnob(action: UiAction, graph: AppServices, focus: KnobFocus, overlayFocus: KnobFocus, overlay: OverlayEvent?, ui: UiState) {
+    val nav = graph.navigator
+    val overlayHasButtons = overlayButtons(overlay).isNotEmpty()
+    val target = if (overlayHasButtons) overlayFocus else focus
+    when (action) {
+        UiAction.Back -> when {
+            ui.cameraOpen -> {
+                ui.cameraOpen = false
+                graph.stockLauncher.close360()
+            }
+            overlay != null && overlay.dismissible -> graph.overlays.dismiss(overlay.key)
+            else -> nav.back()
+        }
+        UiAction.Home -> {
+            if (ui.cameraOpen) {
+                ui.cameraOpen = false
+                graph.stockLauncher.close360()
+            }
+            nav.navigate(Page.HOME)
+        }
+        UiAction.RailPrev, UiAction.RailNext -> {
+            val delta = if (action == UiAction.RailNext) 1 else -1
+            nav.navigate(NavigatorImpl.railNeighbour(nav.page.value, delta))
+        }
+        UiAction.FocusPrev -> target.move(-1)
+        UiAction.FocusNext -> target.move(1)
+        UiAction.ScrollUp -> if (overlayHasButtons) target.move(-1) else target.moveRow(-1)
+        UiAction.ScrollDown -> if (overlayHasButtons) target.move(1) else target.moveRow(1)
+        UiAction.Activate -> target.activate()
+        UiAction.NextTrack, UiAction.PrevTrack, UiAction.PlayPause -> Unit
     }
 }
 
