@@ -24,3 +24,6 @@ reference/
 
 # device backups made by deploy/install.sh
 deploy/backups/
+
+# parallel agent worktrees
+.worktrees/
