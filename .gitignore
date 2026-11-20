@@ -1,0 +1,20 @@
+# build
+.gradle/
+build/
+*/build/
+.kotlin/
+local.properties
+*.apk
+*.aab
+*.ap_
+captures/
+.idea/
+*.iml
+.DS_Store
+# secrets — never commit
+*.pk8
+*.pem
+*.jks
+*.keystore
+spotify_client_id
+secrets.properties
