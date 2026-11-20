@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import okhttp3.FormBody
 import okhttp3.HttpUrl
@@ -25,9 +26,10 @@ interface SpotifyApi {
 }
 
 /**
- * OkHttp client for the Web API and the accounts token endpoint. HTTPS only, the platform trust store,
- * no interceptors that could log headers. Access tokens are refreshed shortly before expiry and once
- * more on a 401.
+ * OkHttp client for the Web API and the accounts token endpoint. HTTPS only (the manifest disables cleartext),
+ * the platform trust store, no interceptors, nothing logged: tokens, the client id and response bodies never
+ * reach logcat. Access tokens are refreshed shortly before expiry and once more on a 401. A refresh token that
+ * Spotify rejects (revoked) signs the user out.
  */
 class OkHttpSpotifyApi(
     private val clientId: String,
@@ -70,11 +72,15 @@ class OkHttpSpotifyApi(
 
     private fun get(path: String) = Request.Builder().url(apiBase.resolve(path)!!).get().build()
 
-    private suspend fun <T> authorized(request: Request, parse: (String, Int) -> T): ApiResult<T> = withContext(io) {
-        var current = tokens.load() ?: return@withContext ApiResult.SignedOut
+    private suspend fun <T> authorized(request: Request, parse: (String, Int) -> T): ApiResult<T> = withContext<ApiResult<T>>(io) {
+        var current: SpotifyTokens = when (val t = loadTokens()) {
+            is ApiResult.Ok -> t.value ?: return@withContext ApiResult.SignedOut
+            is ApiResult.Network -> return@withContext ApiResult.Network(t.reason)
+            else -> return@withContext ApiResult.SignedOut
+        }
         if (current.expiresAtWallMs - wallClock() < EXPIRY_MARGIN_MS) {
             when (val r = refresh(current)) {
-                is ApiResult.Ok -> current = tokens.load() ?: return@withContext ApiResult.SignedOut
+                is ApiResult.Ok -> current = r.value
                 is ApiResult.Http -> return@withContext ApiResult.Http(r.code, r.retryAfterSec)
                 is ApiResult.Network -> return@withContext ApiResult.Network(r.reason)
                 ApiResult.SignedOut -> return@withContext ApiResult.SignedOut
@@ -83,12 +89,19 @@ class OkHttpSpotifyApi(
         var result = call(request, current.accessToken, parse)
         if (result is ApiResult.Http && result.code == 401) {
             // Token revoked or expired early: one refresh, one retry.
-            if (refresh(current) is ApiResult.Ok) {
-                val fresh = tokens.load() ?: return@withContext ApiResult.SignedOut
-                result = call(request, fresh.accessToken, parse)
+            when (val r = refresh(current)) {
+                is ApiResult.Ok -> result = call(request, r.value.accessToken, parse)
+                ApiResult.SignedOut -> return@withContext ApiResult.SignedOut
+                else -> Unit // keep the 401
             }
         }
         result
+    }
+
+    private fun loadTokens(): ApiResult<SpotifyTokens?> = try {
+        ApiResult.Ok(tokens.load())
+    } catch (e: TokenStoreUnavailable) {
+        ApiResult.Network("token store unavailable")
     }
 
     private fun <T> call(request: Request, accessToken: String, parse: (String, Int) -> T): ApiResult<T> = try {
@@ -97,32 +110,48 @@ class OkHttpSpotifyApi(
         }
     } catch (e: IOException) {
         ApiResult.Network(e.javaClass.simpleName)
-    } catch (e: kotlinx.serialization.SerializationException) {
+    } catch (e: SerializationException) {
         ApiResult.Network("bad response")
     } catch (e: IllegalArgumentException) {
         ApiResult.Network("bad response")
     }
 
-    private suspend fun refresh(stale: SpotifyTokens): ApiResult<Unit> = refreshLock.withLock {
-        // Another caller may have refreshed while we waited.
-        val now = tokens.load() ?: return ApiResult.SignedOut
-        if (now.accessToken != stale.accessToken && now.expiresAtWallMs - wallClock() > EXPIRY_MARGIN_MS) return ApiResult.Ok(Unit)
-        token(
-            FormBody.Builder()
-                .add("grant_type", "refresh_token")
-                .add("refresh_token", now.refreshToken)
-                .add("client_id", clientId)
-                .build(),
-            previousRefresh = now.refreshToken,
-        )
+    /** Refreshes unless another caller already did; returns the tokens to use. */
+    private suspend fun refresh(stale: SpotifyTokens): ApiResult<SpotifyTokens> = refreshLock.withLock { refreshLocked(stale) }
+
+    private suspend fun refreshLocked(stale: SpotifyTokens): ApiResult<SpotifyTokens> {
+        val now: SpotifyTokens = when (val t = loadTokens()) {
+            is ApiResult.Ok -> t.value ?: return ApiResult.SignedOut
+            is ApiResult.Network -> return ApiResult.Network(t.reason)
+            else -> return ApiResult.SignedOut
+        }
+        if (now.accessToken != stale.accessToken && now.expiresAtWallMs - wallClock() > EXPIRY_MARGIN_MS) return ApiResult.Ok(now)
+        val form = FormBody.Builder()
+            .add("grant_type", "refresh_token")
+            .add("refresh_token", now.refreshToken)
+            .add("client_id", clientId)
+            .build()
+        return when (val r = token(form, previousRefresh = now.refreshToken)) {
+            is ApiResult.Ok -> when (val fresh = loadTokens()) {
+                is ApiResult.Ok -> fresh.value?.let { ApiResult.Ok(it) } ?: ApiResult.SignedOut
+                is ApiResult.Network -> ApiResult.Network(fresh.reason)
+                else -> ApiResult.SignedOut
+            }
+            is ApiResult.Http -> ApiResult.Http(r.code, r.retryAfterSec)
+            is ApiResult.Network -> ApiResult.Network(r.reason)
+            ApiResult.SignedOut -> ApiResult.SignedOut
+        }
     }
 
-    private suspend fun token(form: FormBody, previousRefresh: String?): ApiResult<Unit> = withContext(io) {
+    private suspend fun token(form: FormBody, previousRefresh: String?): ApiResult<Unit> = withContext<ApiResult<Unit>>(io) {
         try {
             http.newCall(Request.Builder().url(tokenUrl).post(form).build()).execute().use { r ->
                 if (!r.isSuccessful) {
-                    // 400 invalid_grant on refresh = revoked: sign out quietly.
-                    if (previousRefresh != null && r.code == 400) tokens.clear()
+                    // 400 invalid_grant on refresh = the refresh token was revoked: sign out quietly.
+                    if (previousRefresh != null && r.code == 400) {
+                        tokens.clear()
+                        return@withContext ApiResult.SignedOut
+                    }
                     return@withContext r.httpError()
                 }
                 val t = json.decodeFromString(TokenResponse.serializer(), r.body?.string().orEmpty())
@@ -132,10 +161,12 @@ class OkHttpSpotifyApi(
             }
         } catch (e: IOException) {
             ApiResult.Network(e.javaClass.simpleName)
-        } catch (e: kotlinx.serialization.SerializationException) {
+        } catch (e: SerializationException) {
             ApiResult.Network("bad token response")
         } catch (e: IllegalArgumentException) {
             ApiResult.Network("bad token response")
+        } catch (e: TokenStoreUnavailable) {
+            ApiResult.Network("token store unavailable")
         }
     }
 

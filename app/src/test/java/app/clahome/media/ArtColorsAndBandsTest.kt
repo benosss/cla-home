@@ -1,26 +1,60 @@
 package app.clahome.media
 
+import app.clahome.core.MediaColors
+import app.clahome.core.MediaMotion
+import app.clahome.core.VisualizerMode
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/** Song colours (A3/D2), the motion formulas (A3/A4/D3) and the visualiser inputs (D3). */
 class ArtColorsAndBandsTest {
 
+    private fun argb(c: androidx.compose.ui.graphics.Color): Int {
+        fun ch(v: Float) = (v * 255f + 0.5f).toInt()
+        return (0xFF shl 24) or (ch(c.red) shl 16) or (ch(c.green) shl 8) or ch(c.blue)
+    }
+
+    /** What sits behind the music card's top text in the worst case: card tint over a full glow, over #060608. */
+    private fun worstCaseBehindText(c: Int): Double {
+        val glow = ArtColors.composite(c, ArtColors.BACKGROUND, MediaMotion.MAX_GLOW)
+        return ArtColors.luminance(ArtColors.composite(c, glow, MediaMotion.CARD_TINT_ALPHA))
+    }
+
     @Test
-    fun brightColoursAreDarkenedUntilTheTintIsSafeForText() {
-        for (c in listOf(0xFFFFFFFF.toInt(), 0xFFFFEB3B.toInt(), 0xFF1ED760.toInt(), 0xFF6D28D9.toInt(), 0xFFFF0033.toInt())) {
+    fun brightColoursAreDarkenedUntilTheTintBehindTextIsDark() {
+        for (c in listOf(0xFFFFFFFF.toInt(), 0xFFFFEB3B.toInt(), 0xFF1ED760.toInt(), 0xFF6D28D9.toInt(), 0xFFFF0033.toInt(), 0xFF00E5FF.toInt())) {
             val clamped = ArtColors.clampForTint(c)
-            val composite = ArtColors.composite(clamped, 0xFF0D0D11.toInt(), ArtColors.TINT_ALPHA)
-            assertTrue("%08x".format(c), ArtColors.luminance(composite) <= ArtColors.MAX_TINT_LUMINANCE + 1e-3)
+            assertTrue("%08x".format(c), worstCaseBehindText(clamped) <= ArtColors.MAX_TINT_LUMINANCE + 2e-3)
             assertEquals(0xFF, clamped ushr 24)
         }
     }
 
     @Test
-    fun darkColoursAreKept() {
+    fun theClampKeepsTheHue() {
+        val yellow = ArtColors.clampForTint(0xFFFFEB3B.toInt())
+        val r = (yellow shr 16) and 0xFF
+        val g = (yellow shr 8) and 0xFF
+        val b = yellow and 0xFF
+        assertTrue("still yellow: r≈g≫b ($r,$g,$b)", r > b * 2 && g > b * 2 && kotlin.math.abs(r - g) < 20)
+    }
+
+    @Test
+    fun darkAndVividColoursAreKept() {
         val navy = 0xFF1D2A4D.toInt()
         assertEquals(navy, ArtColors.clampForTint(navy))
+        val violet = 0xFF6D28D9.toInt()
+        assertEquals(violet, ArtColors.clampForTint(violet))
+    }
+
+    @Test
+    fun nearBlackArtFallsBackToNeutralSoTheGlowStaysVisible() {
+        val colors = ArtColors.fromSwatches(0xFF050505.toInt(), 0xFF101010.toInt())
+        assertEquals(argb(MediaColors.Neutral.c1), argb(colors.c1))
+        assertEquals(argb(MediaColors.Neutral.c2), argb(colors.c2))
+        val vivid = ArtColors.fromSwatches(0xFF6D28D9.toInt(), 0xFF1D4ED8.toInt())
+        assertEquals(0xFF6D28D9.toInt(), argb(vivid.c1))
     }
 
     @Test
@@ -30,6 +64,36 @@ class ArtColorsAndBandsTest {
         // Sub text #A1A1A6 on the plain card #111115 must be >= 6.5:1 (docs/DESIGN.md).
         val ratio = (ArtColors.luminance(0xFFA1A1A6.toInt()) + 0.05) / (ArtColors.luminance(0xFF111115.toInt()) + 0.05)
         assertTrue("ratio $ratio", ratio >= 6.5)
+    }
+
+    @Test
+    fun glowNeverExceeds35PercentAndRisesWithSpeed() {
+        assertEquals(0.245f, MediaMotion.glowAlpha(0f, night = false), 1e-4f)
+        assertTrue(MediaMotion.glowAlpha(60f, false) > MediaMotion.glowAlpha(0f, false))
+        for (v in listOf(0f, 30f, 100f, 126f, 200f, 300f)) {
+            assertTrue("$v km/h", MediaMotion.glowAlpha(v, false) <= MediaMotion.MAX_GLOW + 1e-6f)
+            assertTrue("$v km/h at night", MediaMotion.glowAlpha(v, true) <= MediaMotion.NIGHT_GLOW + 1e-6f)
+        }
+        assertEquals(0.35f, MediaMotion.glowAlpha(200f, false), 1e-6f)
+        assertEquals(0.245f, MediaMotion.glowAlpha(-5f, false), 1e-4f)
+    }
+
+    @Test
+    fun visualiserEnergyFollowsTheDesignFormula() {
+        assertEquals(0.45f, MediaMotion.visualizerEnergy(0f), 1e-6f)
+        assertEquals(0.725f, MediaMotion.visualizerEnergy(50f), 1e-6f)
+        assertEquals(1f, MediaMotion.visualizerEnergy(100f), 1e-6f)
+        assertEquals(1f, MediaMotion.visualizerEnergy(180f), 1e-6f)
+    }
+
+    @Test
+    fun motionNeverStopsAndGetsLivelierWithSpeed() {
+        assertEquals(0.375f, MediaMotion.phaseRatePerSec(0f), 1e-6f)
+        assertEquals(1.625f, MediaMotion.phaseRatePerSec(100f), 1e-5f)
+        assertEquals(1f, MediaMotion.amplitude(0f), 1e-6f)
+        assertEquals(1.5f, MediaMotion.amplitude(80f), 1e-6f)
+        assertTrue(SyntheticBands.phaseRate(0f) > 0.0)
+        assertTrue(SyntheticBands.phaseRate(100f) > SyntheticBands.phaseRate(0f))
     }
 
     @Test
@@ -59,10 +123,46 @@ class ArtColorsAndBandsTest {
     }
 
     @Test
-    fun syntheticBarsAreFlatWhenPausedAndBoundedWhenPlaying() {
-        assertTrue(SyntheticBands.frame(1.0, playing = false, bands = 64).all { it == 0.04f })
-        val playing = SyntheticBands.frame(12.3, playing = true, bands = 64)
-        assertTrue(playing.all { it in 0.04f..1f })
-        assertTrue(playing.toSet().size > 10)
+    fun syntheticBarsAreFlatWhenPausedAndAliveWhenPlaying() {
+        assertTrue(SyntheticBands.frame(1.0, playing = false, bands = 64).all { it == SyntheticBands.PAUSED_LEVEL })
+        val a = SyntheticBands.frame(12.3, playing = true, bands = 64)
+        val b = SyntheticBands.frame(12.8, playing = true, bands = 64)
+        assertTrue(a.all { it in SyntheticBands.PAUSED_LEVEL..1f })
+        assertTrue(a.toSet().size > 10)
+        assertTrue("it moves", !a.contentEquals(b))
+    }
+
+    @Test
+    fun silentCaptureWhilePlayingFallsBackAfterThreeSeconds() {
+        val arb = VisualizerArbiter(silenceMs = 3_000, loudMs = 400)
+        // Start: the capture is loud for a moment, so it's REAL.
+        arb.update(0, realAvailable = true, loud = true, playing = true)
+        assertEquals(VisualizerMode.REAL, arb.update(400, true, loud = true, playing = true))
+        assertEquals(VisualizerMode.REAL, arb.update(1_000, true, loud = false, playing = true))
+        assertEquals(VisualizerMode.REAL, arb.update(3_900, true, loud = false, playing = true))
+        assertEquals(VisualizerMode.SYNTHETIC, arb.update(4_000, true, loud = false, playing = true))
+    }
+
+    @Test
+    fun pausedSilenceIsNotAFailureAndSoundBringsRealBack() {
+        val arb = VisualizerArbiter(silenceMs = 3_000, loudMs = 400)
+        arb.update(0, true, loud = true, playing = true)
+        arb.update(500, true, loud = true, playing = true)
+        assertEquals(VisualizerMode.REAL, arb.update(60_000, true, loud = false, playing = false))
+        // Fallen back (audio through the amp relay) ...
+        arb.update(61_000, true, loud = false, playing = true)
+        assertEquals(VisualizerMode.SYNTHETIC, arb.update(64_000, true, loud = false, playing = true))
+        // ... a short blip doesn't flip it, sustained sound does.
+        assertEquals(VisualizerMode.SYNTHETIC, arb.update(65_000, true, loud = true, playing = true))
+        assertEquals(VisualizerMode.SYNTHETIC, arb.update(65_100, true, loud = false, playing = true))
+        arb.update(66_000, true, loud = true, playing = true)
+        assertEquals(VisualizerMode.REAL, arb.update(66_400, true, loud = true, playing = true))
+    }
+
+    @Test
+    fun noVisualizerMeansSynthetic() {
+        val arb = VisualizerArbiter()
+        assertEquals(VisualizerMode.SYNTHETIC, arb.update(0, realAvailable = false, loud = false, playing = true))
+        assertEquals(VisualizerMode.SYNTHETIC, arb.update(10_000, realAvailable = false, loud = false, playing = false))
     }
 }

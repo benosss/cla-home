@@ -14,6 +14,13 @@ object Packages {
     const val GOOGLE_MAPS = "com.google.android.apps.maps"
     const val PLAY_STORE = "com.android.vending"
     const val ZLINK = "com.zjinnova.zlink"
+
+    /**
+     * Pseudo package for Bluetooth audio from the phone, which plays through the stock BT module (not an
+     * Android media session). `MediaState.appPackage` carries it while BT audio is the active source;
+     * `MediaRepository.openApp(BT_AUDIO)` opens the stock BT music screen.
+     */
+    const val BT_AUDIO = "app.clahome.source.bluetooth"
 }
 
 /**

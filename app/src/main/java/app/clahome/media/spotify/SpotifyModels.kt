@@ -16,6 +16,7 @@ data class SpotifyDevice(
 data class PlayerState(
     val device: SpotifyDevice? = null,
     @SerialName("is_playing") val isPlaying: Boolean = false,
+    @SerialName("progress_ms") val progressMs: Long? = null,
 )
 
 @Serializable
@@ -40,6 +41,8 @@ data class SpotifyTokens(val accessToken: String, val refreshToken: String, val 
 sealed interface ApiResult<out T> {
     data class Ok<T>(val value: T) : ApiResult<T>
     data class Http(val code: Int, val retryAfterSec: Long? = null) : ApiResult<Nothing>
+
+    /** No usable connection (or the token store is temporarily unreadable). Worth retrying later. */
     data class Network(val reason: String) : ApiResult<Nothing>
     data object SignedOut : ApiResult<Nothing>
 }

@@ -117,7 +117,33 @@ interface VisualizerSource {
     }
 }
 
-enum class HandoffReason { BOOT, NETWORK_UP, IPHONE_USB, IPHONE_BLUETOOTH, MANUAL }
+enum class HandoffReason {
+    BOOT,
+    NETWORK_UP,
+    IPHONE_USB,
+    IPHONE_BLUETOOTH,
+    MANUAL,
+
+    /** ACC on without a cold boot (`com.unibroad.mcu.wakeUp`, or standby ending). */
+    CAR_WAKE,
+
+    /** The screen turned on (ACTION_SCREEN_ON). */
+    SCREEN_ON,
+}
+
+/** A Spotify Connect device on the signed-in account, for the "this car" picker in the Spotify account page. */
+@Immutable
+data class ConnectDevice(
+    val id: String,
+    val name: String,
+    /** Spotify's device type: "Smartphone", "Computer", "Speaker", "Automobile", ... */
+    val type: String,
+    val isActive: Boolean,
+    /** Matches this head unit (pinned, remembered or by name). */
+    val isThisUnit: Boolean,
+    /** The owner pinned this device as the car. */
+    val isPinned: Boolean,
+)
 
 sealed interface HandoffStatus {
     data object Idle : HandoffStatus
@@ -156,4 +182,13 @@ interface SpotifyHandoff {
     fun signInIntent(context: Context): Intent
 
     fun signOut()
+
+    /**
+     * The account's Spotify Connect devices right now, for the "this car" picker. Empty when signed out,
+     * offline or rate limited. Safe to call from the main thread (the work runs on IO).
+     */
+    suspend fun connectDevices(): List<ConnectDevice> = emptyList()
+
+    /** Pins this unit's Connect device ([ConnectDevice.id]); null goes back to automatic matching. */
+    fun pinDevice(deviceId: String?) {}
 }

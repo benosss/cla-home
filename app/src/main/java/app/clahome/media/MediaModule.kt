@@ -6,7 +6,7 @@ import app.clahome.core.SpotifyHandoff
 import app.clahome.core.VisualizerSource
 import app.clahome.media.spotify.SpotifyHandoffImpl
 
-/** Media area factory: sessions + palette, visualiser, Spotify handoff. */
+/** Media area factory: sessions + Bluetooth audio + palette, visualiser, Spotify handoff. */
 object MediaModule {
 
     fun mediaRepository(graph: AppServices): MediaRepository = MediaSessionRepository(graph)
