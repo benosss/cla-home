@@ -1,0 +1,179 @@
+# CLA Home: master requirements checklist
+
+This file holds every requirement the owner has decided. It is the audit baseline for the build agents and the reviewers.
+
+**Sources:**
+- the owner's conversation of 2026-11-20
+- Claude doc "Final design (v2)": https://claude.ai/artifact/4CbqYRw7Zvb33VuV6YDjBz
+- docs/SPEC.md (platform facts)
+- docs/DESIGN.md (pixel spec)
+
+If a source and this file disagree, this file wins. Each item has an ID and an owner area in brackets.
+
+**Audit status values:**
+
+| Status | Meaning |
+| --- | --- |
+| DONE | Implemented and wired end to end. Evidence: file:line and a test or screenshot. |
+| PARTIAL | Exists but is incomplete or not wired. |
+| MISSING | Not implemented. |
+| DEVICE-STAGE | Done later on the car with the owner. Code or docs are prepared, nothing is run. |
+
+## A. Look and layout [ui]
+- **A1** Dark mode only, Style D. Tokens come from DESIGN.md: background #060608, near-black cards.
+- **A2** The accent is fixed white/metallic grey everywhere: the active rail item, the progress bar and the play button. Colour is used only for status: ok #34D399, warning #F59E0B, critical #EF4444 / #3A0D0D.
+- **A3** Only the music card follows the song: its tint, the visualiser, and 3 soft glows in the song's colours drifting behind the cards.
+  - Text is always white or grey, never tinted.
+  - Tint behind text stays dark.
+  - Glow is at most 35% opacity.
+- **A4** Motion is always a gentle drift, even when parked, and gets livelier with speed using the DESIGN.md formulas (glow, phase rate, amplitude, visualiser energy). It never freezes while driving; the owner overrode the reviewer on this.
+- **A5** Left side rail, icons only with no labels, exactly 5 items: Home, Media, Phone, Car, Apps.
+  - 112 px wide, 80×80 targets.
+  - Clock at the top of the rail.
+  - No camera item, because reverse is a hardware layer.
+- **A6** Home layout:
+  - Left column, top: connection (SIM, hotspot or Wi-Fi), phone status, clock, outside temperature (from the car) and today's weather.
+  - Left column, bottom: car card (doors, range, fuel, tyres if supported, climate). It turns red or amber when something needs attention.
+  - Middle: music card, 560 px wide.
+  - Right: live Waze panel filling the rest.
+- **A7** "Continued from iPhone" shows for a few seconds after a Spotify handoff.
+- **A8** Secondary text is at least 22–26 px. Targets are at least 80 px: previous/next 88, heart 80, map button 80. Shuffle and repeat are not on Home.
+- **A9** Outside temperature is shown once, from the car. Weather shows conditions, not a second temperature.
+- **A10** Status tiles are flat and don't look like buttons. Trip time replaces RPM. The climate card is read-only.
+- **A11** Night mode follows the car's low-beam signal: art dims to 70%, glow to 15%, whites to #E0E0E0.
+- **A12** Lockouts above 5 km/h: no video, no keyboard, full app screens only when parked, lists capped at 6 rows.
+- **A13** Pages follow DESIGN.md: Home, Media, Phone, Car, Apps, Settings. Every page and overlay has a Roborazzi screenshot test.
+- **A14** Hidden pages and panels draw nothing. For example, the Waze card must not show on other pages.
+
+## B. Where each Mercedes feature lives [ui + car + system]
+- **B1** Car radio and the Audio 20 screen: Media source "Car radio" and a Car page "Original screen" button. Both send the stock changeMenu broadcast (`main_original` / `main_radio`). Home brings you back.
+- **B2** Reverse and 360° camera: automatic in reverse (hardware, untouched). The Car page "Cameras" button sends `open360` / `360left` / `360right` / `360back` / `360qian` / `close360`.
+- **B3** Doors, boot and bonnet appear on the Home car card and the Car page outline, with a red alert if one opens while moving. Right front is the DRIVER door (right-hand drive).
+- **B4** Tyre pressures: TPMS reads a fixed 260 on all wheels, so treat it as unsupported and hide tyre stats. Show them automatically only if the values ever vary plausibly.
+- **B5** Seatbelt, handbrake, lights, ESP and Sport go on the Car page. Seatbelt and handbrake raise alerts while moving. ESP and Sport show only if the CAN box reports them.
+- **B6** Range, fuel, odometer, outside temperature, average speed and trip time appear live on the Home car card and the Car page. They come from the 0x35 running-info frame.
+- **B7** Climate status shows on Home and the Car page. The climate overlay appears when the climate panel is used and hides 4 s after the last change.
+- **B8** Car volume: an overlay bar on the driver's side (right edge) while the volume changes, hiding after 1.5 s.
+- **B9** Bluetooth calls and contacts live on the Phone page (stock BT via `main_phone`). The incoming-call overlay can appear on any page.
+- **B10** Bluetooth music is a Media source, showing track and artist from the phone.
+- **B11** Waze full screen: the expand button on the panel. Home puts it back in the panel.
+- **B12** CarPlay (ZLink) lives in Apps and opens only when tapped.
+- **B13** Sound (bass, treble, balance, fader): Apps → Settings → Sound opens the stock sound settings. The "tuned EQ" is DEVICE-STAGE.
+- **B14** Screen off and brightness live in Apps → Settings. Long-pressing Home on the rail turns the screen off with the stock `main_close_screen` command.
+- **B15** Stock system settings: Apps → Settings → "Mercedes system" (`main_setting`).
+- **B16** Parking sensors: inside the reverse-camera view (stock) and on the Car page (radar frames 0x04/0x05).
+- **B17** The Apps page lists the launchable apps (Waze, Spotify, YT Music, Google Maps, etc.). Disabled bloatware is excluded. Full app screens open only when parked.
+- **B18** WhatsApp: not for now. The voice key is unused but must not break stock behaviour.
+
+## C. Waze [system + ui]
+- **C1** The right panel runs the real Waze app embedded: ActivityView via reflection, using the privileged app's rights. It is fully interactive: pinch-zoom, pan, search, reports and rerouting.
+- **C2** Fallbacks: first a freeform window pinned to the same bounds, then full screen. Log the chosen strategy.
+- **C3** Waze keeps navigating on every page. A next-turn chip shows on other pages, taken from the Waze notification via the NotificationListener.
+- **C4** Turn prompts mix over the music using the stock "navigation mixing" setting. Leave that setting on.
+- **C5** Option B: the same Waze account on phone and car. This is owner setup only; document it.
+- **C6** Option C, "Send to CLA", relayed through ntfy.sh (the owner's choice):
+  - **iPhone side:** a Shortcut in the Share sheet POSTs the shared Waze link or location to `https://ntfy.sh/<secret topic>`.
+  - **Car connection:** one streaming subscription (`/json` stream) over the SIM's data. It reconnects with exponential backoff, pauses on screen-off and MCU standby, and fetches the last 30 minutes on reconnect.
+  - **Validation:**
+    - accept only Waze links (`waze.com/ul…`, `ul.waze.com…`), `ll=lat,lon` coordinates or a plain address/query;
+    - maximum 2 KB;
+    - ignore messages older than 30 minutes;
+    - dedupe by message id;
+    - never open arbitrary URLs.
+  - **Action:** start navigation with a `waze://?ll=…&navigate=yes` or `waze://?q=…&navigate=yes` intent so it shows in the embedded panel. Show a short "Route from iPhone" feedback toast or banner.
+  - **Secret:** the topic is read from `~/.config/cla-home/ntfy_topic` into `BuildConfig.NTFY_TOPIC` (32 chars, `[A-Za-z0-9_-]`). Never print, log, commit or put it in screenshots. If it's missing, the feature is disabled, not the build broken.
+  - **Owner setup:** Settings shows a QR code of the publish URL. docs/SEND-TO-CAR.md describes the iPhone Shortcut setup without the secret.
+
+## D. Media [media + ui]
+- **D1** Media sessions come from `MediaSessionManager.getActiveSessions` (Spotify, YT Music, BT music, others). The app picks the active session and controls it.
+- **D2** The album-art palette drives the music card tint and the glow colours, clamped for contrast.
+- **D3** The visualiser runs on audio session 0. If capture is silent (audio may go through the amp relay), fall back to an animated pattern driven by playback state. Energy scales with speed.
+- **D4** Spotify continues from the iPhone automatically:
+  - **When:** on car start, screen wake or plug-in, check the Spotify account. If the iPhone is playing, transfer playback to the car's Spotify at the same song and position via Connect (`PUT /v1/me/player`), and the phone goes quiet. This works without the cable.
+  - **Sign-in:** PKCE with redirect `clahome://callback`, a one-time WebView sign-in on the screen, EncryptedSharedPreferences and token refresh.
+- **D5** YT Music can't be transferred; it shows through its media session (BT audio from the phone, or the app on the unit).
+- **D6** Media page: sources (Spotify, YT Music, Car radio, Bluetooth audio), now playing with the visualiser, and up next.
+- **D7** The Spotify client ID is read from `~/.config/cla-home/spotify_client_id` and never printed or logged.
+
+## E. Car data [car]
+- **E1** Read logcat (READ_LOGS) for the `driverlog_canbox` raw frames and the `listenlogread` callbacks. No patch to the stock launcher.
+- **E2** Decode these frames: 0x01 base, 0x02 keys, 0x03 climate, 0x04/0x05 radar, 0x08 time, 0x12 original view, 0x35 running info (speed, fuel, range, odometer, outside temperature, RPM) and 0x7f version. Log 0x36/0x37 as unknown.
+- **E3** Fixture tests check this ground truth: 29.0 °C outside, 0 km/h, gear P, fuel about ½, handbrake on, low beam on, and the door timeline from SPEC §3.
+- **E4** Bluetooth call state comes from the stock BT protocol log (`tag-bt2`) and/or the callbacks, mapped into CallState.
+- **E5** The data bridge can be plugged in as a second CarDataSource. It is a fallback only and is not built now.
+- **E6** Health tracking: last frame time, frames per second and source. The UI shows stale data as stale.
+
+## F. Steering wheel and knob [car + ui]
+- **F1** Wheel Answer / Hang up: during a call, stock behaviour (answer / hang up). With no call, Answer = next song and Hang up = previous song.
+- **F2** Volume +/− and mute keep stock behaviour, plus the on-screen volume bar.
+- **F3** The left spoke never reaches the unit, so the dashboard keeps working. Never block or consume stock key handling.
+- **F4** Knob:
+  - On Home: turn = previous/next song (at most 1 skip per 500 ms), push = play/pause, slide left/right = rail page, slide up/down = nothing, Back = back, star = Home.
+  - On other pages: turn = move the selection, push = open, slide left/right = rail page, up/down = scroll.
+- **F5** Tell turn from slide using the log, because the stock launcher injects both as DPAD 21/22. Don't handle an action twice (the injected DPAD key and the log event).
+- **F6** The SPEECH key is unused and must not break stock behaviour.
+
+## G. Overlays and priority [car + ui]
+- **G1** Priority order, highest first:
+  1. Reverse (hardware).
+  2. Safety while moving: door, boot or bonnet open, seatbelt off, or handbrake on. Dark red banner with a red edge and icon; stays until fixed.
+  3. Calls: the incoming-call card covers the music column, with Answer on the driver's side and 110 px buttons. The wheel buttons work even in reverse.
+  4. Warnings: low tyre, or lights on when parked. Amber, dismissable; the car card stays amber afterwards.
+  5. Feedback: the climate card (4 s) and the volume bar (1.5 s).
+  6. Everything else.
+- **G2** One overlay shows at a time. The others queue and come back in order.
+- **G3** Nothing except reverse covers the Waze panel or dims the map. Banners cover only the left and middle.
+- **G4** After reverse, you're back on the exact page you were on. Music ducks (stock behaviour).
+
+## H. System and deploy [system]
+- **H1** Always boot into our homescreen as the default HOME. The stock `com.touchus.benchilauncher` stays installed and its MainService keeps running; start it and keep it alive explicitly.
+- **H2** CarCoreService hosts the long-running sources, follows screen on/off and the MCU `wakeUp` / `enterStandbyMode` broadcasts, and runs work on background threads.
+- **H3** Driving state uses CAN speed with hysteresis around the 5 km/h lockout threshold. Night state comes from low beam.
+- **H4** Connectivity:
+  - SIM by default, home Wi-Fi when in range.
+  - The iPhone hotspot is saved as a fallback: when it's on, the screen joins it and stops using SIM data.
+  - The Home status line shows SIM, hotspot or Wi-Fi.
+- **H5** Weather from Open-Meteo for the last known location: 30-minute cache, HTTPS, works offline.
+- **H6** Deploy scripts (agents never run them):
+  - `deploy/install.sh`:
+    1. Back up first.
+    2. Push the priv-app and the privapp-permissions XML.
+    3. Set HOME.
+    4. Unhide ZLink.
+    5. Keep the stock services.
+  - `deploy/rollback.sh`:
+    1. Restore the stock HOME.
+    2. Remove our files.
+    3. Restore the settings (`screen_off_timeout=60000`, `stay_on_while_plugged_in=0`).
+    4. Reboot.
+- **H7** `deploy/bootanim-off.sh` and `deploy/bootanim-restore.sh`: back up the boot animation, then disable it. Prepared but NOT run; this is done LAST with the owner.
+- **H8** The release APK is platform-signed, and the build verifies signer SHA-1 27196e386b875e76adf700e7ea84e4c6eee33dfa. Privileged permissions come from the privapp XML. No sharedUserId.
+- **H9** A SIM data-usage warning, shown in Settings: the data used this month, read from NetworkStatsManager.
+
+## I. Security [all]
+- **I1** No secrets in git, logs or screenshots: the Spotify client ID, the ntfy topic, tokens and the platform key.
+- **I2** Components and inputs:
+  - Exported components are kept to a minimum.
+  - Receivers validate the action, the extras and the sender.
+  - The share relay validates its payload.
+  - No arbitrary URL is ever opened.
+  - The WebView is locked down: no JS bridges, only Spotify account domains, no file access.
+- **I3** HTTPS only, with cleartext disabled.
+- **I4** No PII (locations, names, phone numbers) in release logs.
+- **I5** Device hardening notes go in the docs (root adb on Wi-Fi port 5678, public test keys). This is a DEVICE-STAGE decision with the owner.
+
+## J. Performance [all]
+- **J1** Fast cold start to the first frame. Lazy init; nothing heavy in `onCreate`.
+- **J2** The glow and visualiser animate without recomposing the tree every frame, and hold 60 fps on the MT6771.
+- **J3** The logcat reader is efficient: filtered by tag, low CPU, bounded buffers.
+- **J4** Bitmap sizes are bounded, the APK size is checked, and there are R8 keep rules for reflection.
+
+## K. Device stage (with the owner, not in this build)
+- **K1** Sound tuning.
+- **K2** Wireless CarPlay setup.
+- **K3** Boot animation removal (last).
+- **K4** Restore the keep-awake settings.
+- **K5** Spotify sign-in on the unit.
+- **K6** Same Waze account on both devices.
+- **K7** iPhone Shortcut setup.
+- **K8** Device hardening.

@@ -29,6 +29,19 @@ val spotifyClientId: String = providers
         }
     }
 
+// Secret ntfy.sh topic for the Waze "Send to CLA" relay (docs/REQUIREMENTS.md C6). Treated like a password:
+// never printed, logged or committed. Missing file means "" and the relay disables itself.
+val ntfyTopic: String = providers
+    .fileContents(objects.fileProperty().fileValue(claHomeConfigDir.resolve("ntfy_topic")))
+    .asText
+    .map { it.trim() }
+    .getOrElse("")
+    .also { t ->
+        if (t.isNotEmpty() && !t.matches(Regex("[A-Za-z0-9_-]{24,64}"))) {
+            throw GradleException("ntfy_topic must be 24-64 chars of [A-Za-z0-9_-] (value not shown)")
+        }
+    }
+
 android {
     namespace = "app.clahome"
     compileSdk = 34
@@ -41,6 +54,7 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         buildConfigField("String", "SPOTIFY_CLIENT_ID", "\"$spotifyClientId\"")
+        buildConfigField("String", "NTFY_TOPIC", "\"$ntfyTopic\"")
         // MT6771 head unit: ARM only (the only native code is a tiny androidx.graphics helper).
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
