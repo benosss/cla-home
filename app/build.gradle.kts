@@ -103,8 +103,9 @@ android {
 
     lint {
         // targetSdk 28 is fixed by the device (Android 9 head unit, never distributed through Play), and
-        // dependency versions are pinned on purpose (see gradle/libs.versions.toml).
-        disable += setOf("ExpiredTargetSdkVersion", "OldTargetApi", "GradleDependency", "AndroidGradlePluginVersion")
+        // dependency versions are pinned on purpose (see gradle/libs.versions.toml). The APK is ARM-only on
+        // purpose (abiFilters above): it only ever runs on the MT6771 unit, never on ChromeOS.
+        disable += setOf("ExpiredTargetSdkVersion", "OldTargetApi", "GradleDependency", "AndroidGradlePluginVersion", "ChromeOsAbiSupport")
         abortOnError = true
         checkReleaseBuilds = true
     }

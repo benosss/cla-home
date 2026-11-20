@@ -30,6 +30,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -49,6 +50,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import app.clahome.BuildConfig
 import app.clahome.core.AppServices
 import app.clahome.core.CarState
+import app.clahome.core.ConnectDevice
 import app.clahome.core.Clock
 import app.clahome.core.DrivingState
 import app.clahome.core.HandoffReason
@@ -90,6 +92,7 @@ import app.clahome.ui.pages.SettingsRow
 import app.clahome.ui.pages.SpotifyAccountActions
 import app.clahome.ui.pages.SpotifyAccountModel
 import app.clahome.ui.pages.SpotifyAccountPage
+import app.clahome.ui.pages.pinnedLocally
 import app.clahome.ui.theme.Icons
 import app.clahome.ui.theme.Ink
 import app.clahome.ui.theme.LocalAnimate
@@ -97,6 +100,7 @@ import app.clahome.ui.theme.LocalInk
 import app.clahome.ui.theme.Tokens
 import app.clahome.ui.theme.px
 import app.clahome.ui.theme.text
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -135,7 +139,7 @@ object UiModule {
         }
 
         BindOverlayFocus(overlayFocus, overlay, overlayActions)
-        KnobActions(graph, focus, overlayFocus, overlay, ui)
+        KnobActions(graph, focus, overlayFocus, overlay)
         VisualizerLease(graph, on = media != null && (page == Page.HOME || page == Page.MEDIA))
         SetupCodeTimeout(ui, page, moving)
 
@@ -162,12 +166,13 @@ object UiModule {
     }
 }
 
-/** UI-only state that outlives a page: the camera session and the Send-to-CLA setup code. */
+/**
+ * UI-only state that outlives a page: the Send-to-CLA setup code. (A 360 camera view opened from the Car page is
+ * tracked by the car area: its key policy turns knob Back/star into close360 while the view covers our screen,
+ * so those keys never reach [handleKnob] then.)
+ */
 @Stable
 internal class UiState {
-    /** A 360 camera view was opened from the Car page; Back/Home close it (it covers our screen). */
-    var cameraOpen = false
-
     /** The secret setup QR is on screen (Settings, parked, for at most a minute). */
     var setupCodeRevealed by mutableStateOf(false)
 }
@@ -269,13 +274,7 @@ private fun PageContent(graph: AppServices, page: Page, now: State<Long>, drivin
                 car,
                 warnings,
                 turn,
-                CarActions(
-                    openCamera = { view ->
-                        ui.cameraOpen = true
-                        stock.open360(view)
-                    },
-                    openOriginal = stock::openOriginalScreen,
-                ),
+                CarActions(openCamera = stock::open360, openOriginal = stock::openOriginalScreen),
             )
         }
         Page.APPS -> {
@@ -299,6 +298,8 @@ private fun PageContent(graph: AppServices, page: Page, now: State<Long>, drivin
             val lastRoute by graph.sendToCar.lastRoute.collectAsStateWithLifecycle()
             // SECRET: only ever drawn as the QR code (SettingsPage), never as text and never logged.
             val publishUrl = remember(relay.state) { graph.sendToCar.publishUrl() }
+            // Collected only while Settings is on screen: the provider reads the stats every 5 min while collected.
+            val dataUsage by graph.dataUsage.state.collectAsStateWithLifecycle()
             val rows = listOf(
                 SettingsRow("Sound", "Bass, treble and balance (Mercedes settings)", Icons.Sliders, stock::openSettings),
                 SettingsRow("Brightness", "Screen brightness (Mercedes settings)", Icons.Brightness, stock::openSettings),
@@ -312,23 +313,48 @@ private fun PageContent(graph: AppServices, page: Page, now: State<Long>, drivin
                     health, graph.env.clock.nowMs(), waze, vis, handoff, car.canboxVersion, BuildConfig.VERSION_NAME,
                     SendToCarModel(relay, publishUrl, lastRoute, ui.setupCodeRevealed, moving),
                     turn,
+                    dataUsage,
                 ),
                 SettingsActions(
                     onWazeStrategy = graph.waze::setPreferredStrategy,
                     revealSetupCode = { if (!moving) ui.setupCodeRevealed = true },
                     hideSetupCode = { ui.setupCodeRevealed = false },
+                    setDataLimit = graph.dataUsage::setMonthlyLimit,
                 ),
             )
         }
         Page.SPOTIFY_SIGN_IN -> {
             val signedIn by graph.spotify.isSignedIn.collectAsStateWithLifecycle()
             val status by graph.spotify.status.collectAsStateWithLifecycle()
+            // The Connect device list, fetched when the page opens (signed in, parked) and on Refresh.
+            var refreshes by remember { mutableIntStateOf(0) }
+            var devices by remember { mutableStateOf<List<ConnectDevice>?>(null) }
+            LaunchedEffect(signedIn, moving, refreshes) {
+                if (!signedIn || moving) return@LaunchedEffect
+                devices = null
+                // A failure must never take Home down: show the empty list (the page says how to retry).
+                devices = try {
+                    graph.spotify.connectDevices()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Connect devices unavailable: ${e.javaClass.simpleName}")
+                    emptyList()
+                }
+            }
             SpotifyAccountPage(
-                SpotifyAccountModel(graph.spotify.isConfigured, signedIn, status, moving, turn),
+                SpotifyAccountModel(graph.spotify.isConfigured, signedIn, status, moving, turn, devices),
                 SpotifyAccountActions(
                     signIn = { if (!moving) startSafely(context, graph.spotify.signInIntent(context)) },
                     signOut = graph.spotify::signOut,
                     handoffNow = { graph.spotify.trigger(HandoffReason.MANUAL) },
+                    pinDevice = { id ->
+                        if (!moving) {
+                            graph.spotify.pinDevice(id)
+                            devices = devices?.let { pinnedLocally(it, id) }
+                        }
+                    },
+                    refreshDevices = { if (!moving) refreshes++ },
                 ),
             )
         }
@@ -360,7 +386,10 @@ internal fun appTiles(installed: List<LaunchableApp>?, turn: NextTurn?, graph: A
         AppTile("Waze", Icons.Navigation, fullScreen = false, available = has(Packages.WAZE), hint = "Not installed", nextTurn = turn, onClick = graph.waze::openFullScreen),
         AppTile("Spotify", Icons.Spotify, fullScreen = true, available = has(Packages.SPOTIFY), hint = "Not installed") { graph.media.openApp(Packages.SPOTIFY) },
         AppTile("YT Music", Icons.Youtube, fullScreen = true, available = has(Packages.YT_MUSIC), hint = "Not installed") { graph.media.openApp(Packages.YT_MUSIC) },
-        AppTile("CarPlay", Icons.Smartphone, fullScreen = true, available = has(Packages.ZLINK), hint = "Not enabled yet") { launch(context, Packages.ZLINK) },
+        // Through SystemControls, which records the tap: ZLink coming up on its own right after a phone connects
+        // is sent back behind Home, a tapped one is not (B12). Hidden/disabled ZLink has no launch intent.
+        // CarPlay is a driving interface, so like Waze it can open while moving (owner decision, A12/B12).
+        AppTile("CarPlay", Icons.Smartphone, fullScreen = false, available = has(Packages.ZLINK) && graph.systemControls.isCarPlayAvailable(), hint = "Not enabled yet") { graph.systemControls.openCarPlay() },
         AppTile("Google Maps", Icons.Map, fullScreen = true, available = has(Packages.GOOGLE_MAPS), hint = "Not installed") { launch(context, Packages.GOOGLE_MAPS) },
         AppTile("Play Store", Icons.Store, fullScreen = true, available = has(Packages.PLAY_STORE), hint = "Not installed") { launch(context, Packages.PLAY_STORE) },
     )
@@ -492,7 +521,7 @@ private fun BindOverlayFocus(focus: KnobFocus, overlay: OverlayEvent?, a: Overla
 
 /** Knob/wheel actions for the UI while it is visible. Media transport is handled app-wide by AppGraph. */
 @Composable
-private fun KnobActions(graph: AppServices, focus: KnobFocus, overlayFocus: KnobFocus, overlay: OverlayEvent?, ui: UiState) {
+private fun KnobActions(graph: AppServices, focus: KnobFocus, overlayFocus: KnobFocus, overlay: OverlayEvent?) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val currentFocus by rememberUpdatedState(focus)
     val currentOverlayFocus by rememberUpdatedState(overlayFocus)
@@ -500,7 +529,7 @@ private fun KnobActions(graph: AppServices, focus: KnobFocus, overlayFocus: Knob
     LaunchedEffect(graph, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             graph.inputRouter.actions.collect { action ->
-                handleKnob(action, graph, currentFocus, currentOverlayFocus, currentOverlay, ui)
+                handleKnob(action, graph, currentFocus, currentOverlayFocus, currentOverlay)
             }
         }
     }
@@ -508,29 +537,19 @@ private fun KnobActions(graph: AppServices, focus: KnobFocus, overlayFocus: Knob
 
 /**
  * What a knob action does in the UI (F4, other pages). While an overlay with buttons is up (call card,
- * warning), turn and push go to its buttons. Back first closes a 360 camera view opened from the Car page,
- * then dismisses a warning, then goes up a page; Home also closes the camera view.
+ * warning), turn and push go to its buttons. Back dismisses a warning, else goes up a page. (A 360 view opened
+ * from the Car page is closed by the car area's key policy before Back/star ever get here.)
  */
-internal fun handleKnob(action: UiAction, graph: AppServices, focus: KnobFocus, overlayFocus: KnobFocus, overlay: OverlayEvent?, ui: UiState) {
+internal fun handleKnob(action: UiAction, graph: AppServices, focus: KnobFocus, overlayFocus: KnobFocus, overlay: OverlayEvent?) {
     val nav = graph.navigator
     val overlayHasButtons = overlayButtons(overlay).isNotEmpty()
     val target = if (overlayHasButtons) overlayFocus else focus
     when (action) {
         UiAction.Back -> when {
-            ui.cameraOpen -> {
-                ui.cameraOpen = false
-                graph.stockLauncher.close360()
-            }
             overlay != null && overlay.dismissible -> graph.overlays.dismiss(overlay.key)
             else -> nav.back()
         }
-        UiAction.Home -> {
-            if (ui.cameraOpen) {
-                ui.cameraOpen = false
-                graph.stockLauncher.close360()
-            }
-            nav.navigate(Page.HOME)
-        }
+        UiAction.Home -> nav.navigate(Page.HOME)
         UiAction.RailPrev, UiAction.RailNext -> {
             val delta = if (action == UiAction.RailNext) 1 else -1
             nav.navigate(NavigatorImpl.railNeighbour(nav.page.value, delta))

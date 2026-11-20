@@ -8,6 +8,7 @@ import android.util.Log
 import app.clahome.core.AppServices
 import app.clahome.core.Packages
 import app.clahome.core.StockEvent
+import app.clahome.core.StockHooks
 import app.clahome.core.StockMenu
 import app.clahome.core.SystemControls
 import kotlinx.coroutines.Job
@@ -79,7 +80,9 @@ internal class SystemControlsImpl(private val graph: AppServices) : SystemContro
 
     override fun openStockScreen(menu: StockMenu) {
         graph.stockLauncher.changeMenu(menu)
-        if (menu !in ControlRules.UI_MENUS) return
+        // The car area's stock launcher (it implements StockHooks) already primes the stock Launcher, guards
+        // the injected HOME and brings the stock screen to the front: doing it here too would do it twice.
+        if (menu !in ControlRules.UI_MENUS || graph.stockLauncher is StockHooks) return
         graph.env.scope.launch {
             delay(ControlRules.BRING_TO_FRONT_DELAY_MS)
             withContext(graph.env.dispatchers.main) {
@@ -94,7 +97,10 @@ internal class SystemControlsImpl(private val graph: AppServices) : SystemContro
 
     override fun screenOff() {
         graph.stockLauncher.closeScreen()
-        // Safety net besides the stock touch-to-wake: the next wheel or knob input turns the backlight back on.
+        // The car area's stock launcher tracks the screen-off itself and wakes it on any car key, a touch
+        // (HomeActivity), an incoming call, a safety alert and ACC on (StockHooks). Without it, a safety net:
+        // the next wheel or knob input turns the backlight back on.
+        if (graph.stockLauncher is StockHooks) return
         synchronized(this) {
             wakeJob?.cancel()
             wakeJob = graph.env.scope.launch {

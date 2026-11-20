@@ -18,6 +18,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -31,6 +32,8 @@ import app.clahome.ui.Attention
 import app.clahome.ui.BindKnobFocus
 import app.clahome.ui.Format
 import app.clahome.ui.LocalKnobFocus
+import app.clahome.ui.STALE_ALPHA
+import app.clahome.ui.climateValue
 import app.clahome.ui.components.CarOutline
 import app.clahome.ui.components.ClaCard
 import app.clahome.ui.components.NextTurnChip
@@ -128,8 +131,11 @@ internal fun CarPage(car: CarState, warnings: List<OverlayEvent.Warning>, nextTu
                 }
             }
         }
-        TripCard(car, Modifier.offset(RIGHT_X.px, Tokens.PAD.px).size(RIGHT_W.px, HALF_H.px))
-        StatusCard(car, Modifier.offset(RIGHT_X.px, (Tokens.PAD + HALF_H + Tokens.GAP).px).size(RIGHT_W.px, HALF_H.px))
+        // Stale values (E6) stay readable but dimmed; the status lines say why. (alpha clips to its bounds, so it
+        // goes after the offset and size.)
+        val live = if (car.stale) Modifier.alpha(STALE_ALPHA) else Modifier
+        TripCard(car, Modifier.offset(RIGHT_X.px, Tokens.PAD.px).size(RIGHT_W.px, HALF_H.px).then(live))
+        StatusCard(car, Modifier.offset(RIGHT_X.px, (Tokens.PAD + HALF_H + Tokens.GAP).px).size(RIGHT_W.px, HALF_H.px).then(live))
     }
 }
 
@@ -220,10 +226,7 @@ internal fun statusRows(car: CarState): List<StatusRow> = buildList {
         else -> "Off"
     }
     add(StatusRow("Lights", lights, Icons.Bulb))
-    car.climate?.let { c ->
-        val temps = if (c.leftC == c.rightC) Format.temp(c.leftC) else "${Format.temp(c.leftC)} · ${Format.temp(c.rightC)}"
-        add(StatusRow("Climate", if (c.auto) "$temps Auto" else "$temps", Icons.Fan))
-    }
+    car.climate?.let { add(StatusRow("Climate", climateValue(it), Icons.Fan)) }
     car.espOff?.let { add(StatusRow("ESP", if (it) "Off" else "On", Icons.Shield, alert = it)) }
     if (car.gear != Gear.UNKNOWN) add(StatusRow("Gear", car.gear.name, Icons.Gear))
     car.sport?.let { add(StatusRow("Sport", if (it) "On" else "Off", Icons.Gauge)) }

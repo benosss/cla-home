@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import app.clahome.core.MediaMotion
 import app.clahome.ui.theme.Icon
 import app.clahome.ui.theme.LocalInk
 import app.clahome.ui.theme.Tokens
@@ -220,7 +221,7 @@ internal fun barFraction(levels: FloatArray, i: Int, bars: Int, energy: Float): 
 }
 
 /** DESIGN: visualiser energy scales with speed, `0.45 + 0.55·min(1, v/100)`. */
-internal fun visualizerEnergy(speedKmh: Int): Float = 0.45f + 0.55f * minOf(1f, speedKmh.coerceAtLeast(0) / 100f)
+internal fun visualizerEnergy(speedKmh: Int): Float = MediaMotion.visualizerEnergy(speedKmh.toFloat())
 
 /** 4 px progress track; [fraction] is read at draw time (in its own layer). Optional seek thumb. */
 @Composable

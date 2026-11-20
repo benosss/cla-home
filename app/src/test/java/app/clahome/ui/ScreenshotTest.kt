@@ -178,6 +178,22 @@ class ScreenshotTest {
     }
 
     @Test
+    fun mediaBluetoothFromThePhone() {
+        // The phone's Bluetooth audio via the stock BT module (D5/B10): the Bluetooth source is active, no times.
+        fake.mediaState.value = fake.mediaState.value!!.copy(
+            appPackage = Packages.BT_AUDIO,
+            appLabel = "Bluetooth",
+            durationMs = 0L,
+            positionMs = 0L,
+            queue = emptyList(),
+            shuffle = null,
+            repeat = null,
+            liked = null,
+        )
+        shoot("media_bluetooth", Page.MEDIA)
+    }
+
+    @Test
     fun mediaNothingPlaying() {
         fake.mediaState.value = null
         shoot("media_empty", Page.MEDIA)
@@ -216,6 +232,19 @@ class ScreenshotTest {
             ),
         )
         shoot("car", Page.CAR)
+    }
+
+    @Test
+    fun homeCarDataStale() {
+        // E6: the log went quiet. The pill says so and the last values are dimmed; the climate is off (B7).
+        fake.withCar(Samples.carParked.copy(outsideTempC = 26f, stale = true, climate = Samples.carParked.climate!!.copy(on = false)))
+        shoot("home_stale")
+    }
+
+    @Test
+    fun carDataStale() {
+        fake.withCar(Samples.carParked.copy(outsideTempC = 26f, stale = true, climate = Samples.carParked.climate!!.copy(on = false)))
+        shoot("car_stale", Page.CAR)
     }
 
     @Test
@@ -268,6 +297,12 @@ class ScreenshotTest {
         shoot("settings_relay_disabled", Page.SETTINGS)
     }
 
+    @Test
+    fun settingsDataAllowanceExceeded() {
+        fake.dataUsageState.value = fake.dataUsageState.value!!.copy(usedBytes = 10_600_000_000L)
+        shoot("settings_data_exceeded", Page.SETTINGS)
+    }
+
     @Test fun spotifyAccount() = shoot("spotify_account", Page.SPOTIFY_SIGN_IN)
 
     @Test
@@ -314,6 +349,12 @@ class ScreenshotTest {
     }
 
     @Test
+    fun climateOffFeedback() {
+        fake.overlays.post(OverlayEvent.ClimateFeedback(Climate(21.5f, 22f, fan = 0, auto = false, ac = false, recirc = false, defrost = false, on = false)))
+        shoot("overlay_climate_off")
+    }
+
+    @Test
     fun volumeFeedback() {
         fake.overlays.post(OverlayEvent.VolumeFeedback(level = 18, max = 30, muted = false))
         shoot("overlay_volume")
@@ -334,7 +375,8 @@ class ScreenshotTest {
 
     private fun installApps() {
         val pm = shadowOf(RuntimeEnvironment.getApplication().packageManager)
-        listOf(Packages.WAZE, Packages.SPOTIFY, Packages.YT_MUSIC, Packages.GOOGLE_MAPS, Packages.PLAY_STORE).forEach { pkg ->
+        // ZLink (CarPlay) installed and unhidden, as deploy/install.sh leaves it.
+        listOf(Packages.WAZE, Packages.SPOTIFY, Packages.YT_MUSIC, Packages.ZLINK, Packages.GOOGLE_MAPS, Packages.PLAY_STORE).forEach { pkg ->
             val info = ResolveInfo().apply {
                 activityInfo = ActivityInfo().apply {
                     packageName = pkg

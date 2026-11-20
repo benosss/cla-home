@@ -1,120 +1,153 @@
-# CLA Home: performance pass
+# CLA Home: performance
 
-What was checked at integration (2026-11-20), what was found, and what changed. Nothing here was measured on the
-head unit: workflow agents have no device access. The last section lists the on-device measurements still to do.
+What was checked at the merge of the audited areas (2026-11-21), what each area changed, and what still has to be measured on the head unit. Workflow agents have no device access, so nothing here was measured on the MT6771. The last section has the commands for the supervised deployment step.
 
 ## Summary
 
 | Area | Result |
 | --- | --- |
-| Startup | No blocking work in `Application` or `HomeActivity.onCreate`. Services are lazy, constructors are cheap, all disk/Keystore/binder-heavy work is off the main thread or deferred past the first frame. |
-| Per-frame work | The blob background and the visualiser redraw only (draw-phase state reads); nothing recomposes per frame. No per-frame allocations in either draw loop. |
-| Recomposition | The Root and the pages no longer recompose on every speed change; pages recompose only when what they show changes. |
-| Car log reader | One filtered `logcat` child process, blocking read on an IO thread, no polling, about 1 µs per line on the build host. |
-| Memory | Album art capped at 600 px (≤ 1.4 MB), palette on a 96×96 sample, one 64×64 blob mask. |
-| APK | 2.08 MB release APK (`classes.dex` 1.84 MB), ARM ABIs only, Tink/`security-crypto` removed. |
-| R8 | Reflection targets framework classes only (not in the APK), so no extra keep rules are needed. The release build passes R8 and lint-vital. |
-| Pausing | Animation, visualiser, tickers, weather refresh and connectivity callbacks all stop when Home isn't visible or the unit is in standby. |
+| Startup (J1) | No blocking work in `Application` or `HomeActivity.onCreate`. Services are lazy, constructors cheap; disk, Keystore, binder and package-manager work run off the main thread or after the first frame. |
+| Per-frame work (J2) | The blob background, visualiser and progress bar each draw in their own `graphicsLayer` and read animated state only in the draw phase. A frame redraws those layers and recomposes nothing. `RecompositionTest` proves it on the JVM. |
+| Recomposition | Root and pages recompose when what they show changes (for example `moving`/`night` flipping), not on every speed or level update. Call timers recompose once a second. |
+| Car log reader (J3) | One tag-filtered `logcat -b main` child, blocking read on one IO thread, regex-free parsing, bounded flows. |
+| BT audio | A second tag-filtered `logcat` child (BT module tag only). Idle without BT traffic; stopped in MCU standby. |
+| Network | Weather once per 30 min while visible. The Spotify handoff runs on triggers only. One ntfy.sh stream, held only while the screen is on, the unit is awake and a network is up. SIM data usage is read every 5 min, only while Settings is shown. |
+| Memory (J4) | Album art ≤ 512 px. Queue art 96 px in a 16-entry LRU. Launcher icons 96×96. One 64×64 blob mask. The QR is encoded once per reveal. |
+| APK (J4) | Release APK 2,450,004 bytes (`classes.dex` 2,201,760; `resources.arsc` 126,004). ARM ABIs only. R8 on, with `Log.d/v` stripped. |
+| Pausing | Animation, visualiser, tickers, weather refresh, connectivity callbacks and the relay stream stop when Home is hidden, the screen is off or the unit is in standby (whichever applies). |
 
 ## Startup (target: first Home frame < 1.5 s after activity start)
 
-- `ClaHomeApp` only declares `val graph by lazy`. Processes started for a receiver or the service pay for what they touch.
-- `HomeActivity.onCreate`: `graph.start()` only launches coroutines on `Dispatchers.Default`, and the module start hooks run there too. The delegate sets window flags. `setContent` composes Home.
-- Service constructors (all areas) only create `MutableStateFlow`s and capture references. Derived flows are `by lazy` and start on first collection.
-- Moved off the main thread or deferred during this pass:
-  - The Spotify token store is built lazily and only on `Dispatchers.IO` (Keystore calls are binder calls).
-  - Weather prefs and cache are read on IO in `WeatherProviderImpl.start`.
-  - The Waze host's SharedPreferences are pre-loaded in `SystemModule.start` (`WazeHostImpl.warmUp`, background), so the first composition doesn't wait on a file read.
-  - **The `ActivityView` is now created one main-loop turn after the panel view is created (`WazePanelView.embed` via `post`).** That puts its SurfaceView and virtual-display setup after Home's first frame. Before this it ran inside the first composition.
-- The theme's window background is `#060608`, so there is no white flash while the first frame is prepared.
-- The `CarCoreService` foreground start and the stock-launcher check run from the service, not from the activity. The check waits 6 s, so the boot-time flash of the stock `Launcher` (needed to start its `MainService`) never competes with Home's first frame.
+- `ClaHomeApp` only declares `val graph by lazy`. Processes started for a receiver or the service pay only for what they touch.
+- `HomeActivity.onCreate`:
+  - `graph.start()` only launches coroutines on `Dispatchers.Default`, and the module start hooks run there too.
+  - The delegate sets window flags.
+  - `setContent` composes Home.
+- Service constructors (all areas) only create `MutableStateFlow`s and capture references. Derived flows start on first collection.
+- Kept off the main thread or after the first frame:
+  - The Spotify token store is built lazily on `Dispatchers.IO` (Keystore calls are binder calls).
+  - Weather prefs and cache are read on IO.
+  - Waze host prefs are pre-loaded by `SystemModule.start` (`WazeHostImpl.warmUp`).
+  - The `ActivityView` is created one main-loop turn after the panel view (`WazePanelView` posts the embed), after Home's first frame.
+  - **New in the audit:** the Apps page's launcher query runs in `produceState` on `env.dispatchers.io`. Before, it ran inside composition on the main thread.
+- The theme's window background is `#060608`, so there is no white flash.
+- The stock-launcher check runs from `CarCoreService` after a 6 s grace period, so the boot-time flash of the stock `Launcher` never competes with Home's first frame.
 
 ## Rendering
 
 ### Background blobs (`ui/components/BlobBackground.kt`)
 
-- API 28 has no `RenderEffect`, so there is no real blur. One 64×64 white radial-gradient alpha mask is rendered once, then drawn three times per frame, scaled up with bilinear filtering and tinted with `ColorFilter.tint(SrcIn)`. Per frame that is three textured quads.
-- The phase is a `mutableFloatStateOf` advanced in a `withFrameNanos` loop and read only inside `onDrawBehind`, so frames invalidate draw only, never composition.
-- The speed (`State<Int>`) is also read only in draw.
-- The colour crossfade (`animateColorAsState`, 1.5 s) is read in the `drawWithCache` block. The tint `ColorFilter`s are rebuilt only while colours change.
-- **Found and fixed:** the offsets were a `List<Pair<Float, Float>>` (10 allocations per frame, boxed floats). They are now written into one remembered `FloatArray(6)`. Tint filters were also created every frame; they are now cached.
-- The loop runs inside `repeatOnLifecycle(STARTED)` and only while `!standby`, so it stops when Home is hidden or the screen is off.
+- **The image:** API 28 has no `RenderEffect`. One 64×64 radial-gradient alpha mask is made once, then drawn three times per frame, scaled with bilinear filtering and tinted with `ColorFilter.tint(SrcIn)`. That is three textured quads per frame.
+- **The loop:** the phase is a `mutableFloatStateOf` advanced in a `withFrameNanos` loop and read only in draw. The speed is a `State` read in draw. The offsets go into one remembered `FloatArray(6)`, so there are no per-frame allocations.
+- **New in the audit:** the blobs draw in their own `graphicsLayer`, so a frame re-records only that layer, not the whole screen.
+- **Glow and motion:** they come from `core/MediaMotion.kt` (glow 0.245 parked to 0.35, 0.15 at night), and never stop while driving (A4).
+- **Colours:** the 1.5 s crossfade (`animateColorAsState`) is read in `drawWithCache`; the tint filters are rebuilt only while the colours change.
+- **When it runs:** the loop runs inside `repeatOnLifecycle(STARTED)` and only while not in MCU standby.
 
-### Visualiser bars (`VisualizerBars`)
+### Visualiser bars and progress (`ui/components/Components.kt`)
 
-- `levels` (`StateFlow<FloatArray>`, a fresh array per capture, ≤ 25 Hz) is collected into a `State` that only the draw block reads. A new audio frame redraws one canvas and recomposes nothing.
-- **Found and fixed:** a gradient `Brush` was built every frame. It now lives in `drawWithCache` and is rebuilt only when the song colours or the size change.
-- The speed energy factor is a `derivedStateOf` read in draw.
+- **Bars:**
+  - `levels` (a fresh `FloatArray` per frame, 25 Hz at most) is read only in the draw block of the bars' own `graphicsLayer`.
+  - The gradient brush lives in `drawWithCache`.
+  - Energy comes from `MediaMotion.visualizerEnergy`.
+- **Progress:** the fraction is read at draw time, in its own layer.
+- **Art shadow (new in the audit):** the shadow colour on the music card is read in the layer block. Before, it recomposed the card on every frame of the 1.5 s crossfade.
 
 ### Recomposition frequency
 
-| Trigger | Before this pass | After |
-| --- | --- | --- |
-| Speed change (CAN 0x36, a few Hz while driving) | Root and the whole current page recomposed (they read `DrivingState`/`CarState`) | Draw-only (blobs, bars). `moving`/`night` are `derivedStateOf`, so Root/pages recompose only when those flip. Pages use the car state with speed, RPM and frame time stripped. |
-| Identical CAN frames | (reducer) | The reducer emits only on change. `lastFrameAtMs` refreshes at most every 5 s. The fixture replay gives 151 state emissions for 7,557 lines. |
-| Progress bar | n/a | 2 Hz ticker read in draw; it runs only while playing, during a call or on the Phone page, and only while STARTED. |
-| "Continued from iPhone" | n/a | `derivedStateOf` over the ticker: recomposes twice (on and off), not every tick. |
-| Clock | n/a | Minute-aligned ticker (one recomposition a minute), only while STARTED. |
+| Trigger | Cost |
+| --- | --- |
+| Speed change (CAN, a few Hz while driving) | Draw only (blobs, bars). `moving` and `night` are derived, so Root and pages recompose only when they flip. Pages get the car state with speed, RPM and frame time stripped (`UiModule.displayed`). |
+| Identical CAN frames | Nothing: the reducer emits only on change, and `lastFrameAtMs` refreshes at most every 5 s. |
+| Progress ticker | 2 Hz, only while playing, during a call or on the Phone page, and only while STARTED. Read in draw. |
+| Call timer | `derivedStateOf` over the ticker: once a second. Before the audit, every 500 ms tick recomposed the card. |
+| "Continued from iPhone", "Route from iPhone" | Recompose on show and hide only. |
+| Clock | Minute-aligned, while STARTED. |
 
-**Found and fixed:** the clock and progress tickers (`rememberWallTime`, `rememberTicker`) used to keep ticking while the activity was stopped, because composition coroutines don't stop on their own. They now run inside `repeatOnLifecycle(STARTED)`.
+`RecompositionTest` covers this:
+- `homeAnimatesWithoutRecomposing` drives 10–60 km/h for 3 s; neither Root nor the page recomposes.
+- `mediaPageAnimatesWithoutRecomposing` checks the same on the Media page.
+- `movingAndNightFlipsDoRecompose` checks that the real changes still recompose.
 
 ## Car data: the logcat reader (`car/logcat/LogcatReader.kt`, `car/CarLogPipeline.kt`)
 
-- One child process:
+- **The process:**
 
   ```
   /system/bin/logcat -b main -v time -s listenlogread:D com.touchus.benchilauncher.MainService:D driverlog_canbox:D com.backaudio.android.driver.bluetooth.BluetoothProtocolAnalyzer2:D
   ```
 
-  The tag filter is applied by logd, so we never see the noisy `driverlog`/`MCUParse` lines, nor the duplicate `CanboxParse` copy of every frame. `-b main` was added in this pass; the stock launcher logs only there.
-- Start-up seeds state from a `-t 600` dump, then follows with `-T 1`. The first replayed line is skipped if it duplicates the seed. Seeded lines update state but never produce key events or start calls.
-- Reading is a blocking `readLine()` on one `Dispatchers.IO` thread, so nothing runs while there is no output. Cancelling the collector destroys the process, which unblocks the read.
-- If logcat dies, the reader restarts with backoff 1, 2, 4 … 30 s. Restarts and errors show in `SourceHealth` (Apps → Settings → About and diagnostics).
-- Parsing uses no regex on the hot path: a fixed-offset header parse, `indexOf` for frames, a hand-written hex decoder, and the stock driver's checksum.
-- **Measured on the build host (JVM):** replaying all three fixtures (7,557 lines, including lines the device filter would drop) through parser, decoder, reducer and call tracker takes 7.5 ms, about 1 µs per line.
-  - On the car the filtered stream is about 4–5 lines/s: the 320 s raw capture has about 1,400 lines in the filtered tags.
-  - Even at 20× slower on the MT6771, that is well under 0.1 % of one core.
-- Health is updated at most once a second. A 5 s watchdog marks the source stale and expires a call that never got its end line.
+  logd applies the tag filter, so the noisy `driverlog`/`MCUParse` lines and the duplicate `CanboxParse` copy of every frame never reach us.
+- **Start-up:** state is seeded from a `-t 600` dump, then the reader follows with `-T 1`. Seeded lines update state but never produce key events or start calls.
+- **Reading:**
+  - A blocking `readLine()` on one IO thread, so nothing runs while there is no output.
+  - **Fixed at the merge:** a sibling coroutine destroys the process as soon as the reader is cancelled. Before, a cancelled reader lingered until the next log line.
+  - If logcat dies, it restarts with backoff (1, 2, 4 … 30 s).
+- **Parsing:** no regex on the hot path; hand-written hex decoding and the stock checksum.
+- **Flows:** bounded `SharedFlow` buffers (DROP_OLDEST). The phonebook is capped at 3,000 entries, and the unknown-frame log at 16 types (once each).
+- **Health:**
+  - A 5 s watchdog marks the source STALE after 15 s without frames.
+  - Frames/s is a windowed rate.
+  - Both show in Settings → About and diagnostics.
+- **Expected load:**
+  - The captures show about 3 frames/s and 1.5 decoded lines/s in the filtered tags.
+  - At integration, a full fixture replay on the build host took about 1 µs per line. It was not re-measured at the merge.
+  - Even 20× slower on the MT6771, that is far below 0.1 % of one core.
 
 ## Media
 
-- Session callbacks run on the main looper. They are tiny and only rebuild an immutable `MediaState`.
-- Art decoding work (scale to ≤ 600 px, Palette on a 96×96 area, `prepareToDraw`) runs on `Dispatchers.Default`, once per track. It is cached by package+title+artist+album.
-- Queue thumbnails are scaled to 96 px.
-- Transport commands run on a serial `IO` dispatcher (binder calls). When no session exists, they fall back to `AudioManager.dispatchMediaKeyEvent`.
-- Visualizer:
-  - Created on its own `HandlerThread`, so FFT callbacks never touch the main thread.
-  - Capture size ≤ 512, rate ≤ 25 Hz (devices cap at `getMaxCaptureRate`, usually 20 Hz).
-  - Exists only while a visualiser is on screen AND Home is visible AND not in standby. Otherwise it is released.
-  - The synthetic fallback runs at 25 fps under the same conditions.
+- **Session callbacks** run on the main looper and only rebuild an immutable `MediaState`. Selection is sticky (`media/MediaSelection.kt`).
+- **Album art:**
+  - Decoded once per track on a background dispatcher, bounded to 512 px. URI art goes through `ImageDecoder` at a target sample size.
+  - Palette runs on a small sample. Hardware bitmaps are copied before Palette.
+- **Queue art (new in the audit):** scaled once into a 16-entry LRU. Before, it was rescaled on the main thread on every playback callback.
+- **Transport** runs on a serial IO dispatcher (binder calls).
+- **Visualizer:**
+  - Created on its own `HandlerThread`; capture size ≤ 512, rate ≤ 25 Hz.
+  - One 25 Hz frame loop owns the output.
+  - The arbiter switches between real and synthetic with hysteresis, so there are no more 3 s blank re-probes every 5 minutes.
+  - It exists only while a visualiser is on screen, Home is visible and the unit is awake. It is released in `finally`, including on cancellation.
+- **BT audio:** a tag-filtered `logcat -b main -T <n>` follower for the BT module's tag. It is idle without BT traffic and stopped in standby.
 
 ## Network
 
-- Weather: one Open-Meteo request per 30 min, only while Home is visible and awake. It is cached across restarts and served stale when offline.
-- Spotify handoff:
-  - Runs only on triggers (network validated, iPhone USB, BT connect) and never polls.
-  - Runs are serialised, BOOT runs once per process, automatic triggers are limited to one per 60 s, and a 429 backs off until Retry-After.
+- **Weather:** one Open-Meteo request per 30 min while Home is visible and awake. Cached across restarts; served stale when offline (dropped after 12 h).
+- **Spotify handoff:**
+  - Runs only on triggers: boot or network, iPhone USB, BT connect, car wake, screen on. It never polls.
+  - `HandoffScheduler` collapses bursts, retries and backs off on 429.
+  - The Connect device list is fetched only when the Spotify account page opens (parked and signed in) or on Refresh.
+- **Send to CLA:**
+  - One streaming `GET <topic>/json?since=30m`, with a 100 s read timeout for the keepalive and exponential backoff with jitter.
+  - The connection is closed while the screen is off, the unit is in standby or there is no network.
+  - Message lines are bounded (2 KB).
+- **SIM data usage:** `NetworkStatsManager.querySummaryForDevice` every 5 min, only while Settings is collecting it (`WhileSubscribed`).
 
 ## Bitmaps
 
 | Bitmap | Size |
 | --- | --- |
-| Album art | ≤ 600×600 ARGB (≤ 1.4 MB), one at a time (the previous one is dropped on track change) |
-| Queue art | ≤ 96×96 each, at most 4 |
-| Blob mask | 64×64 (16 KB), created once per composition |
-| Icons | Vectors (no bitmaps). The notification icon is a vector drawable. |
+| Album art | ≤ 512×512, one at a time (about 1 MB) |
+| Queue art | 96×96, at most 16 cached, 4 shown |
+| Launcher icons (Apps page) | 96×96 each, rasterised once per page visit |
+| Setup QR | Encoded once per reveal (280 px), only while shown |
+| Blob mask | 64×64, once per composition |
+| UI icons | Vectors |
 
 ## APK size and R8
 
-- Release APK: **2,081,308 bytes** (`ClaHome-release.apk`, platform-signed, v3). `classes.dex` is 1.84 MB; `resources.arsc` is 119 KB.
-- Removed during integration:
-  - `androidx.security:security-crypto`, plus its transitive Tink, which is the largest single library. It is deprecated as a whole in 1.1.0. Tokens now use an Android Keystore AES-256-GCM wrapper.
-  - x86/x86_64 copies of the only native library (`libandroidx.graphics.path.so`), via `abiFilters arm64-v8a, armeabi-v7a`.
-- `isMinifyEnabled` and `isShrinkResources` are on; R8 runs in full mode (AGP 8.7 default).
-- Keep rules (`app/proguard-rules.pro`):
-  - `ActivityView`, `ActivityView.startActivity/release` and `ActivityOptions.setLaunchWindowingMode` are reached by reflection, but they are framework classes. They are not in our APK, so R8 never sees or strips them. No rule needed (verified: the release build runs and passes lint-vital).
-  - Our own classes reached by name are manifest components, which are kept automatically. Nothing else uses `Class.forName` on our package.
-  - kotlinx.serialization models are kept by the existing `@Serializable` rules: `SpotifyModels`, `OpenMeteo.*`, `KeystoreTokenStore.Stored`. All call sites use the generated `serializer()` directly, with no reflection lookup.
+- **Release APK: 2,450,004 bytes** (`ClaHome-release.apk`, platform-signed, v2 + v3).
+  - `classes.dex` is 2,201,760 bytes and `resources.arsc` 126,004.
+  - Up from 2,081,308 at integration: zxing core (the setup QR) plus the audited features (relay, BT audio, data usage, Connect picker, scheduler).
+- **Removed at integration and still out:**
+  - `androidx.security:security-crypto` and Tink.
+  - The x86 copies of `libandroidx.graphics.path.so` (`abiFilters arm64-v8a, armeabi-v7a`).
+- **R8:** `isMinifyEnabled` and `isShrinkResources` are on, in full mode.
+- **Keep rules** (`app/proguard-rules.pro`):
+  - Reflection targets framework classes only: `ActivityView` and `ActivityOptions` windowing mode, which aren't in our APK.
+  - Our classes reached by name are manifest components, which are kept automatically.
+  - kotlinx.serialization models are kept by the `@Serializable` rules.
+  - `Log.d/v` are stripped in release (I4).
+- The release build passes R8 and lint-vital.
 
 ## Still to measure on the car (commands for the supervised deployment step)
 
@@ -122,11 +155,12 @@ head unit: workflow agents have no device access. The last section lists the on-
 export ANDROID_SERIAL=192.168.100.15:5678
 adb shell am start -W -n app.clahome/.HomeActivity          # TotalTime: first frame, target < 1500 ms
 adb shell dumpsys gfxinfo app.clahome reset; sleep 30; adb shell dumpsys gfxinfo app.clahome   # janky frames, 90th/99th pct
-adb shell top -n 1 -p $(adb shell pidof app.clahome)        # CPU while parked on Home with music playing
+adb shell top -n 1 | grep -E 'app.clahome|logcat'           # CPU while parked on Home with music, incl. both logcat children
 adb shell dumpsys meminfo app.clahome                       # PSS (expect < 100 MB)
 ```
 
 Things to watch:
 - Whether the `Visualizer` returns real data or silence on this unit's audio path. Diagnostics show `real` or `synthetic`.
 - How long the stock `Launcher` flash lasts at boot.
-- GPU time for the three scaled blobs at 1920×720 on the Mali-G72. It should be far below the 2 ms budget, but it hasn't been measured.
+- GPU time for the three layer-isolated blobs at 1920×720 on the Mali-G72. It should be far below the 2 ms budget, but it hasn't been measured.
+- CPU of the BT audio logcat child. If it ever shows up in `top`, share the car pipeline's lines instead (`docs/requests/media.md`).

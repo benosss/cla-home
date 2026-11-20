@@ -4,9 +4,11 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import app.clahome.core.HomeActivityDelegate
+import app.clahome.core.StockHooks
 import app.clahome.system.SystemModule
 import app.clahome.ui.UiModule
 
@@ -40,6 +42,20 @@ class HomeActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         delegate.onWindowFocusChanged(this, hasFocus)
+    }
+
+    /**
+     * After `main_close_screen` (rail long-press on Home, Settings "Screen off") the stock OS never switches the
+     * backlight on again, so the first touch wakes it and is consumed (REQUIREMENTS B14). Car keys, incoming
+     * calls, safety alerts and ACC on wake it from the car area.
+     */
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        val hooks = appGraph.stockLauncher as? StockHooks
+        if (hooks != null && hooks.screenOff.value) {
+            if (ev.actionMasked == MotionEvent.ACTION_DOWN) hooks.wakeScreen()
+            return true // The whole gesture that woke the screen goes nowhere.
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     // Activity.dispatchKeyEvent is public framework API; lint flags it only because androidx.core's

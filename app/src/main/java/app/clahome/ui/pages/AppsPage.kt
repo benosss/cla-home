@@ -46,7 +46,10 @@ import app.clahome.ui.theme.text
 internal class AppTile(
     val label: String,
     val icon: ImageVector?,
-    /** Opens a full-screen app UI: locked while moving (A12, B17). */
+    /**
+     * Opens a full-screen app UI that is not a driving interface: locked while moving (A12, B17). Waze and
+     * CarPlay are driving interfaces, so they stay allowed while moving (owner decision, A12/B12).
+     */
     val fullScreen: Boolean,
     val available: Boolean = true,
     val hint: String? = null,
@@ -73,7 +76,8 @@ internal fun AppTile.enabled(moving: Boolean) = available && !(moving && fullScr
 
 /**
  * The Apps grid (DESIGN "Apps page"). While moving, tiles that open full-screen app UIs show a lock and don't
- * open (Waze full screen is allowed), and the grid is capped at 6 rows (A12).
+ * open (Waze full screen and CarPlay are allowed: both are driving interfaces), and the grid is capped at
+ * 6 rows (A12).
  */
 @Composable
 internal fun AppsPage(all: List<AppTile>, moving: Boolean) {

@@ -115,7 +115,8 @@ internal class NtfySendToCarRelay(
             return@withContext
         }
         _lastRoute.value = SharedRoute(route.label, graph.env.clock.nowMs())
-        showFeedback()
+        // With Home in front, the UI shows its own "Route from iPhone" banner from [lastRoute]; one feedback only.
+        if (!graph.homeVisible.value) showFeedback()
     }
 
     private fun startPlain(intent: Intent): Boolean = try {
@@ -128,8 +129,9 @@ internal class NtfySendToCarRelay(
     }
 
     /**
-     * "Route from iPhone", over the music column (bottom, left of the Waze panel) so it never covers the map.
-     * Shown on every page and over full-screen Waze.
+     * "Route from iPhone" while our Home is not in front (e.g. Waze full screen or another app), over the
+     * music column (bottom, left of the Waze panel) so it never covers the map. With Home in front the UI's
+     * banner (driven by [lastRoute]) shows instead.
      */
     private fun showFeedback() {
         Toast.makeText(context, R.string.system_route_from_iphone, Toast.LENGTH_SHORT).apply {

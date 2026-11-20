@@ -25,6 +25,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import app.clahome.core.ConnectDevice
+import app.clahome.core.DataUsage
+import app.clahome.core.HandoffReason
 import app.clahome.core.HandoffStatus
 import app.clahome.core.NextTurn
 import app.clahome.core.RelayState
@@ -38,6 +41,7 @@ import app.clahome.ui.BindKnobFocus
 import app.clahome.ui.LocalKnobFocus
 import app.clahome.ui.components.ClaCard
 import app.clahome.ui.components.NextTurnChip
+import app.clahome.ui.components.ProgressBar
 import app.clahome.ui.components.QrCode
 import app.clahome.ui.components.focusRing
 import app.clahome.ui.components.tap
@@ -59,6 +63,8 @@ internal class SettingsModel(
     val versionName: String,
     val sendToCar: SendToCarModel = SendToCarModel(),
     val nextTurn: NextTurn? = null,
+    /** SIM data this month (H9); null = unavailable (no SIM, no stats access, or not read yet). */
+    val dataUsage: DataUsage? = null,
 )
 
 /**
@@ -77,6 +83,8 @@ internal class SettingsActions(
     val onWazeStrategy: (WazeStrategy) -> Unit,
     val revealSetupCode: () -> Unit,
     val hideSetupCode: () -> Unit,
+    /** Sets the monthly SIM allowance (null = no limit). */
+    val setDataLimit: (Long?) -> Unit = {},
 )
 
 internal class SettingsRow(val label: String, val subtitle: String, val icon: ImageVector, val onClick: () -> Unit)
@@ -95,6 +103,47 @@ internal fun relayText(s: RelayState): Pair<String, Color> = when (s) {
     RelayState.OFFLINE -> "Offline, retrying" to Tokens.Warning
     RelayState.PAUSED -> "Paused while the screen is off" to Tokens.Sub
 }
+
+private const val GB = 1_000_000_000L
+
+/** The monthly allowances the owner can pick, in order; the button steps through them (H9). null = no limit. */
+internal val DATA_LIMIT_STEPS: List<Long?> = listOf(null, 5 * GB, 10 * GB, 20 * GB, 50 * GB)
+
+/** The allowance after [current] in [DATA_LIMIT_STEPS], wrapping round; an unknown value goes back to "no limit". */
+internal fun nextDataLimit(current: Long?): Long? {
+    val i = DATA_LIMIT_STEPS.indexOf(current)
+    return if (i < 0) null else DATA_LIMIT_STEPS[(i + 1) % DATA_LIMIT_STEPS.size]
+}
+
+/** "850 MB", "3.2 GB", "10 GB", "10.6 GB", "120 GB" (decimal units, as carriers count; no trailing ".0"). */
+internal fun formatBytes(bytes: Long): String {
+    val b = bytes.coerceAtLeast(0L)
+    if (b < GB) return "${(b + 500_000L) / 1_000_000L} MB"
+    if (b >= 100 * GB) return "${(b + GB / 2) / GB} GB"
+    val tenths = (b + GB / 20) / (GB / 10)
+    return if (tenths % 10 == 0L) "${tenths / 10} GB" else "${tenths / 10}.${tenths % 10} GB"
+}
+
+/** The SIM data line and its status colour: amber from 80 % of the allowance, red at or over it (H9). */
+internal fun dataUsageText(u: DataUsage?): Pair<String, Color> {
+    if (u == null) return "Data usage unavailable" to Tokens.Sub
+    val used = formatBytes(u.usedBytes)
+    val text = u.limitBytes?.let { "$used of ${formatBytes(it)}" } ?: used
+    val color = when {
+        u.exceeded -> Tokens.Critical
+        u.warning -> Tokens.Warning
+        else -> Tokens.Ok
+    }
+    return text to color
+}
+
+/** The car data source line for diagnostics (E6): status, frame rate, age of the last frame, restarts. */
+internal fun carDataText(h: SourceHealth, nowMs: Long): String = buildList {
+    add("${h.source} ${h.status.name.lowercase()}")
+    h.framesPerSecond?.let { add("%.1f frames/s".format(java.util.Locale.UK, it)) }
+    add("last frame " + (h.lastFrameAtMs?.let { ago(nowMs, it) } ?: "never"))
+    if (h.restarts > 0) add(if (h.restarts == 1) "1 restart" else "${h.restarts} restarts")
+}.joinToString(" · ")
 
 /** "just now", "5 min ago", "2 h ago". */
 internal fun ago(nowMs: Long, atMs: Long): String {
@@ -125,13 +174,17 @@ internal fun SettingsPage(rows: List<SettingsRow>, m: SettingsModel, a: Settings
     val strategies = WazeStrategy.entries
     val send = m.sendToCar
     val canReveal = send.publishUrl != null && !send.moving
-    // Knob order: settings rows, the setup-code button (when it can be used), the Waze strategies.
+    // Knob order: settings rows, the setup-code button (when it can be used), the SIM allowance (when the usage
+    // is known), the Waze strategies.
     val revealSlot = if (send.publishUrl != null) 1 else 0
-    BindKnobFocus(rows.size + revealSlot + strategies.size) { i ->
+    val dataSlot = if (m.dataUsage != null) 1 else 0
+    val strategyBase = rows.size + revealSlot + dataSlot
+    BindKnobFocus(strategyBase + strategies.size) { i ->
         when {
             i < rows.size -> rows[i].onClick()
             i < rows.size + revealSlot -> if (send.revealed) a.hideSetupCode() else if (canReveal) a.revealSetupCode()
-            else -> a.onWazeStrategy(strategies[i - rows.size - revealSlot])
+            i < strategyBase -> a.setDataLimit(nextDataLimit(m.dataUsage?.limitBytes))
+            else -> a.onWazeStrategy(strategies[i - strategyBase])
         }
     }
     Box(Modifier.fillMaxSize()) {
@@ -150,15 +203,15 @@ internal fun SettingsPage(rows: List<SettingsRow>, m: SettingsModel, a: Settings
             Column(Modifier.fillMaxSize()) {
                 BasicText("About and diagnostics", style = text(30, FontWeight.SemiBold))
                 Spacer(Modifier.height(16.px))
-                val h = m.carHealth
-                val age = h.lastFrameAtMs?.let { ago(m.nowMs, it) } ?: "never"
-                Diag("Car data", "${h.source} · ${h.status.name.lowercase()} · last frame $age · restarts ${h.restarts}")
+                Diag("Car data", carDataText(m.carHealth, m.nowMs))
                 Diag("CAN box", m.canboxVersion ?: "unknown")
                 Diag("Waze panel", "${m.waze.active?.let(::strategyLabel) ?: "starting"} (preferred ${strategyLabel(m.waze.preferred)})" + (m.waze.lastError?.let { " · $it" } ?: ""))
                 Diag("Visualizer", m.visualizer.name.lowercase())
                 Diag("Spotify handoff", handoffText(m.handoff))
                 Diag("Version", m.versionName)
                 Spacer(Modifier.weight(1f))
+                SimData(m.dataUsage, focus.isFocused(rows.size + revealSlot), a)
+                Spacer(Modifier.height(20.px))
                 BasicText("Waze panel strategy", style = sub(22))
                 Spacer(Modifier.height(12.px))
                 Row(horizontalArrangement = Arrangement.spacedBy(16.px)) {
@@ -166,7 +219,7 @@ internal fun SettingsPage(rows: List<SettingsRow>, m: SettingsModel, a: Settings
                         val active = m.waze.preferred == s
                         Box(
                             Modifier
-                                .focusRing(focus.isFocused(rows.size + revealSlot + i), 24)
+                                .focusRing(focus.isFocused(strategyBase + i), 24)
                                 .height(80.px)
                                 .weight(1f)
                                 .background(if (active) LocalInk.current.metal else SolidColor(Tokens.Button), RoundedCornerShape(24.px))
@@ -179,6 +232,37 @@ internal fun SettingsPage(rows: List<SettingsRow>, m: SettingsModel, a: Settings
                 }
             }
         }
+    }
+}
+
+/** SIM data used this month, with the allowance button and, when there is one, a bar against it (H9). */
+@Composable
+private fun SimData(u: DataUsage?, focused: Boolean, a: SettingsActions) {
+    val (text, color) = dataUsageText(u)
+    Row(Modifier.fillMaxWidth().height(80.px), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            BasicText("SIM data this month", style = sub(22))
+            Spacer(Modifier.height(4.px))
+            BasicText(text, style = text(24, FontWeight.SemiBold, color = if (u == null) Tokens.Sub else color), maxLines = 1)
+        }
+        if (u != null) {
+            Box(
+                Modifier
+                    .focusRing(focused, 24)
+                    .height(80.px)
+                    .width(200.px)
+                    .background(Tokens.Button, RoundedCornerShape(24.px))
+                    .tap { a.setDataLimit(nextDataLimit(u.limitBytes)) },
+                contentAlignment = Alignment.Center,
+            ) {
+                BasicText(u.limitBytes?.let { "Limit ${formatBytes(it)}" } ?: "No limit", style = text(22, FontWeight.SemiBold))
+            }
+        }
+    }
+    val fraction = u?.fraction
+    if (fraction != null) {
+        Spacer(Modifier.height(10.px))
+        ProgressBar({ fraction }, color)
     }
 }
 
@@ -263,11 +347,22 @@ internal fun handoffText(s: HandoffStatus): String = when (s) {
     HandoffStatus.Idle -> "ready"
     HandoffStatus.NotConfigured -> "not set up in this build"
     HandoffStatus.SignedOut -> "signed out"
-    is HandoffStatus.InProgress -> "working (${s.reason.name.lowercase()})"
+    is HandoffStatus.InProgress -> "working (${reasonText(s.reason)})"
     is HandoffStatus.Transferred -> "moved to ${s.deviceName}"
     is HandoffStatus.Skipped -> s.why
     is HandoffStatus.BackingOff -> "rate limited, retrying later"
     is HandoffStatus.Failed -> s.why
+}
+
+/** Why a handoff run started, as the owner reads it. */
+internal fun reasonText(r: HandoffReason): String = when (r) {
+    HandoffReason.BOOT -> "start-up"
+    HandoffReason.NETWORK_UP -> "online"
+    HandoffReason.IPHONE_USB -> "iPhone cable"
+    HandoffReason.IPHONE_BLUETOOTH -> "iPhone Bluetooth"
+    HandoffReason.MANUAL -> "manual"
+    HandoffReason.CAR_WAKE -> "car on"
+    HandoffReason.SCREEN_ON -> "screen on"
 }
 
 @Composable
@@ -303,9 +398,93 @@ internal class SpotifyAccountModel(
     val status: HandoffStatus,
     val moving: Boolean,
     val nextTurn: NextTurn? = null,
+    /** The account's Spotify Connect devices for the "this car" picker; null while loading (or not asked for). */
+    val devices: List<ConnectDevice>? = null,
 )
 
-internal class SpotifyAccountActions(val signIn: () -> Unit, val signOut: () -> Unit, val handoffNow: () -> Unit)
+internal class SpotifyAccountActions(
+    val signIn: () -> Unit,
+    val signOut: () -> Unit,
+    val handoffNow: () -> Unit,
+    /** Pins this car's Connect device; null = automatic matching. */
+    val pinDevice: (String?) -> Unit = {},
+    val refreshDevices: () -> Unit = {},
+)
+
+/** At most this many rows in the device picker, "Automatic" included (A12: lists are capped at 6 rows). */
+internal const val MAX_DEVICE_ROWS = 6
+
+/**
+ * The picker's rows: "Automatic" (id null) first, then the account's devices, this unit's first, capped at
+ * [MAX_DEVICE_ROWS]. A pinned device is always kept even if it would fall past the cap.
+ */
+internal fun deviceRows(devices: List<ConnectDevice>): List<ConnectDevice?> {
+    val sorted = devices.sortedWith(compareByDescending<ConnectDevice> { it.isPinned }.thenByDescending { it.isThisUnit }.thenByDescending { it.isActive })
+    return listOf<ConnectDevice?>(null) + sorted.take(MAX_DEVICE_ROWS - 1)
+}
+
+/** The list after the owner pins [id] (null = automatic), shown at once; the next refresh confirms it. */
+internal fun pinnedLocally(devices: List<ConnectDevice>, id: String?): List<ConnectDevice> =
+    devices.map { d -> d.copy(isPinned = d.id == id, isThisUnit = if (id != null) d.id == id else d.isThisUnit) }
+
+private const val ACCOUNT_W = 1000
+private val PICKER_X = Tokens.CONTENT_X + ACCOUNT_W + Tokens.GAP
+private val PICKER_W = Tokens.SCREEN_W - Tokens.PAD - PICKER_X
+
+/**
+ * "This car in Spotify Connect" (D4, SPEC section 5): pin the device the handoff moves playback to, or leave it on
+ * automatic matching. Parked only. [focusedAt] 0 is the Refresh button, 1.. the rows.
+ */
+@Composable
+private fun ConnectPicker(m: SpotifyAccountModel, rows: List<ConnectDevice?>, focusedAt: (Int) -> Boolean, a: SpotifyAccountActions, modifier: Modifier) {
+    val ink = LocalInk.current
+    ClaCard(modifier) {
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().height(80.px), verticalAlignment = Alignment.CenterVertically) {
+                BasicText("This car in Spotify Connect", style = text(26, FontWeight.SemiBold), modifier = Modifier.weight(1f), maxLines = 1)
+                if (!m.moving) SmallPill("Refresh", focusedAt(0), a.refreshDevices)
+            }
+            Spacer(Modifier.height(8.px))
+            when {
+                m.moving -> BasicText("Choose when parked.", style = sub(22))
+                m.devices == null -> BasicText("Looking for devices…", style = sub(22))
+                else -> {
+                    rows.forEachIndexed { i, d ->
+                        val pinned = if (d == null) m.devices.none { it.isPinned } else d.isPinned
+                        Row(
+                            Modifier
+                                .focusRing(focusedAt(i + 1), 20)
+                                .fillMaxWidth()
+                                .height(80.px)
+                                .tap { a.pinDevice(d?.id) }
+                                .padding(horizontal = 12.px),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.size(40.px), contentAlignment = Alignment.Center) {
+                                if (pinned) Icon(Icons.Check, 30, ink.primary)
+                            }
+                            Spacer(Modifier.width(12.px))
+                            Column(Modifier.weight(1f)) {
+                                BasicText(d?.name ?: "Automatic", style = text(24, FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val detail = when {
+                                    d == null -> "Find this unit by its name"
+                                    d.isThisUnit -> "${d.type} · this car"
+                                    d.isActive -> "${d.type} · playing"
+                                    else -> d.type
+                                }
+                                BasicText(detail, style = sub(20), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                    if (m.devices.isEmpty()) {
+                        Spacer(Modifier.height(12.px))
+                        BasicText("No devices online. Open Spotify here or on the phone, then Refresh.", style = sub(22), maxLines = 2)
+                    }
+                }
+            }
+        }
+    }
+}
 
 /** Spotify sign-in for the handoff (D4). Sign-in needs the keyboard, so it is only offered when parked (A12). */
 @Composable
@@ -316,10 +495,29 @@ internal fun SpotifyAccountPage(m: SpotifyAccountModel, a: SpotifyAccountActions
         if (m.signedIn) add(Triple("Continue from phone now", true, a.handoffNow))
         if (m.signedIn) add(Triple("Sign out", true, a.signOut))
     }
-    BindKnobFocus(buttons.size) { i -> buttons[i].takeIf { it.second }?.third?.invoke() }
+    // The device picker is for when parked (A12) and needs the account.
+    val picker = m.configured && m.signedIn
+    val rows = if (picker && !m.moving) m.devices?.let(::deviceRows).orEmpty() else emptyList()
+    val refreshSlot = if (picker && !m.moving) 1 else 0
+    BindKnobFocus(buttons.size + refreshSlot + rows.size) { i ->
+        when {
+            i < buttons.size -> buttons[i].takeIf { it.second }?.third?.invoke()
+            i < buttons.size + refreshSlot -> a.refreshDevices()
+            else -> a.pinDevice(rows[i - buttons.size - refreshSlot]?.id)
+        }
+    }
     // In a Box: the page root gets tight full-screen constraints, which would override the card's size.
     Box(Modifier.fillMaxSize()) {
-        ClaCard(Modifier.offset(Tokens.CONTENT_X.px, Tokens.PAD.px).size(1000.px, Tokens.USABLE_H.px)) {
+        if (picker) {
+            ConnectPicker(
+                m,
+                rows,
+                focusedAt = { focus.isFocused(buttons.size + it) },
+                a,
+                Modifier.offset(PICKER_X.px, Tokens.PAD.px).size(PICKER_W.px, Tokens.USABLE_H.px),
+            )
+        }
+        ClaCard(Modifier.offset(Tokens.CONTENT_X.px, Tokens.PAD.px).size(ACCOUNT_W.px, Tokens.USABLE_H.px)) {
             Column(Modifier.fillMaxHeight()) {
                 Row(Modifier.fillMaxWidth().height(88.px), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Spotify, 56, Tokens.SpotifyGreen)

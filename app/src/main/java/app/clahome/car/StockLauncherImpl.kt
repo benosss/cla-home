@@ -67,9 +67,12 @@ internal val StockMenu.injectsHome: Boolean
         StockMenu.CAMERA_FRONT, StockMenu.CLOSE_360, StockMenu.CLOSE_SCREEN, StockMenu.OPEN_SCREEN -> false
     }
 
-/** The command switches a fragment or dialog inside the stock Launcher activity, so that must be in front. */
+/**
+ * The command switches a fragment or dialog inside the stock Launcher activity, so that must be in front
+ * (`main_instrument` opens the stock meter page, `name_main_meter`, the same way).
+ */
 internal val StockMenu.showsStockScreen: Boolean
-    get() = this == StockMenu.PHONE || this == StockMenu.BT_MUSIC || this == StockMenu.SETTINGS
+    get() = this == StockMenu.PHONE || this == StockMenu.BT_MUSIC || this == StockMenu.SETTINGS || this == StockMenu.INSTRUMENT
 
 internal val StockMenu.opensCamera: Boolean
     get() = CameraView.entries.any { it.menu == this }

@@ -2,6 +2,7 @@ package app.clahome.ui
 
 import androidx.compose.runtime.Immutable
 import app.clahome.core.CarState
+import app.clahome.core.Climate
 import app.clahome.core.OverlayEvent
 import app.clahome.core.OverlayQueueState
 import app.clahome.core.Radar
@@ -45,10 +46,12 @@ internal fun warningShort(w: OverlayEvent.Warning): String = when (w.kind) {
 /**
  * Car card pill: red when a door, the boot or the bonnet is open; amber for a low tyre (only when TPMS is
  * really fitted, B4) or any active or dismissed warning; green "All closed" otherwise; grey until the
- * first CAN frame (never claim "All closed" without data).
+ * first CAN frame (never claim "All closed" without data), and grey "No signal" once the car data has gone
+ * stale (E6: the values on the card are then the last ones seen, and are dimmed).
  */
 internal fun carStatus(car: CarState, warnings: Collection<OverlayEvent.Warning> = emptyList()): CarStatus {
     if (!car.hasData) return CarStatus("No data", Attention.NONE)
+    if (car.stale) return CarStatus("No signal", Attention.NONE)
     val d = car.doors
     val open = listOfNotNull(
         "Front left door".takeIf { d.frontLeft },
@@ -71,12 +74,24 @@ internal fun lowTyre(car: CarState): Boolean {
     return car.tpmsSupported && listOf(t.frontLeft, t.frontRight, t.rearLeft, t.rearRight).any { it in 1 until 200 }
 }
 
+/** Opacity of car values that are no longer live (E6). */
+internal const val STALE_ALPHA = 0.45f
+
+/** Climate as one short value: "Off" when the system is off (the temperatures are then only set points, B7). */
+internal fun climateValue(c: Climate): String {
+    if (!c.on) return "Off"
+    val temps = if (c.leftC == c.rightC) Format.temp(c.leftC) else "${Format.temp(c.leftC)} · ${Format.temp(c.rightC)}"
+    return if (c.auto) "$temps Auto" else "$temps"
+}
+
 /** One status line on the Car page: what is open or needs attention. */
 @Immutable
 internal data class StatusLine(val text: String, val attention: Attention)
 
 internal fun statusLines(car: CarState, warnings: Collection<OverlayEvent.Warning> = emptyList()): List<StatusLine> {
     if (!car.hasData) return listOf(StatusLine("Waiting for car data", Attention.NONE))
+    // E6: stale data is shown as stale, never as live "closed" (the doors may have changed since).
+    if (car.stale) return listOf(StatusLine("No signal from the car", Attention.NONE), StatusLine("Showing the last values", Attention.NONE))
     val d = car.doors
     val critical = buildList {
         if (d.frontRight) add(StatusLine("Driver's door open", Attention.CRITICAL))

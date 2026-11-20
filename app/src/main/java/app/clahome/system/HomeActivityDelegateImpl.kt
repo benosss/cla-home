@@ -12,6 +12,7 @@ import app.clahome.core.AppServices
 import app.clahome.core.HomeActivityDelegate
 import app.clahome.core.Page
 import app.clahome.core.SourceHealth
+import app.clahome.core.StockHooks
 
 /**
  * Window setup and key handling for HomeActivity.
@@ -33,8 +34,14 @@ internal class HomeActivityDelegateImpl(private val graph: AppServices) : HomeAc
         if (hasFocus) hideSystemBars(activity)
     }
 
+    /**
+     * A HOME re-press goes to the Home page, except the KEYCODE_HOME the stock launcher injects itself when it
+     * opens one of its screens or starts its MainService: then the page stays where it was (REQUIREMENTS G4).
+     */
     override fun onNewIntent(activity: ComponentActivity, intent: Intent) {
-        if (intent.hasCategory(Intent.CATEGORY_HOME)) graph.navigator.navigate(Page.HOME)
+        if (!intent.hasCategory(Intent.CATEGORY_HOME)) return
+        if ((graph.stockLauncher as? StockHooks)?.isInjectedHomeExpected() == true) return
+        graph.navigator.navigate(Page.HOME)
     }
 
     override fun dispatchKeyEvent(activity: ComponentActivity, event: KeyEvent): Boolean {

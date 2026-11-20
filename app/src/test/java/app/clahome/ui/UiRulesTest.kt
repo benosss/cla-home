@@ -2,6 +2,11 @@ package app.clahome.ui
 
 import app.clahome.core.CallState
 import app.clahome.core.CarState
+import app.clahome.core.ConnectDevice
+import app.clahome.core.DataUsage
+import app.clahome.core.HandoffReason
+import app.clahome.core.HandoffStatus
+import app.clahome.core.SourceHealth
 import app.clahome.core.Climate
 import app.clahome.core.ConnectionKind
 import app.clahome.core.ConnectivityState
@@ -35,7 +40,17 @@ import app.clahome.ui.overlay.overlayButtons
 import app.clahome.ui.overlay.overlayFor
 import app.clahome.ui.pages.MediaActions
 import app.clahome.ui.pages.TransportControl
+import app.clahome.ui.pages.DATA_LIMIT_STEPS
+import app.clahome.ui.pages.MAX_DEVICE_ROWS
 import app.clahome.ui.pages.ago
+import app.clahome.ui.pages.carDataText
+import app.clahome.ui.pages.dataUsageText
+import app.clahome.ui.pages.deviceRows
+import app.clahome.ui.pages.formatBytes
+import app.clahome.ui.pages.handoffText
+import app.clahome.ui.pages.nextDataLimit
+import app.clahome.ui.pages.pinnedLocally
+import app.clahome.ui.pages.reasonText
 import app.clahome.ui.pages.appTileHeight
 import app.clahome.ui.pages.callButtons
 import app.clahome.ui.pages.mediaSources
@@ -367,5 +382,101 @@ class UiRulesTest {
         assertEquals("AM", Format.initials("Alex Morgan"))
         assertEquals("?", Format.initials(null))
         assertEquals("48,213", Format.number(48_213))
+    }
+
+    @Test
+    fun simAllowanceStepsAndUsageLevels() {
+        val gb = 1_000_000_000L
+        assertEquals(listOf(null, 5 * gb, 10 * gb, 20 * gb, 50 * gb), DATA_LIMIT_STEPS)
+        assertEquals(5 * gb, nextDataLimit(null))
+        assertEquals(20 * gb, nextDataLimit(10 * gb))
+        assertNull(nextDataLimit(50 * gb)) // wraps round to "no limit"
+        assertNull(nextDataLimit(7 * gb)) // an odd stored value goes back to "no limit"
+
+        assertEquals("850 MB", formatBytes(850_000_000L))
+        assertEquals("3.2 GB", formatBytes(3_240_000_000L))
+        assertEquals("48.4 GB", formatBytes(48_400_000_000L))
+        assertEquals("10 GB", formatBytes(10_000_000_000L))
+        assertEquals("120 GB", formatBytes(120_300_000_000L))
+        assertEquals("1 GB", formatBytes(999_990_000L + 10_000L))
+        assertEquals("0 MB", formatBytes(-5))
+
+        assertEquals("Data usage unavailable" to Tokens.Sub, dataUsageText(null))
+        fun usage(used: Long, limit: Long?) = DataUsage(used, periodStartWallMs = 0, limitBytes = limit, updatedAtWallMs = 0)
+        assertEquals("3.2 GB" to Tokens.Ok, dataUsageText(usage(3_240_000_000L, null)))
+        assertEquals("3.2 GB of 10 GB" to Tokens.Ok, dataUsageText(usage(3_240_000_000L, 10 * gb)))
+        assertEquals("8.4 GB of 10 GB" to Tokens.Warning, dataUsageText(usage(8_400_000_000L, 10 * gb)))
+        assertEquals("10.6 GB of 10 GB" to Tokens.Critical, dataUsageText(usage(10_600_000_000L, 10 * gb)))
+    }
+
+    @Test
+    fun diagnosticsShowTheCarDataFrameRate() {
+        val now = 100_000L
+        assertEquals(
+            "logcat ok · 3.0 frames/s · last frame just now",
+            carDataText(SourceHealth("logcat", SourceHealth.Status.OK, lastFrameAtMs = now - 1_000, framesPerSecond = 3.04f), now),
+        )
+        assertEquals(
+            "logcat stale · last frame 2 min ago · 2 restarts",
+            carDataText(SourceHealth("logcat", SourceHealth.Status.STALE, lastFrameAtMs = now - 120_000, restarts = 2), now),
+        )
+        assertEquals("none stopped · last frame never", carDataText(SourceHealth(), now))
+    }
+
+    @Test
+    fun staleCarDataIsShownAsStale() {
+        val stale = Samples.carDoorOpen.copy(stale = true)
+        assertEquals(CarStatus("No signal", Attention.NONE), carStatus(stale))
+        assertEquals("No signal from the car", statusLines(stale).first().text)
+        assertTrue(statusLines(stale).none { it.attention == Attention.OK || it.attention == Attention.CRITICAL })
+        // displayed() keeps the flag (it only strips per-frame values).
+        assertTrue(app.clahome.ui.displayed(stale).stale)
+    }
+
+    @Test
+    fun climateOffShowsOff() {
+        val off = Climate(21.5f, 22f, fan = 0, auto = true, ac = false, recirc = false, defrost = false, on = false)
+        assertEquals("Off", climateValue(off))
+        assertEquals("Climate off", climateLine(off))
+        assertEquals("21.5° · 22° Auto", climateValue(off.copy(on = true)))
+        val row = statusRows(Samples.carParked.copy(climate = off)).single { it.label == "Climate" }
+        assertEquals("Off", row.value)
+    }
+
+    @Test
+    fun connectPickerRowsAreCappedAndPinnedFirst() {
+        fun dev(id: String, thisUnit: Boolean = false, pinned: Boolean = false, active: Boolean = false) =
+            ConnectDevice(id, "Device $id", "Speaker", active, thisUnit, pinned)
+        val devices = (1..8).map { dev("d$it") } + dev("car", thisUnit = true) + dev("pin", pinned = true)
+        val rows = deviceRows(devices)
+        assertEquals(MAX_DEVICE_ROWS, rows.size)
+        assertNull(rows[0]) // "Automatic"
+        assertEquals(listOf("pin", "car"), rows.drop(1).take(2).map { it?.id })
+
+        val pinned = pinnedLocally(devices, "d3")
+        assertEquals(listOf("d3"), pinned.filter { it.isPinned }.map { it.id })
+        assertEquals(listOf("d3"), pinned.filter { it.isThisUnit }.map { it.id })
+        val automatic = pinnedLocally(devices, null)
+        assertTrue(automatic.none { it.isPinned })
+        assertEquals(listOf("car"), automatic.filter { it.isThisUnit }.map { it.id })
+    }
+
+    @Test
+    fun handoffReasonsReadNaturally() {
+        assertEquals("car on", reasonText(HandoffReason.CAR_WAKE))
+        assertEquals("screen on", reasonText(HandoffReason.SCREEN_ON))
+        assertEquals("working (iPhone cable)", handoffText(HandoffStatus.InProgress(HandoffReason.IPHONE_USB)))
+        HandoffReason.entries.forEach { assertFalse(reasonText(it).contains('_')) }
+    }
+
+    @Test
+    fun bluetoothAudioFromTheStockModuleIsTheBluetoothSource() {
+        assertTrue(isBluetoothSource(Packages.BT_AUDIO))
+        val bt = Samples.media.copy(appPackage = Packages.BT_AUDIO, appLabel = "Bluetooth", durationMs = 0)
+        val noop = {}
+        val actions = MediaActions(openApp = {}, openRadio = noop, openBtMusic = noop, prev = noop, playPause = noop, next = noop, seekTo = {}, shuffle = noop, repeat = noop, like = noop)
+        val sources = mediaSources(bt, moving = false, actions)
+        assertTrue(sources.single { it.label == "Bluetooth" }.active)
+        assertFalse(sources.single { it.label == "Spotify" }.active)
     }
 }

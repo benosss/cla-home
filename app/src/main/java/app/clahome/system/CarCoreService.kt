@@ -23,7 +23,6 @@ import app.clahome.R
 import app.clahome.appGraph
 import app.clahome.core.AppServices
 import app.clahome.core.HandoffReason
-import app.clahome.core.StockEvent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,7 +30,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -164,14 +162,9 @@ class CarCoreService : LifecycleService() {
             }
         }
 
-        // Car start without a cold boot (MCU wakeUp after standby) and screen wake: check the account again.
-        // NETWORK_UP is the engine's rate-limited automatic reason (BOOT runs only once per process).
-        lifecycleScope.launch(Dispatchers.Default) {
-            graph.stockEvents.events.filter { it == StockEvent.Wake }.collect { spotify.trigger(HandoffReason.NETWORK_UP) }
-        }
-        lifecycleScope.launch(Dispatchers.Default) {
-            screenOn.drop(1).filter { it }.collect { spotify.trigger(HandoffReason.NETWORK_UP) }
-        }
+        // Car start without a cold boot (MCU wakeUp, standby ending) and screen wake are triggered by the media
+        // area itself (media/spotify/HandoffTriggers.kt: CAR_WAKE, SCREEN_ON), started with the Spotify handoff,
+        // so they are not repeated here.
     }
 
     private fun notification(): Notification {

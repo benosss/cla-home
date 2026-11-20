@@ -27,6 +27,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -48,6 +49,7 @@ import app.clahome.core.WeatherState
 import app.clahome.ui.Attention
 import app.clahome.ui.CarStatus
 import app.clahome.ui.Format
+import app.clahome.ui.STALE_ALPHA
 import app.clahome.ui.carStatus
 import app.clahome.ui.lowTyre
 import app.clahome.ui.components.CarOutline
@@ -201,7 +203,8 @@ private fun CarCard(car: CarState, status: CarStatus, modifier: Modifier) {
                 Pill(status.text, attentionColor(status.attention))
             }
             Spacer(Modifier.height(24.px))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // Stale values (E6) stay readable but dimmed; the pill says "No signal".
+            Row(Modifier.then(if (car.stale) Modifier.alpha(STALE_ALPHA) else Modifier), verticalAlignment = Alignment.CenterVertically) {
                 CarOutline(car.doors, 62.px, 142.px)
                 Spacer(Modifier.width(32.px))
                 Column(verticalArrangement = Arrangement.spacedBy(20.px)) {
@@ -210,7 +213,8 @@ private fun CarCard(car: CarState, status: CarStatus, modifier: Modifier) {
                         Stat("Fuel", car.fuelL100?.let { String.format(java.util.Locale.UK, "%.1f", it) }, "L/100")
                     }
                     Row {
-                        Stat("Climate", car.climate?.let { Format.temp(it.rightC) }, null, Modifier.width(132.px))
+                        // The driver's side (right, RHD) set point, or "Off" (B7).
+                        Stat("Climate", car.climate?.let { if (it.on) Format.temp(it.rightC) else "Off" }, null, Modifier.width(132.px))
                         if (car.tpmsSupported) Stat("Tyres", if (lowTyre(car)) "Low" else "OK", null)
                         else Stat("Trip time", Format.hoursMinutes(car.tripTimeMin), null)
                     }
@@ -393,8 +397,12 @@ internal fun appColor(pkg: String): Color = when (pkg) {
 }
 
 /**
- * True when the playing session is Bluetooth audio from the phone (the stock launcher's BT music, or an
- * Android Bluetooth A2DP sink session), so the Media page marks the Bluetooth source as active (B10).
+ * True when the playing source is Bluetooth audio from the phone, so the Media page marks the Bluetooth source as
+ * active (B10, D5): the media area's [Packages.BT_AUDIO] (the stock BT module, parsed from its log), or a session
+ * from the stock launcher or an Android Bluetooth A2DP sink.
  */
 internal fun isBluetoothSource(pkg: String?): Boolean =
-    pkg != null && (pkg == Packages.STOCK_LAUNCHER || pkg == "com.android.bluetooth" || pkg.contains("bluetooth", ignoreCase = true))
+    pkg != null && (
+        pkg == Packages.BT_AUDIO || pkg == Packages.STOCK_LAUNCHER || pkg == "com.android.bluetooth" ||
+            pkg.contains("bluetooth", ignoreCase = true)
+        )

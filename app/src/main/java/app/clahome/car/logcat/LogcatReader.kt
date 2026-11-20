@@ -1,12 +1,13 @@
 package app.clahome.car.logcat
 
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
 import java.io.IOException
 
 /** What the reader produces: log lines (seeded from the buffer or live) and process restarts. */
@@ -73,11 +74,21 @@ class LogcatReader(
         // The stock launcher logs to the main buffer only; skipping system/crash saves logcat work.
         listOf(logcatPath, "-b", "main", "-v", "time", *extra, "-s", *FILTERS)
 
-    /** Runs [cmd] and hands every line to [onLine]; the process is destroyed when the collector is cancelled. */
-    private suspend fun readProcess(cmd: List<String>, onLine: suspend (String) -> Unit) {
+    /**
+     * Runs [cmd] and hands every line to [onLine]; the process is destroyed as soon as the collector is cancelled.
+     * readLine() blocks and ignores cancellation, and a Job completion handler would only run after it returned
+     * (the next log line), so a sibling coroutine destroys the process the moment this scope is cancelled, which
+     * unblocks the read.
+     */
+    private suspend fun readProcess(cmd: List<String>, onLine: suspend (String) -> Unit) = coroutineScope {
         val process = ProcessBuilder(cmd).redirectErrorStream(true).start()
-        // readLine() blocks and ignores cancellation; destroying the process unblocks it.
-        val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { process.destroy() }
+        val killer = launch {
+            try {
+                awaitCancellation()
+            } finally {
+                process.destroy()
+            }
+        }
         try {
             process.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
                 while (true) {
@@ -88,7 +99,7 @@ class LogcatReader(
                 }
             }
         } finally {
-            handle?.dispose()
+            killer.cancel()
             process.destroy()
         }
     }

@@ -25,7 +25,7 @@ If a source and this file disagree, this file wins. Each item has an ID and an o
 - **A3** Only the music card follows the song: its tint, the visualiser, and 3 soft glows in the song's colours drifting behind the cards.
   - Text is always white or grey, never tinted.
   - Tint behind text stays dark.
-  - Glow is at most 35% opacity.
+  - Glow is at most 39% opacity (owner decision, 2026-11-21, after a visual comparison). DESIGN's speed curve min(0.6, 0.42 + v/700) is scaled by 0.39/0.6: about 27% parked, 39% from about 126 km/h. Night caps it at 15%.
 - **A4** Motion is always a gentle drift, even when parked, and gets livelier with speed using the DESIGN.md formulas (glow, phase rate, amplitude, visualiser energy). It never freezes while driving; the owner overrode the reviewer on this.
 - **A5** Left side rail, icons only with no labels, exactly 5 items: Home, Media, Phone, Car, Apps.
   - 112 px wide, 80×80 targets.
@@ -41,7 +41,7 @@ If a source and this file disagree, this file wins. Each item has an ID and an o
 - **A9** Outside temperature is shown once, from the car. Weather shows conditions, not a second temperature.
 - **A10** Status tiles are flat and don't look like buttons. Trip time replaces RPM. The climate card is read-only.
 - **A11** Night mode follows the car's low-beam signal: art dims to 70%, glow to 15%, whites to #E0E0E0.
-- **A12** Lockouts above 5 km/h: no video, no keyboard, full app screens only when parked, lists capped at 6 rows.
+- **A12** Lockouts above 5 km/h: no video, no keyboard, full app screens only when parked, lists capped at 6 rows. Waze and CarPlay are exceptions: both are driving interfaces and can open while moving (owner decision, 2026-11-21).
 - **A13** Pages follow DESIGN.md: Home, Media, Phone, Car, Apps, Settings. Every page and overlay has a Roborazzi screenshot test.
 - **A14** Hidden pages and panels draw nothing. For example, the Waze card must not show on other pages.
 
@@ -53,11 +53,11 @@ If a source and this file disagree, this file wins. Each item has an ID and an o
 - **B5** Seatbelt, handbrake, lights, ESP and Sport go on the Car page. Seatbelt and handbrake raise alerts while moving. ESP and Sport show only if the CAN box reports them.
 - **B6** Range, fuel, odometer, outside temperature, average speed and trip time appear live on the Home car card and the Car page. They come from the 0x35 running-info frame.
 - **B7** Climate status shows on Home and the Car page. The climate overlay appears when the climate panel is used and hides 4 s after the last change.
-- **B8** Car volume: an overlay bar on the driver's side (right edge) while the volume changes, hiding after 1.5 s.
+- **B8** Car volume: an overlay bar on the driver's side (right edge) while the volume changes, hiding after 1.5 s. It may overlap the right edge of the Waze map for that time but never dims it. This is an owner-approved exception to G3 (2026-11-21).
 - **B9** Bluetooth calls and contacts live on the Phone page (stock BT via `main_phone`). The incoming-call overlay can appear on any page.
 - **B10** Bluetooth music is a Media source, showing track and artist from the phone.
 - **B11** Waze full screen: the expand button on the panel. Home puts it back in the panel.
-- **B12** CarPlay (ZLink) lives in Apps and opens only when tapped.
+- **B12** CarPlay (ZLink) lives in Apps and opens only when tapped. It can open while moving, like Waze (owner decision, 2026-11-21).
 - **B13** Sound (bass, treble, balance, fader): Apps → Settings → Sound opens the stock sound settings. The "tuned EQ" is DEVICE-STAGE.
 - **B14** Screen off and brightness live in Apps → Settings. Long-pressing Home on the rail turns the screen off with the stock `main_close_screen` command.
 - **B15** Stock system settings: Apps → Settings → "Mercedes system" (`main_setting`).
@@ -122,7 +122,7 @@ If a source and this file disagree, this file wins. Each item has an ID and an o
   5. Feedback: the climate card (4 s) and the volume bar (1.5 s).
   6. Everything else.
 - **G2** One overlay shows at a time. The others queue and come back in order.
-- **G3** Nothing except reverse covers the Waze panel or dims the map. Banners cover only the left and middle.
+- **G3** Nothing except reverse covers the Waze panel or dims the map; the only exception is the slim volume bar (B8). Banners cover only the left and middle.
 - **G4** After reverse, you're back on the exact page you were on. Music ducks (stock behaviour).
 
 ## H. System and deploy [system]

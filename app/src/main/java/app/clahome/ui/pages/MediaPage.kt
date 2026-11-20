@@ -258,13 +258,19 @@ private fun NowPlayingCard(m: MediaModel, a: MediaActions, transport: List<Trans
                     detectTapGestures { o -> a.seekTo((o.x / size.width * media.durationMs).toLong()) }
                 }
             } else Modifier
-            ProgressBar(fraction, ink.silver, thumb = 16, modifier = seek)
+            // A position thumb only for a known length (not live streams or the phone's Bluetooth audio).
+            ProgressBar(fraction, ink.silver, thumb = if (media.durationMs > 0) 16 else 0, modifier = seek.height(16.px))
             Spacer(Modifier.height(10.px))
-            Row(Modifier.fillMaxWidth()) {
-                val pos by remember(media) { derivedStateOf { media.positionAt(now.value) / 1000 } }
-                BasicText(Format.duration(pos * 1000), style = sub(22))
-                Spacer(Modifier.weight(1f))
-                BasicText(if (media.durationMs > 0) Format.duration(media.durationMs) else "Live", style = sub(22))
+            // The phone's Bluetooth audio reports no position or length: no times at all rather than a made-up clock.
+            if (media.appPackage != Packages.BT_AUDIO) {
+                Row(Modifier.fillMaxWidth()) {
+                    val pos by remember(media) { derivedStateOf { media.positionAt(now.value) / 1000 } }
+                    BasicText(Format.duration(pos * 1000), style = sub(22))
+                    Spacer(Modifier.weight(1f))
+                    BasicText(if (media.durationMs > 0) Format.duration(media.durationMs) else "Live", style = sub(22))
+                }
+            } else {
+                Spacer(Modifier.height(30.px))
             }
             Spacer(Modifier.weight(1f))
             Row(

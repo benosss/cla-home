@@ -5,6 +5,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.net.Uri
 import android.os.Looper
+import androidx.activity.ComponentActivity
 import app.clahome.core.AppServices
 import app.clahome.core.ButtonState
 import app.clahome.core.InputEvent
@@ -14,6 +15,8 @@ import app.clahome.core.Packages
 import app.clahome.core.RelayState
 import app.clahome.core.StockEvent
 import app.clahome.core.StockEventSource
+import app.clahome.core.Page
+import app.clahome.core.StockHooks
 import app.clahome.core.StockLauncher
 import app.clahome.core.StockMenu
 import app.clahome.core.StockStatus
@@ -30,6 +33,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
@@ -47,6 +51,31 @@ class SystemAndroidTest {
         }
 
         override fun ensureRunning() = Unit
+    }
+
+    /** A recording stock launcher that, like the car area's, also implements [StockHooks]. */
+    private class HookedRecorder : StockLauncher, StockHooks {
+        val menus = mutableListOf<StockMenu>()
+        var injectedHomeExpected = false
+        override val screenOff = MutableStateFlow(false)
+        override fun changeMenu(menu: StockMenu) {
+            menus += menu
+            if (menu == StockMenu.CLOSE_SCREEN) screenOff.value = true
+        }
+        override fun ensureRunning() = Unit
+        override fun isInjectedHomeExpected() = injectedHomeExpected
+        override fun wakeScreen() {
+            screenOff.value = false
+        }
+    }
+
+    private class HookedGraph(base: FakeServices) : AppServices by base {
+        val recorder = HookedRecorder()
+        val inputEvents = MutableSharedFlow<InputEvent>(extraBufferCapacity = 4)
+        override val stockLauncher: StockLauncher = recorder
+        override val input: InputSource = object : InputSource {
+            override val events = inputEvents
+        }
     }
 
     /** FakeServices with recording stock commands and controllable input / stock events. */
@@ -123,6 +152,45 @@ class SystemAndroidTest {
         graph.inputEvents.tryEmit(InputEvent(InputKey.TURN_RIGHT, ButtonState.DOWN, atMs = 2, raw = ""))
         idle()
         assertEquals(2, graph.recorder.menus.size)
+    }
+
+    @Test
+    fun withTheCarStockLauncherStockScreensAndScreenOffAreHandledOnce() {
+        // The car area's StockLauncher already fronts the stock screen and wakes the screen: nothing twice.
+        val graph = HookedGraph(FakeServices(app))
+        val controls = SystemControlsImpl(graph)
+        controls.openSoundSettings()
+        idle(ControlRules.BRING_TO_FRONT_DELAY_MS + 500)
+        assertEquals(listOf(StockMenu.SETTINGS), graph.recorder.menus)
+        assertNull(shadowOf(app).nextStartedActivity)
+
+        controls.screenOff()
+        idle()
+        graph.inputEvents.tryEmit(InputEvent(InputKey.TURN_RIGHT, ButtonState.DOWN, atMs = 1, raw = ""))
+        idle()
+        assertEquals(listOf(StockMenu.SETTINGS, StockMenu.CLOSE_SCREEN), graph.recorder.menus)
+    }
+
+    @Test
+    fun theHomeKeyTheStockLauncherInjectsKeepsThePage() {
+        val base = FakeServices(app)
+        val graph = HookedGraph(base)
+        val delegate = HomeActivityDelegateImpl(graph)
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).get()
+        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+
+        base.navigator.navigate(Page.CAR)
+        graph.recorder.injectedHomeExpected = true // e.g. right after "Original screen" (G4)
+        delegate.onNewIntent(activity, home)
+        assertEquals(Page.CAR, base.navigator.page.value)
+
+        graph.recorder.injectedHomeExpected = false // the user pressed HOME
+        delegate.onNewIntent(activity, home)
+        assertEquals(Page.HOME, base.navigator.page.value)
+
+        base.navigator.navigate(Page.MEDIA)
+        delegate.onNewIntent(activity, Intent(Intent.ACTION_VIEW)) // not a HOME intent
+        assertEquals(Page.MEDIA, base.navigator.page.value)
     }
 
     @Test

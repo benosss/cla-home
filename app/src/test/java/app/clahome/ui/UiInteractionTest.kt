@@ -175,18 +175,17 @@ class UiInteractionTest {
     }
 
     @Test
-    fun cameraViewsOpenFromTheCarPageAndBackClosesThem() {
+    fun cameraViewsAndTheOriginalScreenOpenFromTheCarPage() {
         show(Page.CAR)
         compose.onNodeWithText("Front").performClick()
         compose.onNodeWithText("Cameras").performClick()
         compose.waitForIdle()
         assertEquals(listOf(StockMenu.CAMERA_FRONT, StockMenu.OPEN_360), fake.stockCommands)
-        knob(UiAction.Back) // the 360 view covers our screen: Back closes it first
-        assertEquals(StockMenu.CLOSE_360, fake.stockCommands.last())
-        assertEquals(Page.CAR, page())
+        // Closing the view with knob Back/star is the car area's KeyPolicy (KeyPolicyTest); the UI never sends a
+        // second close360 and Back here is plain page navigation.
         knob(UiAction.Back)
         assertEquals(Page.HOME, page())
-        assertEquals(3, fake.stockCommands.size)
+        assertEquals(2, fake.stockCommands.size)
         compose.onNodeWithContentDescription("Car").performClick()
         compose.onNodeWithText("Original screen").performClick()
         compose.waitForIdle()
@@ -327,9 +326,90 @@ class UiInteractionTest {
         assertEquals(1, fake.hungUp)
     }
 
-    private fun installApps() {
+    @Test
+    fun carPlayOpensOnlyThroughSystemControls() {
+        installApps(Packages.ZLINK)
+        show(Page.APPS)
+        compose.onNodeWithText("CarPlay").performClick()
+        compose.waitForIdle()
+        assertEquals(1, fake.carPlayOpened) // the tap is recorded, so ZLink isn't sent back (B12)
+    }
+
+    @Test
+    fun carPlayOpensWhileMovingLikeWaze() {
+        // A12/B12 (owner decision 2026-11-21): CarPlay and Waze are driving interfaces; other app screens lock.
+        installApps(Packages.ZLINK) // Spotify is in the default set
+        fake.drivingState.value = DrivingState(speedKmh = 40, moving = true)
+        show(Page.APPS)
+        compose.onNodeWithText("Spotify").performClick()
+        compose.onNodeWithText("CarPlay").performClick()
+        compose.waitForIdle()
+        assertTrue(fake.mediaCommands.isEmpty())
+        assertEquals(1, fake.carPlayOpened)
+    }
+
+    @Test
+    fun hiddenCarPlayIsNotOffered() {
+        installApps(Packages.ZLINK)
+        fake.carPlayAvailable = false
+        show(Page.APPS)
+        compose.onNodeWithText("Not enabled yet").assertExists()
+        compose.onNodeWithText("CarPlay").performClick()
+        compose.waitForIdle()
+        assertEquals(0, fake.carPlayOpened)
+    }
+
+    @Test
+    fun simAllowanceStepsThroughTheLimits() {
+        show(Page.SETTINGS)
+        compose.onNodeWithText("8.4 GB of 10 GB").assertExists()
+        compose.onNodeWithText("Limit 10 GB").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf<Long?>(20_000_000_000L), fake.dataLimits)
+        compose.onNodeWithText("Limit 20 GB").assertExists()
+        compose.onNodeWithText("8.4 GB of 20 GB").assertExists()
+    }
+
+    @Test
+    fun simDataUnavailableHasNoAllowanceButton() {
+        fake.dataUsageState.value = null
+        show(Page.SETTINGS)
+        compose.onNodeWithText("Data usage unavailable").assertExists()
+        compose.onAllNodesWithText("Limit", substring = true).assertCountEquals(0)
+        compose.onAllNodesWithText("No limit").assertCountEquals(0)
+    }
+
+    @Test
+    fun spotifyConnectPickerPinsTheCarWhenParked() {
+        show(Page.SPOTIFY_SIGN_IN)
+        compose.onNodeWithText("This car in Spotify Connect").assertExists()
+        compose.onNodeWithText("Automatic").assertExists()
+        compose.onNodeWithText("Automobile · this car").assertExists()
+        compose.onNodeWithText("MacBook Air").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf<String?>("dev-mac"), fake.pinnedDevices)
+        compose.onNodeWithText("Computer · this car").assertExists() // shown at once, before the next refresh
+        compose.onNodeWithText("Automatic").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf<String?>("dev-mac", null), fake.pinnedDevices)
+        // Moving: no list, nothing to pin (A12).
+        compose.runOnIdle { fake.drivingState.value = DrivingState(speedKmh = 40, moving = true) }
+        compose.waitForIdle()
+        compose.onNodeWithText("Choose when parked.").assertExists()
+        compose.onAllNodesWithText("MacBook Air").assertCountEquals(0)
+    }
+
+    @Test
+    fun staleCarDataSaysNoSignal() {
+        fake.withCar(Samples.carParked.copy(stale = true))
+        show(Page.HOME)
+        compose.onNodeWithText("No signal").assertExists()
+        compose.onAllNodesWithText("All closed").assertCountEquals(0)
+    }
+
+    private fun installApps(vararg extra: String) {
         val pm = shadowOf(RuntimeEnvironment.getApplication().packageManager)
-        listOf(Packages.WAZE, Packages.SPOTIFY, Packages.YT_MUSIC, Packages.GOOGLE_MAPS, Packages.PLAY_STORE, "com.example.podcasts").forEach { pkg ->
+        (listOf(Packages.WAZE, Packages.SPOTIFY, Packages.YT_MUSIC, Packages.GOOGLE_MAPS, Packages.PLAY_STORE, "com.example.podcasts") + extra).forEach { pkg ->
             val info = ResolveInfo().apply {
                 activityInfo = ActivityInfo().apply {
                     packageName = pkg

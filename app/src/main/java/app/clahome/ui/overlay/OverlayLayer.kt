@@ -276,7 +276,7 @@ private fun WarningBanner(e: OverlayEvent.Warning, focused: Boolean, onDismiss: 
     }
 }
 
-internal fun climateLine(c: Climate): String = listOf(
+internal fun climateLine(c: Climate): String = if (!c.on) "Climate off" else listOf(
     if (c.auto) "AUTO" else "Manual",
     if (c.ac) "A/C on" else "A/C off",
     if (c.recirc) "Recirc on" else "Recirc off",

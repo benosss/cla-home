@@ -29,34 +29,33 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import app.clahome.core.MediaColors
+import app.clahome.core.MediaMotion
 import app.clahome.ui.theme.LocalAnimate
 import kotlin.math.cos
-import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-/** Blob motion and glow (docs/DESIGN.md "Background"). Pure, unit-tested. */
+/**
+ * Blob motion and glow (docs/DESIGN.md "Background"). Pure, unit-tested. The formulas live in [MediaMotion] (core),
+ * so the media area's colour clamp and the UI use the same numbers.
+ */
 object BlobMotion {
     /** REQUIREMENTS A3: the glow is at most 35 % opacity. */
-    const val GLOW_MAX = 0.35f
+    const val GLOW_MAX = MediaMotion.MAX_GLOW
 
     /** REQUIREMENTS A11 / DESIGN: at night (low beam) the glow is capped at 15 %. */
-    const val NIGHT_GLOW_MAX = 0.15f
+    const val NIGHT_GLOW_MAX = MediaMotion.NIGHT_GLOW
 
     /** dp/dt = 0.375 × (1 + v/30) per second (the mock's 0.045 per 120 ms). */
-    fun phaseRate(speedKmh: Int): Float = 0.375f * (1f + speedKmh.coerceAtLeast(0) / 30f)
+    fun phaseRate(speedKmh: Int): Float = MediaMotion.phaseRatePerSec(speedKmh.toFloat())
 
-    fun amplitude(speedKmh: Int): Float = 1f + speedKmh.coerceAtLeast(0) / 160f
+    fun amplitude(speedKmh: Int): Float = MediaMotion.amplitude(speedKmh.toFloat())
 
     /**
      * Blob 1 opacity. DESIGN's curve `min(0.6, 0.42 + v/700)` keeps its shape (livelier with speed, A4) but is
      * rescaled so its ceiling is REQUIREMENTS A3's 35 %: 0.245 parked, 0.35 from about 126 km/h. Night caps it at 15 %.
      */
-    fun glow(speedKmh: Int, night: Boolean): Float {
-        val design = min(0.6f, 0.42f + speedKmh.coerceAtLeast(0) / 700f)
-        val g = design / 0.6f * GLOW_MAX
-        return if (night) min(g, NIGHT_GLOW_MAX) else g
-    }
+    fun glow(speedKmh: Int, night: Boolean): Float = MediaMotion.glowAlpha(speedKmh.toFloat(), night)
 
     /** Offsets in px for the three blobs at phase [p], written as x0,y0,x1,y1,x2,y2 into [out] (no per-frame allocation). */
     fun offsets(p: Float, amp: Float, out: FloatArray) {

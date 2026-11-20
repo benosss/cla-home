@@ -27,7 +27,10 @@ import app.clahome.core.CarDataSource
 import app.clahome.core.CarState
 import app.clahome.core.Clock
 import app.clahome.core.ConnectivityProvider
+import app.clahome.core.ConnectDevice
 import app.clahome.core.ConnectivityState
+import app.clahome.core.DataUsage
+import app.clahome.core.DataUsageProvider
 import app.clahome.core.DrivingState
 import app.clahome.core.DrivingStateProvider
 import app.clahome.core.HandoffReason
@@ -49,6 +52,7 @@ import app.clahome.core.StockEventSource
 import app.clahome.core.StockLauncher
 import app.clahome.core.StockMenu
 import app.clahome.core.StockStatus
+import app.clahome.core.SystemControls
 import app.clahome.core.UiAction
 import app.clahome.core.VisualizerMode
 import app.clahome.core.VisualizerSource
@@ -167,6 +171,13 @@ internal class FakeServices(context: Context) : AppServices {
         override fun start() = Unit
         override fun stop() = Unit
     }
+    /** The account's Spotify Connect devices for the picker; [pinnedDevices] records every pin (null = automatic). */
+    var connectDevices = listOf(
+        ConnectDevice("dev-car", "CLA 180", "Automobile", isActive = false, isThisUnit = true, isPinned = false),
+        ConnectDevice("dev-phone", "iPhone", "Smartphone", isActive = true, isThisUnit = false, isPinned = false),
+        ConnectDevice("dev-mac", "MacBook Air", "Computer", isActive = false, isThisUnit = false, isPinned = false),
+    )
+    val pinnedDevices = mutableListOf<String?>()
     override val spotify = object : SpotifyHandoff {
         override val status = MutableStateFlow<HandoffStatus>(HandoffStatus.Transferred("8227L", now - 60_000))
         override val isSignedIn = MutableStateFlow(true)
@@ -174,6 +185,10 @@ internal class FakeServices(context: Context) : AppServices {
         override fun trigger(reason: HandoffReason) = Unit
         override fun signInIntent(context: Context) = Intent()
         override fun signOut() = Unit
+        override suspend fun connectDevices(): List<ConnectDevice> = this@FakeServices.connectDevices
+        override fun pinDevice(deviceId: String?) {
+            pinnedDevices += deviceId
+        }
     }
     override val connectivity = object : ConnectivityProvider {
         override val state = MutableStateFlow(Samples.connectivity)
@@ -219,6 +234,36 @@ internal class FakeServices(context: Context) : AppServices {
         override val status = relayStatus
         override val lastRoute = this@FakeServices.lastRoute
         override fun publishUrl(): String? = this@FakeServices.publishUrl
+    }
+    /** CarPlay (ZLink) as SystemControls sees it; [carPlayOpened] counts taps that reached it. */
+    var carPlayAvailable = true
+    var carPlayOpened = 0
+    override val systemControls = object : SystemControls {
+        override fun openStockScreen(menu: StockMenu) {
+            stockCommands += menu
+        }
+        override fun screenOff() {
+            stockCommands += StockMenu.CLOSE_SCREEN
+        }
+        override fun isCarPlayAvailable() = carPlayAvailable
+        override fun openCarPlay(): Boolean {
+            if (carPlayAvailable) carPlayOpened++
+            return carPlayAvailable
+        }
+    }
+
+    /** SIM data this month (H9): 8.4 of 10 GB, so the screenshot shows the amber warning level. */
+    val dataUsageState = MutableStateFlow<DataUsage?>(
+        DataUsage(usedBytes = 8_400_000_000L, periodStartWallMs = 1_793_577_600_000L, limitBytes = 10_000_000_000L, updatedAtWallMs = 1_795_200_000_000L),
+    )
+    val dataLimits = mutableListOf<Long?>()
+    override val dataUsage = object : DataUsageProvider {
+        override val state = dataUsageState
+        override fun refresh() = Unit
+        override fun setMonthlyLimit(bytes: Long?) {
+            dataLimits += bytes
+            dataUsageState.value = dataUsageState.value?.copy(limitBytes = bytes)
+        }
     }
     override val navigator = NavigatorImpl()
 

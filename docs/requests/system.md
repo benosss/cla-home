@@ -5,7 +5,7 @@ The system side of each item is implemented and tested on `audit/system`.
 
 ## UI: Send to CLA in Settings (C6)
 
-- **Status:** open
+- **Status:** done (audit/ui): Settings "Send to CLA" card (status, last route, QR only after "Show setup code", parked, 60 s). The double feedback is resolved at the merge: `NtfySendToCarRelay` shows its toast only while Home is not in front; with Home in front the UI banner shows.
 - **What:** in Apps → Settings add a "Send to CLA" row/panel that shows:
   - the QR code of `graph.sendToCar.publishUrl()` (zxing is already a dependency), only when it is non-null;
     when null show "Not set up" (topic missing from the build);
@@ -22,7 +22,7 @@ The system side of each item is implemented and tested on `audit/system`.
 
 ## UI: stock screens must come to the front (B9, B10/D6, B13, B15)
 
-- **Status:** open
+- **Status:** declined (merge): one path, not both. The car area's `StockLauncherImpl` already primes the stock Launcher, guards the injected HOME (G4) and brings the stock screen to the front, so the UI keeps calling `graph.stockLauncher`. `SystemControlsImpl.openStockScreen` now only adds its own fronting when the stock launcher is not the car's (no `StockHooks`), so nothing is fronted twice.
 - **What:** call `graph.systemControls` instead of `graph.stockLauncher` for stock pages that have their own UI:
   - Settings → **Sound** → `graph.systemControls.openSoundSettings()`
   - Settings → **Brightness** and **Mercedes system settings** → `graph.systemControls.openStockScreen(StockMenu.SETTINGS)`
@@ -38,7 +38,7 @@ The system side of each item is implemented and tested on `audit/system`.
 
 ## UI: screen off (B14)
 
-- **Status:** open
+- **Status:** declined (merge), same reason: the car's StockLauncher tracks the screen-off and wakes it on car keys, calls, safety alerts, ACC on and (merge) a touch. `SystemControlsImpl.screenOff` keeps its key-wake safety net only without `StockHooks`.
 - **What:** long-press on the rail's Home item → `graph.systemControls.screenOff()`; the Settings "Screen off"
   row → the same call (instead of `stock::closeScreen`).
 - **Why:** REQUIREMENTS B14. `screenOff()` sends `main_close_screen` and also wakes the screen on the next wheel
@@ -47,7 +47,7 @@ The system side of each item is implemented and tested on `audit/system`.
 
 ## UI: CarPlay tile (B12)
 
-- **Status:** open
+- **Status:** done (merge): the CarPlay tile uses `systemControls.isCarPlayAvailable()` / `openCarPlay()`; `UiInteractionTest.carPlayOpensOnlyThroughSystemControls`.
 - **What:** Apps → CarPlay tile: `available = graph.systemControls.isCarPlayAvailable()`, `onClick =
   { graph.systemControls.openCarPlay() }` (instead of `launch(context, Packages.ZLINK)`).
 - **Why:** B12 "opens only when tapped". `openCarPlay()` records the tap; if ZLink brings itself up within 60 s of
@@ -56,7 +56,7 @@ The system side of each item is implemented and tested on `audit/system`.
 
 ## UI: SIM data usage in Settings (H9)
 
-- **Status:** open
+- **Status:** done (merge): "SIM data this month" in About and diagnostics with amber/red levels, a bar against the allowance and an allowance button (no limit, 5, 10, 20, 50 GB). Collected only while Settings is shown. Screenshots `settings.png`, `settings_data_exceeded.png`.
 - **What:** in Settings show `graph.dataUsage.state` (collect it only while Settings is visible; it polls every
   5 min while collected): "SIM data this month: 3.2 GB" (`usedBytes`, since `periodStartWallMs`), and when
   `limitBytes` is set "of 10 GB" plus warning styling (amber `#F59E0B` when `warning`, red when `exceeded`).
@@ -67,7 +67,7 @@ The system side of each item is implemented and tested on `audit/system`.
 
 ## Car: `StockLauncher.changeMenu` and the HOME key (B9, B15)
 
-- **Status:** open (informational)
+- **Status:** done (merge): the car's path is the one used; see above. `main_instrument` was added to the car's stock-screen set.
 - **What:** either route UI-bearing menus (`SETTINGS`, `PHONE`, `BT_MUSIC`, `INSTRUMENT`) through
   `graph.systemControls.openStockScreen(...)` from the UI (request above), or adopt the same "bring the stock
   `Launcher` to the front ~650 ms after the broadcast" step inside `StockLauncherImpl.changeMenu`. Not both.
@@ -75,7 +75,7 @@ The system side of each item is implemented and tested on `audit/system`.
 
 ## Integrator: CONTRACTS.md
 
-- **Status:** open
+- **Status:** done (merge).
 - **What:** add rows for the two new additive contracts in `core/`:
   - `SystemControls { openStockScreen(menu); openSoundSettings(); screenOff(); isCarPlayAvailable(); openCarPlay() }`
     (system) and `DataUsage`, `DataUsageProvider { state; refresh(); setMonthlyLimit() }` (system).
