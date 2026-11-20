@@ -1,0 +1,144 @@
+package app.clahome.system
+
+import android.content.ActivityNotFoundException
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.util.Log
+import app.clahome.core.AppServices
+import app.clahome.core.Packages
+import app.clahome.core.StockEvent
+import app.clahome.core.StockMenu
+import app.clahome.core.SystemControls
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** Pure rules behind [SystemControlsImpl], unit-tested. */
+internal object ControlRules {
+    /** Stock menu commands that open a page inside the stock `Launcher` activity (VOICE_WAKEUP_MENU path). */
+    val UI_MENUS = setOf(StockMenu.SETTINGS, StockMenu.PHONE, StockMenu.BT_MUSIC, StockMenu.INSTRUMENT)
+
+    /** MainService injects HOME, waits 200 ms, then opens the page; bring the stock Launcher up after that. */
+    const val BRING_TO_FRONT_DELAY_MS = 650L
+
+    /** ZLink coming up within this window after a phone connects, without a tap, is treated as an auto-launch. */
+    const val ZLINK_CONNECT_GUARD_MS = 60_000L
+
+    /** A tap on the CarPlay tile allows ZLink to come up for this long. */
+    const val ZLINK_TAP_GRACE_MS = 20_000L
+
+    fun isZlinkShown(status: String) = status == "MAIN_PAGE_SHOW" || status == "ENTER"
+
+    /** True if ZLink just showed itself without the user asking (B12: CarPlay opens only when tapped). */
+    fun isUnrequestedZlink(nowMs: Long, connectedAtMs: Long?, lastTapAtMs: Long?): Boolean {
+        val connected = connectedAtMs ?: return false
+        if (nowMs - connected > ZLINK_CONNECT_GUARD_MS) return false
+        val tap = lastTapAtMs
+        return tap == null || nowMs - tap > ZLINK_TAP_GRACE_MS
+    }
+}
+
+/**
+ * [SystemControls]: stock screens in front of our HOME (B13, B15 and the phone / BT pages), screen off (B14)
+ * and CarPlay (B12). Fire-and-forget from any thread.
+ */
+internal class SystemControlsImpl(private val graph: AppServices) : SystemControls {
+
+    private val context: Context = graph.env.context
+    private val started = AtomicBoolean(false)
+
+    @Volatile private var lastCarPlayTapAtMs: Long? = null
+
+    @Volatile private var zlinkConnectedAtMs: Long? = null
+    private var wakeJob: Job? = null
+
+    /** Called once from SystemModule.start. */
+    fun start() {
+        if (!started.compareAndSet(false, true)) return
+        graph.env.scope.launch {
+            graph.stockEvents.events.collect { e ->
+                if (e !is StockEvent.Zlink) return@collect
+                val now = graph.env.clock.nowMs()
+                when {
+                    e.status == "CONNECTED" -> zlinkConnectedAtMs = now
+                    e.status == "DISCONNECT" -> zlinkConnectedAtMs = null
+                    ControlRules.isZlinkShown(e.status) &&
+                        ControlRules.isUnrequestedZlink(now, zlinkConnectedAtMs, lastCarPlayTapAtMs) -> {
+                        Log.i(TAG, "CarPlay came up on its own after the phone connected; back to Home")
+                        zlinkConnectedAtMs = null // Only the first auto-launch is sent back.
+                        bringOurHomeToFront()
+                    }
+                }
+            }
+        }
+    }
+
+    override fun openStockScreen(menu: StockMenu) {
+        graph.stockLauncher.changeMenu(menu)
+        if (menu !in ControlRules.UI_MENUS) return
+        graph.env.scope.launch {
+            delay(ControlRules.BRING_TO_FRONT_DELAY_MS)
+            withContext(graph.env.dispatchers.main) {
+                start(
+                    Intent(Intent.ACTION_MAIN)
+                        .setComponent(ComponentName(Packages.STOCK_LAUNCHER, STOCK_LAUNCHER_ACTIVITY))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
+                )
+            }
+        }
+    }
+
+    override fun screenOff() {
+        graph.stockLauncher.closeScreen()
+        // Safety net besides the stock touch-to-wake: the next wheel or knob input turns the backlight back on.
+        synchronized(this) {
+            wakeJob?.cancel()
+            wakeJob = graph.env.scope.launch {
+                graph.input.events.first()
+                graph.stockLauncher.changeMenu(StockMenu.OPEN_SCREEN)
+            }
+        }
+    }
+
+    override fun isCarPlayAvailable(): Boolean = carPlayIntent() != null
+
+    override fun openCarPlay(): Boolean {
+        val intent = carPlayIntent() ?: return false
+        lastCarPlayTapAtMs = graph.env.clock.nowMs()
+        return start(intent)
+    }
+
+    /** Same flags the stock launcher uses for ZLink (NEW_TASK | RESET_TASK_IF_NEEDED). Null while hidden. */
+    private fun carPlayIntent(): Intent? =
+        context.packageManager.getLaunchIntentForPackage(Packages.ZLINK)
+            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+
+    private fun bringOurHomeToFront() {
+        start(
+            Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_HOME)
+                .setPackage(Packages.SELF)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
+        )
+    }
+
+    private fun start(intent: Intent): Boolean = try {
+        context.startActivity(intent)
+        true
+    } catch (_: ActivityNotFoundException) {
+        Log.w(TAG, "Activity not found: ${intent.component?.flattenToShortString() ?: intent.`package`}")
+        false
+    } catch (_: SecurityException) {
+        Log.w(TAG, "Not allowed to start ${intent.component?.flattenToShortString() ?: intent.`package`}")
+        false
+    }
+
+    private companion object {
+        const val TAG = "SystemControls"
+        const val STOCK_LAUNCHER_ACTIVITY = "com.touchus.benchilauncher.Launcher"
+    }
+}

@@ -12,6 +12,7 @@ import app.clahome.core.CallState
 import app.clahome.core.CallSource
 import app.clahome.core.CarDataSource
 import app.clahome.core.ConnectivityProvider
+import app.clahome.core.DataUsageProvider
 import app.clahome.core.SendToCarRelay
 import app.clahome.core.DrivingStateProvider
 import app.clahome.core.InputRouter
@@ -24,6 +25,7 @@ import app.clahome.core.OverlayQueue
 import app.clahome.core.SpotifyHandoff
 import app.clahome.core.StockEventSource
 import app.clahome.core.StockLauncher
+import app.clahome.core.SystemControls
 import app.clahome.core.UiAction
 import app.clahome.core.VisualizerSource
 import app.clahome.core.WazeHost
@@ -95,6 +97,8 @@ class AppGraph(context: Context) : AppServices {
     override val waze: WazeHost by lazy { SystemModule.wazeHost(this) }
     override val nextTurn: NextTurnSource by lazy { SystemModule.nextTurnSource(this) }
     override val sendToCar: SendToCarRelay by lazy { SystemModule.sendToCarRelay(this) }
+    override val systemControls: SystemControls by lazy { SystemModule.systemControls(this) }
+    override val dataUsage: DataUsageProvider by lazy { SystemModule.dataUsageProvider(this) }
 
     // ui/
     override val navigator: Navigator by lazy { UiModule.navigator(this) }

@@ -6,7 +6,8 @@
     Android 9 grants signature|privileged permissions to a priv-app only if they are whitelisted here,
     even when the app is platform-signed (with ro.control_privapp_permissions=enforce a missing entry
     can stop the device from booting). Lists exactly the signature|privileged permissions from
-    app/src/main/AndroidManifest.xml; justification in docs/PERMISSIONS.md.
+    app/src/main/AndroidManifest.xml (deploy/install.sh refuses to run if the two disagree); justification in
+    docs/PERMISSIONS.md.
 
     Not listed on purpose: INJECT_EVENTS and INTERNAL_SYSTEM_WINDOW are signature-only (granted by the
     platform certificate), the rest are normal/dangerous/appop permissions.
@@ -17,5 +18,6 @@
         <permission name="android.permission.MANAGE_ACTIVITY_STACKS" />
         <permission name="android.permission.MEDIA_CONTENT_CONTROL" />
         <permission name="android.permission.READ_LOGS" />
+        <permission name="android.permission.READ_NETWORK_USAGE_HISTORY" />
     </privapp-permissions>
 </permissions>

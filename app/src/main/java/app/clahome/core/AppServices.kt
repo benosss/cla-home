@@ -42,6 +42,12 @@ interface AppServices {
     val nextTurn: NextTurnSource
     val sendToCar: SendToCarRelay
 
+    /** Stock screens in front of our HOME, screen off, CarPlay. Defaults to inert for fakes; AppGraph overrides. */
+    val systemControls: SystemControls get() = SystemControls.None
+
+    /** SIM data used this month (H9). Defaults to unavailable for fakes; AppGraph overrides. */
+    val dataUsage: DataUsageProvider get() = DataUsageProvider.Unavailable
+
     // ui/
     val navigator: Navigator
 }

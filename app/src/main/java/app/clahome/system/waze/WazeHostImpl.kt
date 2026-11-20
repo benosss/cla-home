@@ -31,6 +31,10 @@ import java.lang.ref.WeakReference
  * 3. [WazeStrategy.TILE]: a tile that opens Waze full screen.
  * The preferred strategy is persisted and selectable at runtime; failures fall down the list and are
  * logged in [diagnostics]. Main thread only (it is driven by views).
+ *
+ * ActivityView needs `android.software.activities_on_secondary_displays`: without it AOSP 9 silently ignores the
+ * launch display and Waze would open full screen over Home, so the strategy is skipped (deploy/install.sh
+ * checks the feature and can add it with --multidisplay).
  */
 internal class WazeHostImpl(private val graph: AppServices) : WazeHost {
 
@@ -49,7 +53,9 @@ internal class WazeHostImpl(private val graph: AppServices) : WazeHost {
 
     private var panel: WeakReference<WazePanelView>? = null
     private var bounds: Rect? = null
+    private var lastBounds: Rect? = null
     private var freeformShownFor: Rect? = null
+    private val reported = HashSet<String>()
 
     val wazeInstalled: Boolean
         get() = try {
@@ -80,7 +86,37 @@ internal class WazeHostImpl(private val graph: AppServices) : WazeHost {
     override fun setPanelBounds(rectPx: Rect?) {
         if (rectPx == bounds) return
         bounds = rectPx?.let(::Rect)
+        if (rectPx != null && !rectPx.isEmpty) lastBounds = Rect(rectPx)
         if (_strategy.value == WazeStrategy.FREEFORM) syncFreeform()
+    }
+
+    /**
+     * Starts a Waze intent (the Send-to-CLA `waze://…&navigate=yes`) so it lands where Waze is shown: inside the
+     * ActivityView's display, in the freeform window over the panel, or full screen for the tile strategy.
+     * Main thread. Returns false if Waze could not be started at all.
+     */
+    fun navigate(intent: Intent): Boolean {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (!wazeInstalled) {
+            log("Navigate: Waze is not installed")
+            return false
+        }
+        when (_strategy.value) {
+            WazeStrategy.ACTIVITY_VIEW -> if (panel?.get()?.startInEmbedded(intent) == true) return true
+            WazeStrategy.FREEFORM -> {
+                val rect = bounds ?: lastBounds
+                if (rect != null) {
+                    val options = ActivityOptions.makeBasic().setLaunchBounds(rect)
+                    if (Hidden.setLaunchWindowingMode(options, WINDOWING_MODE_FREEFORM) && start(intent, options)) {
+                        if (bounds != null) freeformShownFor = Rect(rect)
+                        return true
+                    }
+                }
+            }
+            WazeStrategy.TILE -> Unit
+        }
+        // Panel not up (Home not created yet) or the embedded start failed: plain launch on the main display.
+        return start(intent, null)
     }
 
     override fun openFullScreen() {
@@ -121,16 +157,36 @@ internal class WazeHostImpl(private val graph: AppServices) : WazeHost {
         if (next == WazeStrategy.FREEFORM) syncFreeform()
     }
 
-    private fun isAvailable(s: WazeStrategy): Boolean = when {
-        s == WazeStrategy.TILE -> true
-        !wazeInstalled -> false
-        s == WazeStrategy.ACTIVITY_VIEW -> Hidden.activityViewClass != null
-        else -> freeformSupported()
+    private fun isAvailable(s: WazeStrategy): Boolean {
+        val why = when {
+            s == WazeStrategy.TILE -> null
+            !wazeInstalled -> "Waze is not installed"
+            s == WazeStrategy.ACTIVITY_VIEW && Hidden.activityViewClass == null -> "ActivityView class missing"
+            s == WazeStrategy.ACTIVITY_VIEW && !multiDisplaySupported() ->
+                "no multi-display support (feature $FEATURE_MULTI_DISPLAY; deploy/install.sh --multidisplay)"
+            s == WazeStrategy.FREEFORM && !freeformSupported() -> "freeform windows disabled (deploy/install.sh --freeform)"
+            else -> null
+        }
+        if (why != null && reported.add("$s:$why")) log("$s unavailable: $why")
+        return why == null
     }
+
+    private fun multiDisplaySupported(): Boolean =
+        context.packageManager.hasSystemFeature(FEATURE_MULTI_DISPLAY)
 
     private fun freeformSupported(): Boolean =
         context.packageManager.hasSystemFeature(PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT) ||
             Settings.Global.getInt(context.contentResolver, "enable_freeform_support", 0) != 0
+
+    /**
+     * Freeform: our Home went in front of the Waze window (e.g. a tap on Home's left side focuses its task).
+     * Called when the transparent panel itself is tapped or shown again; re-launches Waze over the panel.
+     */
+    internal fun reassertFreeform() {
+        if (_strategy.value != WazeStrategy.FREEFORM) return
+        freeformShownFor = null
+        syncFreeform()
+    }
 
     /** Freeform: (re)launch Waze into the panel rect, or bring our Home above it when the panel is hidden. */
     private fun syncFreeform() {
@@ -181,6 +237,9 @@ internal class WazeHostImpl(private val graph: AppServices) : WazeHost {
         const val MAX_LOG = 20
         const val WINDOWING_MODE_FULLSCREEN = 1
         const val WINDOWING_MODE_FREEFORM = 5
+
+        /** PackageManager.FEATURE_ACTIVITIES_ON_SECONDARY_DISPLAYS (API 26). */
+        const val FEATURE_MULTI_DISPLAY = "android.software.activities_on_secondary_displays"
         val FALLBACK = listOf(WazeStrategy.ACTIVITY_VIEW, WazeStrategy.FREEFORM, WazeStrategy.TILE)
     }
 }

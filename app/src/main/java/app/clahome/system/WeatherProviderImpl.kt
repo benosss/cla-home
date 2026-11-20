@@ -95,6 +95,40 @@ object OpenMeteo {
 }
 
 /**
+ * Refresh and cache rules, pure and unit-tested. Ages use the wall clock (the cache survives reboots), which can
+ * be wrong right after a cold boot: a timestamp in the future counts as expired, never as fresh.
+ */
+internal object WeatherRules {
+    const val REFRESH_MS = 30 * 60_000L
+    const val RETRY_MS = 2 * 60_000L
+
+    /** A cached reading older than this is not shown at all (it would mislead more than help). */
+    const val MAX_CACHE_AGE_MS = 12 * 60 * 60_000L
+
+    private fun age(state: WeatherState, nowWallMs: Long): Long = nowWallMs - state.updatedAtWallMs
+
+    fun fromCache(cached: WeatherState, nowWallMs: Long): WeatherState? {
+        val age = age(cached, nowWallMs)
+        if (age > MAX_CACHE_AGE_MS) return null
+        return cached.copy(stale = age < 0 || age >= REFRESH_MS)
+    }
+
+    fun needsRefresh(state: WeatherState?, nowWallMs: Long): Boolean {
+        if (state == null || state.stale) return true
+        val age = age(state, nowWallMs)
+        return age < 0 || age >= REFRESH_MS
+    }
+
+    /** How long to wait before checking again: until the reading expires, or [RETRY_MS] after a failure. */
+    fun nextCheckMs(state: WeatherState?, nowWallMs: Long): Long {
+        if (state == null || state.stale) return RETRY_MS
+        val age = age(state, nowWallMs)
+        if (age < 0) return RETRY_MS
+        return (REFRESH_MS - age).coerceIn(RETRY_MS, REFRESH_MS)
+    }
+}
+
+/**
  * Weather for the time card: Open-Meteo (no key) by the last known location, refreshed every 30 min while
  * Home is visible and the unit is awake, cached across restarts, offline-safe (serves the cache as stale).
  */
@@ -112,15 +146,15 @@ internal class WeatherProviderImpl(private val graph: AppServices) : WeatherProv
 
     fun start() {
         graph.env.scope.launch(graph.env.dispatchers.io) {
-            prefs.getString(KEY_CACHE, null)?.let(OpenMeteo::decode)?.let { (s, _) -> _state.value = s }
+            prefs.getString(KEY_CACHE, null)?.let(OpenMeteo::decode)?.let { (s, _) ->
+                _state.value = WeatherRules.fromCache(s, System.currentTimeMillis())
+            }
             combine(graph.homeVisible, graph.stockEvents.status) { visible, stock -> visible && !stock.standby }
                 .distinctUntilChanged()
                 .collectLatest { active ->
                     while (active) {
-                        val age = System.currentTimeMillis() - (_state.value?.updatedAtWallMs ?: 0L)
-                        if (age >= REFRESH_MS || _state.value?.stale == true) fetch()
-                        val wait = REFRESH_MS - (System.currentTimeMillis() - (_state.value?.updatedAtWallMs ?: 0L))
-                        delay(wait.coerceIn(RETRY_MS, REFRESH_MS))
+                        if (WeatherRules.needsRefresh(_state.value, System.currentTimeMillis())) fetch()
+                        delay(WeatherRules.nextCheckMs(_state.value, System.currentTimeMillis()))
                     }
                 }
         }
@@ -181,7 +215,5 @@ internal class WeatherProviderImpl(private val graph: AppServices) : WeatherProv
         const val PREFS = "weather"
         const val KEY_CACHE = "cache"
         const val KEY_LOCATION = "location"
-        const val REFRESH_MS = 30 * 60_000L
-        const val RETRY_MS = 2 * 60_000L
     }
 }
