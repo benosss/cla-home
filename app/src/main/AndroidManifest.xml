@@ -32,6 +32,10 @@
         android:name="android.permission.INTERNAL_SYSTEM_WINDOW"
         tools:ignore="ProtectedPermissions" />
 
+    <!-- signature|appop (granted by the platform certificate, not privileged): the safety banner and the volume
+         pill over Waze / CarPlay full screen (ui/overlay/OutsideOverlayWindow.kt). -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
     <!-- Dangerous (runtime): granted at deploy time with pm grant (see docs/PERMISSIONS.md). -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
@@ -120,19 +124,29 @@
             </intent-filter>
         </receiver>
 
-        <!-- UNTRUSTED INPUT. Implicit, unprotected broadcasts from the stock launcher (MCU ACC on/off)
-             and ZLink (CarPlay status). Exported because the senders broadcast implicitly; any app can
-             spoof them. Parse only known string extras, never launch components or act on intents or
-             component names taken from extras, and keep the effects benign (pause/resume, status).
-             Background-execution limits (targetSdk >= 26) may block delivery to this manifest
-             receiver; the reliable path is a runtime registration (see docs/CONTRACTS.md). -->
+        <!-- MCU ACC on/off from the stock launcher (implicit broadcasts, so exported). Protected: the sender must
+             hold INTERNAL_SYSTEM_WINDOW, a platform signature permission only the stock launcher (system uid)
+             has, so other apps can't fake standby/wake (REQUIREMENTS I2). Background-execution limits
+             (targetSdk >= 26) may block delivery to this manifest receiver; the reliable path is the runtime
+             registration with the same permission (CarModule). -->
         <receiver
             android:name=".car.StockEventsReceiver"
             android:exported="true"
-            tools:ignore="ExportedReceiver">
+            android:permission="android.permission.INTERNAL_SYSTEM_WINDOW">
             <intent-filter>
                 <action android:name="com.unibroad.mcu.wakeUp" />
                 <action android:name="com.unibroad.mcu.enterStandbyMode" />
+            </intent-filter>
+        </receiver>
+
+        <!-- UNTRUSTED INPUT. ZLink (CarPlay) status from a normal app: exported and unprotected, so any app can
+             spoof it. Parse only known string extras, never launch components or act on intents or component
+             names taken from extras, and keep the effects benign and rate limited. -->
+        <receiver
+            android:name=".car.ZlinkEventsReceiver"
+            android:exported="true"
+            tools:ignore="ExportedReceiver">
+            <intent-filter>
                 <action android:name="com.zjinnova.zlink" />
             </intent-filter>
         </receiver>

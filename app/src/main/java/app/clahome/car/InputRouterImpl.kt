@@ -8,6 +8,7 @@ import app.clahome.core.InputContext
 import app.clahome.core.InputEvent
 import app.clahome.core.InputKey
 import app.clahome.core.InputRouter
+import app.clahome.core.OverlayEvent
 import app.clahome.core.Page
 import app.clahome.core.UiAction
 import kotlinx.coroutines.channels.BufferOverflow
@@ -36,7 +37,8 @@ class InputMapper(private val skipIntervalMs: Long = TRACK_SKIP_INTERVAL_MS) {
     private var lastSkipAtMs: Long? = null
 
     fun map(event: InputEvent, context: InputContext): UiAction? {
-        val onHome = context.homeVisible && context.page == Page.HOME
+        // F4's Home mapping is for the music card; with the call card over it the knob works the card instead.
+        val onHome = context.homeVisible && context.page == Page.HOME && !context.callCardShown
         return when (event.key) {
             InputKey.TURN_LEFT, InputKey.TURN_RIGHT -> {
                 if (event.btnState != ButtonState.DOWN || !context.homeVisible) return null
@@ -139,6 +141,13 @@ internal class KeyPolicy(private val mapper: InputMapper = InputMapper()) {
     }
 }
 
+/**
+ * The full call card (ringing or dialing) is on screen: the Phone page shows the call itself instead, and an active
+ * call collapses to a compact, non-modal banner without knob-focusable buttons (the wheel hangs up).
+ */
+internal fun callCardShown(overlay: OverlayEvent?, page: Page): Boolean =
+    overlay is OverlayEvent.Call && overlay.call !is CallState.Active && page != Page.PHONE
+
 internal class InputRouterImpl(private val graph: AppServices) : InputRouter {
 
     private val _actions = MutableSharedFlow<UiAction>(extraBufferCapacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -146,8 +155,8 @@ internal class InputRouterImpl(private val graph: AppServices) : InputRouter {
 
     // For diagnostics and tests; the router itself reads the sources directly when a key arrives.
     override val context: StateFlow<InputContext> by lazy {
-        combine(graph.navigator.page, graph.calls.state, graph.homeVisible) { page, call, visible ->
-            InputContext(page = page, callActive = call.isActive, homeVisible = visible)
+        combine(graph.navigator.page, graph.calls.state, graph.homeVisible, graph.overlays.visible) { page, call, visible, overlay ->
+            InputContext(page = page, callActive = call.isActive, homeVisible = visible, callCardShown = callCardShown(overlay, page))
         }.stateIn(graph.env.scope, SharingStarted.Eagerly, InputContext())
     }
 
@@ -169,8 +178,14 @@ internal class InputRouterImpl(private val graph: AppServices) : InputRouter {
         val call = graph.calls.state.value
         val car = graph.carData.state.value
         val stock = graph.stockLauncher as? StockControl
+        val page = graph.navigator.page.value
         return KeyContext(
-            input = InputContext(page = graph.navigator.page.value, callActive = call.isActive, homeVisible = graph.homeVisible.value),
+            input = InputContext(
+                page = page,
+                callActive = call.isActive,
+                homeVisible = graph.homeVisible.value,
+                callCardShown = callCardShown(graph.overlays.visible.value, page),
+            ),
             call = call,
             screenOff = stock?.screenOff?.value ?: false,
             cameraViewOpen = stock?.cameraViewOpen ?: false,

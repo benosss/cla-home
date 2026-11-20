@@ -5,6 +5,7 @@ import android.media.AudioManager
 import app.clahome.core.AppServices
 import app.clahome.core.ButtonState
 import app.clahome.core.CarState
+import app.clahome.core.Climate
 import app.clahome.core.DrivingState
 import app.clahome.core.Gear
 import app.clahome.core.InputEvent
@@ -91,6 +92,9 @@ object CarRules {
         LightsOn.ENGINE_OFF -> OverlayEvent.Warning(LIGHTS_ID, WarningKind.LIGHTS_ON_PARKED, "Lights are on", "The engine is off")
     }
 
+    /** What the driver controls on the climate panel; the fan counts only in manual mode (AUTO steps it itself). */
+    fun climateControls(c: Climate): Climate = if (c.auto) c.copy(fan = -1) else c
+
     const val TYRE_ID = "tyre"
     const val LIGHTS_ID = "lights"
 }
@@ -163,11 +167,13 @@ internal class CarOverlayProducer(private val graph: AppServices) {
                 }
         }
 
-        // Climate card on every change after the first report (the CAN box re-sends 0x03 on each change).
+        // Climate card when the panel is used (B7): a change of anything the driver sets, after the first report.
+        // In AUTO the system steps the fan by itself; that alone never pops the card over the info column.
         scope.launch {
-            graph.carData.state.map { it.climate }.filterNotNull().distinctUntilChanged().drop(1).collect {
-                overlays.post(OverlayEvent.ClimateFeedback(it))
-            }
+            graph.carData.state.map { it.climate }.filterNotNull()
+                .distinctUntilChanged { a, b -> CarRules.climateControls(a) == CarRules.climateControls(b) }
+                .drop(1)
+                .collect { overlays.post(OverlayEvent.ClimateFeedback(it)) }
         }
 
         // Incoming call while the screen is off: the stock BT service doesn't wake a screen we switched off.

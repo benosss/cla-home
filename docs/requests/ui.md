@@ -41,7 +41,7 @@
 
 - **Status:** 2 and 3 answered by the owner on 2026-11-21 (REQUIREMENTS A12/B12 and B8/G3) and applied at the merge: CarPlay opens while moving (`UiInteractionTest.carPlayOpensWhileMovingLikeWaze`), and the volume pill may overlap the map's right edge. 1 stays open until the owner compares the curves in the car (REQUIREMENTS A3); it is listed in docs/STATUS.md "Owner questions".
 - **What:**
-  1. **Glow:** REQUIREMENTS A3 caps the glow at 35 %, while DESIGN's formula runs 0.42–0.60. The UI keeps DESIGN's speed curve and scales it so it peaks at 0.35 (0.245 parked). Is that the intended reading?
+  1. **Glow (answered 2026-11-21: 39 % cap, applied):** REQUIREMENTS A3 caps the glow at 35 %, while DESIGN's formula runs 0.42–0.60. The UI keeps DESIGN's speed curve and scales it so it peaks at 0.35 (0.245 parked). Is that the intended reading?
   2. **CarPlay while moving:** DESIGN locks every full-screen app tile except Waze, so CarPlay (ZLink) is locked while moving too. CarPlay is itself a driving UI. Should it be allowed like Waze?
   3. **Volume pill:** B8 puts it at the driver's-side right edge, which overlaps the Waze panel for 1.5 s. G3 says nothing covers the map. The UI follows B8. Confirm.
 - **Why:** these are owner decisions; the UI follows the written baseline meanwhile.

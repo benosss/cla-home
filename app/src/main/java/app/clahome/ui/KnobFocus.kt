@@ -12,12 +12,14 @@ import androidx.compose.runtime.staticCompositionLocalOf
 /**
  * Console-knob focus for the current page (REQUIREMENTS F4, other pages): turn = move the selection one
  * item, slide up/down = move one row (a grid's column count, 1 for lists), push = open. Nothing is
- * highlighted until the knob is first used; the first push only shows where the focus is.
+ * highlighted until the knob is first used (unless [initial] says where to start, e.g. Answer on a ringing call);
+ * with nothing highlighted, the first push only shows where the focus is. The UI clears the highlight on a touch and
+ * after a few seconds without the knob ([KNOB_IDLE_CLEAR_MS]).
  * Thread confinement: main thread (composition and the UI's action collector).
  */
 @Stable
-class KnobFocus {
-    var index by mutableIntStateOf(-1)
+class KnobFocus(initial: Int = -1) {
+    var index by mutableIntStateOf(initial)
         private set
     private var count = 0
     private var columns = 1
@@ -74,6 +76,9 @@ class KnobFocus {
 }
 
 internal val LocalKnobFocus = staticCompositionLocalOf { KnobFocus() }
+
+/** The page's knob highlight goes away after this long without a knob turn (F4: no stale selection). */
+internal const val KNOB_IDLE_CLEAR_MS = 8_000L
 
 /** A page declares its focusable actions in display order. */
 @Composable

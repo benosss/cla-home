@@ -43,6 +43,27 @@ class SignInPolicyTest {
         assertEquals(Decision.BLOCK, SignInPolicy.navigation("file:///sdcard/x.html", mainFrame = false))
         assertEquals(Decision.BLOCK, SignInPolicy.navigation("intent://x#Intent;end", mainFrame = false))
         assertEquals("our callback only counts in the main frame", Decision.BLOCK, SignInPolicy.navigation("clahome://callback?code=x&state=s", mainFrame = false))
+        // Frames only from the login's own hosts and its captcha vendors.
+        assertEquals(Decision.ALLOW, SignInPolicy.navigation("https://challenge.spotify.com/c/x", mainFrame = false))
+        assertEquals(Decision.ALLOW, SignInPolicy.navigation("https://newassets.hcaptcha.com/captcha/v1/x", mainFrame = false))
+        assertEquals(Decision.BLOCK, SignInPolicy.navigation("https://evil.example/frame", mainFrame = false))
+        assertEquals(Decision.BLOCK, SignInPolicy.navigation("https://notspotify.com.evil.example/", mainFrame = false))
+    }
+
+    @Test
+    fun aMainFramePostToAnotherHostIsBlockedWhereEveryRequestPasses() {
+        // Form POSTs skip shouldOverrideUrlLoading; shouldInterceptRequest sees them as main-frame requests.
+        assertTrue(SignInPolicy.request("https://accounts.spotify.com/login/password", mainFrame = true))
+        assertFalse(SignInPolicy.request("https://evil.example/collect", mainFrame = true))
+        assertTrue("sub-resources anywhere over HTTPS", SignInPolicy.request("https://www.gstatic.com/recaptcha/x.js", mainFrame = false))
+        assertFalse(SignInPolicy.request("http://accounts.spotify.com/", mainFrame = true))
+    }
+
+    @Test
+    fun anOldSystemWebViewIsRefused() {
+        assertFalse(SignInPolicy.webViewSupported("68.0.3440.91"))
+        assertTrue(SignInPolicy.webViewSupported("119.0.6045.193"))
+        assertTrue("unknown: don't block", SignInPolicy.webViewSupported(null))
     }
 
     @Test

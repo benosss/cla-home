@@ -170,10 +170,13 @@ private fun SmallButton(label: String, focused: Boolean, onClick: () -> Unit) {
     }
 }
 
-/** Trip card cells: label, value (null = not reported, shown as "—"), unit. B6. */
-internal fun tripCells(car: CarState): List<Triple<String, String?, String>> = listOf(
+/**
+ * Trip card cells: label, value (null = not reported, shown as "—"), unit. B6. Average fuel only appears once a CAN
+ * box reports it: this car's never does (docs/car-data.md), and a permanent "—" says nothing.
+ */
+internal fun tripCells(car: CarState): List<Triple<String, String?, String>> = listOfNotNull(
     Triple("Range", car.rangeKm?.takeIf { it > 0 }?.toString(), "km"),
-    Triple("Average fuel", car.fuelL100?.let { String.format(Locale.UK, "%.1f", it) }, "L/100 km"),
+    car.fuelL100?.let { Triple("Average fuel", String.format(Locale.UK, "%.1f", it), "L/100 km") },
     Triple("Average speed", car.avgSpeedKmh?.toString(), "km/h"),
     Triple("Odometer", Format.number(car.odometerKm), "km"),
     Triple("Outside", car.outsideTempC?.let { String.format(Locale.UK, "%.1f", it) }, "°C"),
@@ -200,6 +203,8 @@ private fun TripCard(car: CarState, modifier: Modifier) {
                             }
                         }
                     }
+                    // A short last row keeps the three-column grid.
+                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }

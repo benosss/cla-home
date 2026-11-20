@@ -11,7 +11,7 @@ import kotlin.random.Random
 
 class NtfyPolicyTest {
 
-    private val topic = "test_topic_0123456789abcdefXYZ-" // fake: never the real one
+    private val topic = "test_topic_0123456789abcdefXYZ-_" // fake (32 chars): never the real one
     private val now = 1_800_000_000L
 
     private fun msg(id: String? = "abc123", time: Long? = now - 60, message: String? = "10 Downing Street, London", t: String? = topic) =
@@ -62,12 +62,25 @@ class NtfyPolicyTest {
         assertTrue(NtfyProtocol.isValidTopic(topic))
         assertFalse(NtfyProtocol.isValidTopic(""))
         assertFalse(NtfyProtocol.isValidTopic("short"))
+        // C6: exactly 32 characters.
+        assertFalse(NtfyProtocol.isValidTopic(topic.dropLast(1)))
+        assertFalse(NtfyProtocol.isValidTopic(topic + "x"))
         assertFalse(NtfyProtocol.isValidTopic("has/slash/0123456789abcdefghij"))
         val url = NtfyProtocol.subscribeUrl("https://ntfy.sh/".toHttpUrl(), topic)
         assertEquals("/$topic/json", url.encodedPath)
         assertEquals("30m", url.queryParameter("since"))
         assertEquals("https", url.scheme)
         assertEquals("https://ntfy.sh/$topic", NtfyProtocol.publishUrl(NtfyProtocol.DEFAULT_BASE, topic))
+    }
+
+    @Test
+    fun anythingOlderThanTheNewestAcceptedRouteIsAReplayEvenIfItsIdWasForgotten() {
+        val e = NtfyEvent(id = "evicted1", time = now - 120, event = NtfyProtocol.EVENT_MESSAGE, topic = topic, message = "Abbey Road")
+        assertTrue(MessagePolicy.evaluate(e, topic, now, watermarkSec = null) { false } is Verdict.Accept)
+        val replay = MessagePolicy.evaluate(e, topic, now, watermarkSec = now - 60) { false }
+        assertEquals(Rejection.DUPLICATE, (replay as Verdict.Reject).why)
+        // Same second as the watermark, different id: a second real share, accepted.
+        assertTrue(MessagePolicy.evaluate(e.copy(time = now - 60), topic, now, watermarkSec = now - 60) { false } is Verdict.Accept)
     }
 
     @Test
@@ -100,11 +113,12 @@ class NtfyPolicyTest {
         // A new process sees the same ids (only ids and times are stored, no content).
         val b = SeenIds(persistence)
         assertTrue(b.contains("m1"))
-        assertEquals("m1:${now - 60}", stored)
+        assertEquals("w=${now - 60};m1:${now - 60}", stored)
+        assertEquals(now - 60, b.watermarkSec)
         repeat(SeenIds.MAX_ENTRIES + 10) { b.add("id$it", now, now) }
         assertFalse(b.contains("id0"))
         assertTrue(b.contains("id${SeenIds.MAX_ENTRIES + 9}"))
-        // Junk in storage is ignored.
+        // The old format (no watermark) still loads; junk in storage is ignored.
         stored = "bad entry,:,x:y,ok:5"
         val c = SeenIds(persistence)
         assertTrue(c.contains("ok"))

@@ -11,7 +11,6 @@ import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.provider.Settings
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -23,7 +22,6 @@ import app.clahome.core.Doors
 import app.clahome.core.DrivingState
 import app.clahome.core.Gear
 import app.clahome.core.Maneuver
-import app.clahome.core.MediaColors
 import app.clahome.core.NextTurn
 import app.clahome.core.OverlayEvent
 import app.clahome.core.Packages
@@ -38,6 +36,7 @@ import app.clahome.core.Samples
 import app.clahome.core.SharedRoute
 import app.clahome.core.UiAction
 import app.clahome.core.WarningKind
+import app.clahome.media.ArtColors
 import app.clahome.ui.theme.LocalAnimate
 import app.clahome.ui.theme.LocalWallClock
 import com.github.takahirom.roborazzi.captureRoboImage
@@ -78,7 +77,8 @@ class ScreenshotTest {
             artist = "Tidewater",
             album = "Low Tide Radio",
             art = oceanArt(),
-            colors = MediaColors(c1 = Color(0xFF0E7490), c2 = Color(0xFF1E3A8A)),
+            // Through the real clamps: a dark card tint and a glow bright enough to see (A3, D2).
+            colors = ArtColors.fromSwatches(0xFF0E7490.toInt(), 0xFF1E3A8A.toInt()),
             positionUpdatedAtMs = fake.now,
             queue = listOf(QueueItem("Harbour Lights", "Tidewater"), QueueItem("Northbound", "Tidewater"), QueueItem("Salt Air", "Coastline")),
         )
@@ -115,6 +115,13 @@ class ScreenshotTest {
     // ---- Home ----
 
     @Test fun home() = shoot("home")
+
+    @Test
+    fun homeParkedEngineOff() {
+        // What this car really reports parked with the engine off: no fuel at all, range 0 ("—"), no trip yet.
+        fake.withCar(Samples.carParked.copy(outsideTempC = 26f, fuelL100 = null, rangeKm = null, avgSpeedKmh = null, tripTimeMin = 0))
+        shoot("home_engine_off")
+    }
 
     @Test
     fun homeNight() {
@@ -212,6 +219,13 @@ class ScreenshotTest {
     }
 
     @Test
+    fun phoneWhileMoving() {
+        // A12: the stock phone screen (dialpad, contacts) opens when parked or during a call; labelled call buttons.
+        fake.drivingState.value = DrivingState(speedKmh = 40, moving = true)
+        shoot("phone_moving", Page.PHONE)
+    }
+
+    @Test
     fun phoneIncomingCallWithKnobFocus() {
         fake.call.value = Samples.incomingCall
         fake.overlays.post(OverlayEvent.Call(Samples.incomingCall))
@@ -288,6 +302,13 @@ class ScreenshotTest {
         render(Page.SETTINGS)
         compose.onNodeWithText("Show setup code").performClick()
         capture("settings_setup_code")
+    }
+
+    @Test
+    fun settingsWhileMoving() {
+        // A12: the rows that open the full-screen stock settings, the Waze strategy and the allowance lock.
+        fake.drivingState.value = DrivingState(speedKmh = 48, moving = true, speedSource = app.clahome.core.SpeedSource.CAN)
+        shoot("settings_moving", Page.SETTINGS)
     }
 
     @Test

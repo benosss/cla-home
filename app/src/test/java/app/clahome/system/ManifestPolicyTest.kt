@@ -28,6 +28,25 @@ class ManifestPolicyTest {
     private val signatureOnly = setOf(
         "android.permission.INJECT_EVENTS",
         "android.permission.INTERNAL_SYSTEM_WINDOW",
+        // signature|preinstalled|appop|pre23|development: the platform certificate grants it, no whitelist entry.
+        "android.permission.SYSTEM_ALERT_WINDOW",
+    )
+
+    /** Normal, dangerous (granted at deploy time) and our own permissions: never privileged, never whitelisted. */
+    private val notPrivileged = setOf(
+        "android.permission.RECORD_AUDIO",
+        "android.permission.READ_PHONE_STATE",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.INTERNET",
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.ACCESS_WIFI_STATE",
+        "android.permission.RECEIVE_BOOT_COMPLETED",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.BLUETOOTH",
+        // androidx.core's signature permission for RECEIVER_NOT_EXPORTED below API 33, declared by our own package.
+        "app.clahome.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
     )
 
     private fun parse(path: String): Element {
@@ -43,6 +62,16 @@ class ManifestPolicyTest {
 
     private val manifest by lazy { parse("src/main/AndroidManifest.xml") }
 
+    /**
+     * The merged manifests, which also carry what libraries add. The debug one exists whenever these tests run
+     * (processDebugMainManifest runs first); the release one once a release build has run.
+     */
+    private val mergedManifests: List<File> by lazy {
+        listOf("debug/processDebugMainManifest", "release/processReleaseMainManifest")
+            .map { File("build/intermediates/merged_manifest/$it/AndroidManifest.xml") }
+            .filter { it.isFile }
+    }
+
     @Test
     fun privappWhitelistMatchesPrivilegedPermissionsExactly() {
         val requested = manifest.children("uses-permission").map { it.getAttributeNS(android, "name") }.toSet()
@@ -55,6 +84,25 @@ class ManifestPolicyTest {
             .single().also { assertEquals("app.clahome", it.getAttribute("package")) }
             .children("permission").map { it.getAttribute("name") }.toSet()
         assertEquals(requested.filter { it in privileged }.toSet(), whitelist)
+    }
+
+    /**
+     * The dangerous direction (H6, H8): a privileged permission requested by the APK but missing from the whitelist
+     * makes an enforcing Android 9 throw in system_server at every boot. Every permission in the MERGED manifest
+     * (libraries included) must be classified here; a privileged one must be whitelisted. An unknown one fails, so
+     * a library bump that adds a permission can't ship unreviewed.
+     */
+    @Test
+    fun mergedManifestPermissionsAreAllClassifiedAndPrivilegedOnesWhitelisted() {
+        assertTrue("no merged manifest found (cwd ${File(".").absolutePath})", mergedManifests.isNotEmpty())
+        val whitelist = parse("../deploy/privapp-permissions-clahome.xml").children("permission").map { it.getAttribute("name") }.toSet()
+        for (file in mergedManifests) {
+            val requested = parse(file.path).children("uses-permission").map { it.getAttributeNS(android, "name") }.toSet()
+            val unknown = requested - privileged - signatureOnly - notPrivileged
+            assertTrue("${file.path}: unclassified permissions $unknown (classify them in this test and docs/PERMISSIONS.md)", unknown.isEmpty())
+            val missing = requested.filter { it in privileged } - whitelist
+            assertTrue("${file.path}: privileged permissions missing from the privapp whitelist: $missing", missing.isEmpty())
+        }
     }
 
     @Test
@@ -76,7 +124,10 @@ class ManifestPolicyTest {
         val components = listOf("activity", "service", "receiver", "provider").flatMap { manifest.children(it) }
         val exported = components.filter { it.getAttributeNS(android, "exported") == "true" }
             .map { it.getAttributeNS(android, "name") }.toSet()
-        assertEquals(setOf(".HomeActivity", ".car.StockEventsReceiver"), exported)
+        assertEquals(setOf(".HomeActivity", ".car.StockEventsReceiver", ".car.ZlinkEventsReceiver"), exported)
+        // The MCU ACC broadcasts only from senders with a platform signature permission (the stock launcher), I2.
+        val mcu = manifest.children("receiver").single { it.getAttributeNS(android, "name") == ".car.StockEventsReceiver" }
+        assertEquals("android.permission.INTERNAL_SYSTEM_WINDOW", mcu.getAttributeNS(android, "permission"))
         // Nothing relies on the implicit export of an intent filter.
         components.filter { it.getElementsByTagName("intent-filter").length > 0 }.forEach {
             assertFalse("${it.getAttributeNS(android, "name")} must declare android:exported", it.getAttributeNS(android, "exported").isEmpty())

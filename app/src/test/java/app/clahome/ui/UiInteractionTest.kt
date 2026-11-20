@@ -312,8 +312,14 @@ class UiInteractionTest {
         for (p in listOf(Page.MEDIA, Page.PHONE, Page.CAR, Page.APPS, Page.SETTINGS, Page.SPOTIFY_SIGN_IN)) {
             compose.runOnIdle { fake.navigator.navigate(p) }
             compose.waitForIdle()
-            compose.onNodeWithText("300 m").assertExists()
+            compose.onNodeWithText("300 m", substring = true).assertExists()
         }
+        // The chip goes back to the map (C3).
+        compose.runOnIdle { fake.navigator.navigate(Page.CAR) }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Show the map").performClick()
+        compose.waitForIdle()
+        assertEquals(Page.HOME, fake.navigator.page.value)
     }
 
     @Test
@@ -321,7 +327,8 @@ class UiInteractionTest {
         fake.call.value = CallState.Active("Alex Morgan", null, sinceMs = fake.now - 95_000)
         show(Page.PHONE)
         compose.onNodeWithText("On call · 1:35").assertExists()
-        compose.onNodeWithText("Hang up").assertDoesNotExist()
+        // Labelled, never colour alone (the page shows the call itself instead of the banner).
+        compose.onNodeWithText("Hang up").assertExists()
         knob(UiAction.FocusNext, UiAction.Activate)
         assertEquals(1, fake.hungUp)
     }

@@ -1,0 +1,5 @@
+# CLA Home: boot animation off (docs/REQUIREMENTS.md H7 / K3). Installed by deploy/bootanim-off.sh to
+# /system/etc/init/clahome-bootanim.rc; deploy/bootanim-restore.sh deletes it. Nothing else on the system changes.
+# AOSP 9's bootanimation exits at start when this property is 1; early-init runs long before it starts.
+on early-init
+    setprop debug.sf.nobootanimation 1

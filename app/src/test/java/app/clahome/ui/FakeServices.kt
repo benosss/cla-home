@@ -96,7 +96,7 @@ internal class FakeServices(context: Context) : AppServices {
     override val homeVisible = MutableStateFlow(true)
 
     val car = MutableStateFlow(Samples.carParked)
-    val drivingState = MutableStateFlow(DrivingState(speedKmh = 0, moving = false, night = false))
+    val drivingState = MutableStateFlow(DrivingState(speedKmh = 0, moving = false, night = false, speedSource = app.clahome.core.SpeedSource.CAN))
     val mediaState = MutableStateFlow<MediaState?>(Samples.media.copy(art = sampleArt(), positionUpdatedAtMs = now))
     val call = MutableStateFlow<CallState>(CallState.Idle)
     val recentCalls = MutableStateFlow(

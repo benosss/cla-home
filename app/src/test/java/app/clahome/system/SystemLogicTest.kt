@@ -132,4 +132,18 @@ class SystemLogicTest {
         assertEquals(Maneuver.ARRIVE, NextTurnParser.parse("You will arrive", "200 m", 0)!!.maneuver)
         assertNull(NextTurnParser.parse("Waze", "Drive safely", 0))
     }
+
+    @Test
+    fun motorwayExitsTakeTheirSideAndABareExitIsNeverARightTurn() {
+        // UK motorway exits are on the left (C3): the side comes from the text.
+        assertEquals(Maneuver.SLIGHT_LEFT, NextTurnParser.maneuver("Exit left"))
+        assertEquals(Maneuver.SLIGHT_LEFT, NextTurnParser.maneuver("Take the exit on the left"))
+        assertEquals(Maneuver.SLIGHT_LEFT, NextTurnParser.maneuver("Keep left to take the exit"))
+        assertEquals(Maneuver.SLIGHT_RIGHT, NextTurnParser.maneuver("Exit right onto I-95"))
+        assertEquals(Maneuver.EXIT, NextTurnParser.maneuver("Take exit 12"))
+        assertEquals("a roundabout exit is still the roundabout", Maneuver.ROUNDABOUT, NextTurnParser.maneuver("At the roundabout, take the 2nd exit"))
+        assertEquals(app.clahome.ui.theme.Icons.ExitLeft, app.clahome.ui.components.maneuverIcon(Maneuver.EXIT))
+        assertEquals(app.clahome.ui.theme.Icons.SlightLeft, app.clahome.ui.components.maneuverIcon(Maneuver.SLIGHT_LEFT))
+        assertTrue(app.clahome.ui.components.maneuverIcon(Maneuver.EXIT) != app.clahome.ui.theme.Icons.TurnRight)
+    }
 }

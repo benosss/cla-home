@@ -38,6 +38,16 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -62,16 +72,19 @@ import app.clahome.core.Packages
 import app.clahome.core.Page
 import app.clahome.core.SendToCarRelay
 import app.clahome.core.SharedRoute
+import app.clahome.core.StockHooks
 import app.clahome.core.UiAction
 import app.clahome.ui.components.BlobBackground
 import app.clahome.ui.components.ClaCard
 import app.clahome.ui.components.IconTile
+import app.clahome.ui.components.LocalNextTurnClick
 import app.clahome.ui.home.HomeActions
 import app.clahome.ui.home.HomeModel
 import app.clahome.ui.home.HomePage
 import app.clahome.ui.overlay.OverlayActions
 import app.clahome.ui.overlay.OverlayButton
 import app.clahome.ui.overlay.OverlayLayer
+import app.clahome.ui.overlay.initialOverlayFocus
 import app.clahome.ui.overlay.overlayButtons
 import app.clahome.ui.overlay.overlayFor
 import app.clahome.ui.pages.AppTile
@@ -127,8 +140,11 @@ object UiModule {
         val queued by graph.overlays.visible.collectAsStateWithLifecycle()
         val overlay = overlayFor(queued, page)
         val focus = remember(page) { KnobFocus() }
-        // A fresh focus for every overlay (and for a ringing call turning into an active one).
-        val overlayFocus = remember(overlay?.key, overlayButtons(overlay)) { KnobFocus() }
+        // A fresh focus for every overlay (and for a ringing call turning into an active one), on Answer when ringing.
+        val overlayFocus = remember(overlay?.key, overlayButtons(overlay)) { KnobFocus(initialOverlayFocus(overlay)) }
+        // The stock MCU backlight-off (B14) leaves Android interactive: pause the glow and visualiser ourselves (J2).
+        val hooks = graph.stockLauncher as? StockHooks
+        val screenOff by (hooks?.screenOff ?: NOT_OFF).collectAsStateWithLifecycle()
         val ui = remember { UiState() }
         val clock = graph.env.clock
         // 2 Hz is plenty for a 4 px progress bar and the call timer; readers are draw code and derived states.
@@ -140,14 +156,22 @@ object UiModule {
 
         BindOverlayFocus(overlayFocus, overlay, overlayActions)
         KnobActions(graph, focus, overlayFocus, overlay)
+        ClearKnobFocusWhenIdle(focus)
         VisualizerLease(graph, on = media != null && (page == Page.HOME || page == Page.MEDIA))
         SetupCodeTimeout(ui, page, moving)
 
-        CompositionLocalProvider(LocalInk provides if (night) Ink.Night else Ink.Day) {
-            Box(Modifier.fillMaxSize().background(Tokens.Background)) {
-                BlobBackground(media?.colors ?: MediaColors.Neutral, speed, night, active = !stock.standby)
+        val toHome = remember(graph) { { graph.navigator.navigate(Page.HOME) } }
+        CompositionLocalProvider(LocalInk provides if (night) Ink.Night else Ink.Day, LocalNextTurnClick provides toHome) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Tokens.Background)
+                    // A touch anywhere ends the knob highlight on the page (F4); the touch itself goes on as usual.
+                    .clearFocusOnTouch(focus),
+            ) {
+                BlobBackground(media?.colors ?: MediaColors.Neutral, speed, night, active = !stock.standby && !screenOff)
                 Rail(page, onSelect = graph.navigator::navigate, onHomeLongPress = graph.stockLauncher::closeScreen)
-                WazePanel(graph, onHome = page == Page.HOME)
+                WazePanel(graph, onHome = page == Page.HOME, night = night)
                 AnimatedContent(
                     targetState = page,
                     transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(200)) },
@@ -300,13 +324,15 @@ private fun PageContent(graph: AppServices, page: Page, now: State<Long>, drivin
             val publishUrl = remember(relay.state) { graph.sendToCar.publishUrl() }
             // Collected only while Settings is on screen: the provider reads the stats every 5 min while collected.
             val dataUsage by graph.dataUsage.state.collectAsStateWithLifecycle()
+            // The stock settings open full screen with long lists and Wi-Fi/Bluetooth keyboards: parked only (A12).
             val rows = listOf(
-                SettingsRow("Sound", "Bass, treble and balance (Mercedes settings)", Icons.Sliders, stock::openSettings),
-                SettingsRow("Brightness", "Screen brightness (Mercedes settings)", Icons.Brightness, stock::openSettings),
-                SettingsRow("Screen off", "Tap the screen to wake it", Icons.Power, stock::closeScreen),
+                SettingsRow("Sound", "Bass, treble and balance (Mercedes settings)", Icons.Sliders, lockedWhileMoving = true, onClick = stock::openSettings),
+                SettingsRow("Brightness", "Screen brightness (Mercedes settings)", Icons.Brightness, lockedWhileMoving = true, onClick = stock::openSettings),
+                SettingsRow("Screen off", "Tap the screen to wake it", Icons.Power, onClick = stock::closeScreen),
                 SettingsRow("Spotify account", if (graph.spotify.isConfigured) "Sign in for handoff" else "Not set up", Icons.Spotify) { graph.navigator.navigate(Page.SPOTIFY_SIGN_IN) },
-                SettingsRow("Mercedes system settings", "The stock settings", Icons.Car, stock::openSettings),
+                SettingsRow("Mercedes system settings", "The stock settings", Icons.Car, lockedWhileMoving = true, onClick = stock::openSettings),
             )
+            val stockProblem by ((stock as? StockHooks)?.stockServiceProblem ?: NO_PROBLEM).collectAsStateWithLifecycle()
             SettingsPage(
                 rows,
                 SettingsModel(
@@ -314,12 +340,16 @@ private fun PageContent(graph: AppServices, page: Page, now: State<Long>, drivin
                     SendToCarModel(relay, publishUrl, lastRoute, ui.setupCodeRevealed, moving),
                     turn,
                     dataUsage,
+                    moving = moving,
+                    speedSource = drivingState.value.speedSource,
+                    stockProblem = stockProblem,
                 ),
                 SettingsActions(
-                    onWazeStrategy = graph.waze::setPreferredStrategy,
+                    // Switching strategy tears down and relaunches Waze mid-route: parked only (A12).
+                    onWazeStrategy = { if (!moving) graph.waze.setPreferredStrategy(it) },
                     revealSetupCode = { if (!moving) ui.setupCodeRevealed = true },
                     hideSetupCode = { ui.setupCodeRevealed = false },
-                    setDataLimit = graph.dataUsage::setMonthlyLimit,
+                    setDataLimit = { if (!moving) graph.dataUsage.setMonthlyLimit(it) },
                 ),
             )
         }
@@ -472,13 +502,14 @@ private fun railIcon(p: Page) = when (p) {
  * panel comes back (the layout doesn't move, so a position callback alone wouldn't).
  */
 @Composable
-private fun WazePanel(graph: AppServices, onHome: Boolean) {
+private fun WazePanel(graph: AppServices, onHome: Boolean, night: Boolean) {
     val context = LocalContext.current
     val visible by graph.homeVisible.collectAsStateWithLifecycle()
     val shown = onHome && visible
     val view = remember { graph.waze.createPanelView(context) }
     var bounds by remember { mutableStateOf<Rect?>(null) }
     LaunchedEffect(shown, bounds) { graph.waze.setPanelBounds(if (shown) bounds else null) }
+    LaunchedEffect(night) { graph.waze.setNightMode(night) }
     DisposableEffect(Unit) { onDispose { graph.waze.setPanelBounds(null) } }
     val shape = RoundedCornerShape(28.px)
     Box(
@@ -499,6 +530,22 @@ private fun WazePanel(graph: AppServices, onHome: Boolean) {
                 },
             update = { it.visibility = if (shown) View.VISIBLE else View.INVISIBLE },
         )
+        // API 28: the ActivityView's SurfaceView ignores clipping and outlines, so its corners are square. Masks in
+        // the background colour, drawn by the window above the surface, round them like every other card.
+        if (onHome) {
+            Box(
+                Modifier.fillMaxSize().drawBehind {
+                    val r = 28f // physical px, like the rest of the layout
+                    val outside = Path().apply {
+                        fillType = PathFillType.EvenOdd
+                        addRect(androidx.compose.ui.geometry.Rect(Offset.Zero, size))
+                        addRoundRect(RoundRect(androidx.compose.ui.geometry.Rect(Offset.Zero, size), CornerRadius(r)))
+                    }
+                    drawPath(outside, Tokens.Background)
+                    drawRoundRect(Tokens.CardBorder, cornerRadius = CornerRadius(r), style = Stroke(1f))
+                },
+            )
+        }
     }
 }
 
@@ -515,6 +562,31 @@ private fun BindOverlayFocus(focus: KnobFocus, overlay: OverlayEvent?, a: Overla
                 OverlayButton.DISMISS -> latest?.let { a.dismiss(it.key) }
                 null -> Unit
             }
+        }
+    }
+}
+
+private val NOT_OFF = kotlinx.coroutines.flow.MutableStateFlow(false)
+private val NO_PROBLEM = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
+/** Clears the page's knob highlight [KNOB_IDLE_CLEAR_MS] after the last knob move (not in screenshot tests). */
+@Composable
+private fun ClearKnobFocusWhenIdle(focus: KnobFocus) {
+    val animate = LocalAnimate.current
+    val index = focus.index
+    LaunchedEffect(focus, index, animate) {
+        if (!animate || index < 0) return@LaunchedEffect
+        delay(KNOB_IDLE_CLEAR_MS)
+        focus.clear()
+    }
+}
+
+/** Observes every touch-down (without consuming it) and clears [focus]. */
+private fun Modifier.clearFocusOnTouch(focus: KnobFocus): Modifier = pointerInput(focus) {
+    awaitPointerEventScope {
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            if (event.type == PointerEventType.Press) focus.clear()
         }
     }
 }

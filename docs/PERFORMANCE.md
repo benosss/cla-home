@@ -13,7 +13,7 @@ What was checked at the merge of the audited areas (2026-11-21), what each area 
 | BT audio | A second tag-filtered `logcat` child (BT module tag only). Idle without BT traffic; stopped in MCU standby. |
 | Network | Weather once per 30 min while visible. The Spotify handoff runs on triggers only. One ntfy.sh stream, held only while the screen is on, the unit is awake and a network is up. SIM data usage is read every 5 min, only while Settings is shown. |
 | Memory (J4) | Album art ≤ 512 px. Queue art 96 px in a 16-entry LRU. Launcher icons 96×96. One 64×64 blob mask. The QR is encoded once per reveal. |
-| APK (J4) | Release APK 2,450,004 bytes (`classes.dex` 2,201,760; `resources.arsc` 126,004). ARM ABIs only. R8 on, with `Log.d/v` stripped. |
+| APK (J4) | Release APK 2,499,156 bytes, budget 4 MiB enforced by the build (`classes.dex` 2,201,760; `resources.arsc` 126,004). ARM ABIs only. R8 on, with `Log.d/v` stripped. |
 | Pausing | Animation, visualiser, tickers, weather refresh, connectivity callbacks and the relay stream stop when Home is hidden, the screen is off or the unit is in standby (whichever applies). |
 
 ## Startup (target: first Home frame < 1.5 s after activity start)
@@ -40,9 +40,9 @@ What was checked at the merge of the audited areas (2026-11-21), what each area 
 - **The image:** API 28 has no `RenderEffect`. One 64×64 radial-gradient alpha mask is made once, then drawn three times per frame, scaled with bilinear filtering and tinted with `ColorFilter.tint(SrcIn)`. That is three textured quads per frame.
 - **The loop:** the phase is a `mutableFloatStateOf` advanced in a `withFrameNanos` loop and read only in draw. The speed is a `State` read in draw. The offsets go into one remembered `FloatArray(6)`, so there are no per-frame allocations.
 - **New in the audit:** the blobs draw in their own `graphicsLayer`, so a frame re-records only that layer, not the whole screen.
-- **Glow and motion:** they come from `core/MediaMotion.kt` (glow 0.245 parked to 0.35, 0.15 at night), and never stop while driving (A4).
-- **Colours:** the 1.5 s crossfade (`animateColorAsState`) is read in `drawWithCache`; the tint filters are rebuilt only while the colours change.
-- **When it runs:** the loop runs inside `repeatOnLifecycle(STARTED)` and only while not in MCU standby.
+- **Glow and motion:** they come from `core/MediaMotion.kt` (glow 0.273 parked to 0.39, the owner's A3 cap; 0.15 at night), and never stop while driving (A4).
+- **Colours:** the blobs use the song's glow colours (`MediaColors.glow1/glow2`, hue kept, HSV value 0.6-0.85), not the darkened card tint, so the glow is visible. The 1.5 s crossfade (`animateColorAsState`) is read in `drawWithCache`; the tint filters are rebuilt only while the colours change.
+- **When it runs:** the loop runs inside `repeatOnLifecycle(STARTED)` and only while not in MCU standby and not switched off with `main_close_screen` (added after the review: the MCU backlight-off leaves Android interactive, so the loop used to run on a dark screen).
 
 ### Visualiser bars and progress (`ui/components/Components.kt`)
 
@@ -74,11 +74,26 @@ What was checked at the merge of the audited areas (2026-11-21), what each area 
 - **The process:**
 
   ```
-  /system/bin/logcat -b main -v time -s listenlogread:D com.touchus.benchilauncher.MainService:D driverlog_canbox:D com.backaudio.android.driver.bluetooth.BluetoothProtocolAnalyzer2:D
+  /system/bin/logcat -b main -v time -v uid -s listenlogread:D com.touchus.benchilauncher.MainService:D driverlog_canbox:D com.backaudio.android.driver.bluetooth.BluetoothProtocolAnalyzer2:D
   ```
 
-  logd applies the tag filter, so the noisy `driverlog`/`MCUParse` lines and the duplicate `CanboxParse` copy of every frame never reach us.
-- **Start-up:** state is seeded from a `-t 600` dump, then the reader follows with `-T 1`. Seeded lines update state but never produce key events or start calls.
+  **Corrected after the expert review (2026-11-21):** on Android 9, logd filters only by buffer (and pid); the `-s`
+  tag rules run inside the logcat process. So logcat itself reads the whole main buffer: in `raw-can-bt-session.log`
+  only 1,392 of 7,050 lines (20 %) are in our tags, and `MCUParse`/`driverlog` alone are 4,322 lines in 320 s
+  (about 22 lines/s overall). Our process still only sees the ~4 filtered lines/s, but the logcat child wakes for
+  every main-buffer entry. Still small; measure it on the unit (`top -p <logcat pid>`, docs below).
+  `-v uid` adds the writer's uid, which the pipeline checks so other apps can't forge stock lines (I2).
+  Not done yet (DEVICE-VERIFY first): following with `--pid=<stock pid>` so logd drops other processes server-side.
+  The BT analyzer tag may be logged by a different process than the CAN lines (the pipeline already excludes it from
+  the stock-pid tracking), so a pid filter could silently lose the BT lines; check with
+  `logcat -v uid -s com.backaudio.android.driver.bluetooth.BluetoothProtocolAnalyzer2:D` on the unit.
+- **Start-up:** state is seeded from a `-t 5000` dump (`-t` counts buffer lines before the tag filter, so 5000 gives
+  roughly the last few minutes of stock lines; 600 gave about one minute, too little to catch the 0x01/0x06 frames,
+  which are sent only on change). Seeded lines update state, show as stale until the first live line, never mark the
+  source healthy, never produce key events or start calls, and rebuild the ACC/standby state.
+- **Following and restarts:** the follower starts from the last seeded line's timestamp (`-T '<time>'`), and after a
+  logcat restart from the last line it delivered, so the gap is replayed instead of lost. Lines more than 2 s behind
+  the wall clock are state-only (a key pressed while logcat was down never acts seconds later).
 - **Reading:**
   - A blocking `readLine()` on one IO thread, so nothing runs while there is no output.
   - **Fixed at the merge:** a sibling coroutine destroys the process as soon as the reader is cancelled. Before, a cancelled reader lingered until the next log line.
@@ -86,7 +101,8 @@ What was checked at the merge of the audited areas (2026-11-21), what each area 
 - **Parsing:** no regex on the hot path; hand-written hex decoding and the stock checksum.
 - **Flows:** bounded `SharedFlow` buffers (DROP_OLDEST). The phonebook is capped at 3,000 entries, and the unknown-frame log at 16 types (once each).
 - **Health:**
-  - A 5 s watchdog marks the source STALE after 15 s without frames.
+  - A 5 s watchdog marks the source STALE after 15 s without frames. Stale CAN speed no longer counts for "moving"
+    (GPS takes over, or the lockouts hold their last state).
   - Frames/s is a windowed rate.
   - Both show in Settings → About and diagnostics.
 - **Expected load:**
@@ -106,8 +122,14 @@ What was checked at the merge of the audited areas (2026-11-21), what each area 
   - Created on its own `HandlerThread`; capture size ≤ 512, rate ≤ 25 Hz.
   - One 25 Hz frame loop owns the output.
   - The arbiter switches between real and synthetic with hysteresis, so there are no more 3 s blank re-probes every 5 minutes.
-  - It exists only while a visualiser is on screen, Home is visible and the unit is awake. It is released in `finally`, including on cancellation.
-- **BT audio:** a tag-filtered `logcat -b main -T <n>` follower for the BT module's tag. It is idle without BT traffic and stopped in standby.
+  - It exists only while a visualiser is on screen, Home is visible, the unit is awake and the screen is not switched
+    off with `main_close_screen` (the MCU backlight-off leaves Android interactive; added after the review, like the
+    blob loop). It is released in `finally`, including on cancellation.
+- **BT audio:** a second `logcat -b main -v time -v uid -T <n> -s <BT tag>` follower. **Corrected after the expert
+  review:** like the car reader, the tag filter runs in the logcat process, so this child also wakes for every
+  main-buffer entry (about 22 lines/s on this car), not "idle without BT traffic". It is stopped in standby. Merging it
+  into the car pipeline (one logcat, the BT lines shared through a small-replay SharedFlow) is the planned next step;
+  it needs a new core contract and was deferred from the review fixes.
 
 ## Network
 
@@ -135,9 +157,12 @@ What was checked at the merge of the audited areas (2026-11-21), what each area 
 
 ## APK size and R8
 
-- **Release APK: 2,450,004 bytes** (`ClaHome-release.apk`, platform-signed, v2 + v3).
-  - `classes.dex` is 2,201,760 bytes and `resources.arsc` 126,004.
-  - Up from 2,081,308 at integration: zxing core (the setup QR) plus the audited features (relay, BT audio, data usage, Connect picker, scheduler).
+- **Release APK: 2,499,156 bytes** (`ClaHome-release.apk`, platform-signed, v2 + v3), after the expert review fixes.
+  - `classes.dex` is 2,244,588 bytes and `resources.arsc` 126,004.
+  - Up from 2,450,004 at the merge (the review fixes: speed fusion, crash guard, overlay window, parked-only guard,
+    log origin and resume) and 2,081,308 at integration (zxing core for the setup QR, the audited features).
+  - **Checked by the build (J4):** `signReleaseWithPlatformKey` fails if the signed APK exceeds 4 MiB (4,194,304
+    bytes) and prints the size every time.
 - **Removed at integration and still out:**
   - `androidx.security:security-crypto` and Tink.
   - The x86 copies of `libandroidx.graphics.path.so` (`abiFilters arm64-v8a, armeabi-v7a`).

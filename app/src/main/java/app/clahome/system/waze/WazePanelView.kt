@@ -7,6 +7,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
 import android.util.TypedValue
+import android.view.Display
 import android.view.Gravity
 import android.content.Intent
 import android.view.View
@@ -14,6 +15,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import app.clahome.R
+import app.clahome.core.Packages
 import app.clahome.core.WazeStrategy
 
 /**
@@ -22,6 +24,12 @@ import app.clahome.core.WazeStrategy
  *
  * The ActivityView survives page changes and Home being hidden (its surface comes and goes with visibility,
  * the virtual display and Waze stay), so switching pages never relaunches Waze.
+ *
+ * ActivityView's "started" only means startActivity didn't throw: Android 9 silently drops the launch display when
+ * it can't place Waze there, and Waze then opens full screen over Home. So every start is verified against the
+ * activity stacks ([Hidden.displaysWithPackage]); Waze on the main display fails the strategy (C2 falls back), and
+ * while the panel is shown Waze is re-sent to the panel whenever it isn't on our display (back from full screen,
+ * or its process died).
  */
 @SuppressLint("ViewConstructor")
 internal class WazePanelView(context: Context, private val host: WazeHostImpl) : FrameLayout(context) {
@@ -31,6 +39,8 @@ internal class WazePanelView(context: Context, private val host: WazeHostImpl) :
     private var wazeStarted = false
     private var startAttempts = 0
     private var lastRelaunchAtMs = 0L
+    private var verifyAttempts = 0
+    private var night = false
 
     private val tryStart = object : Runnable {
         override fun run() {
@@ -41,7 +51,9 @@ internal class WazePanelView(context: Context, private val host: WazeHostImpl) :
             when (result) {
                 Hidden.StartResult.STARTED -> {
                     wazeStarted = true
-                    host.onStrategyWorked(WazeStrategy.ACTIVITY_VIEW)
+                    verifyAttempts = 0
+                    removeCallbacks(verifyLanding)
+                    postDelayed(verifyLanding, VERIFY_DELAY_MS)
                 }
                 // The virtual display appears once the surface exists; there is no public ready callback.
                 Hidden.StartResult.NOT_READY -> if (++startAttempts < MAX_START_ATTEMPTS) {
@@ -54,7 +66,75 @@ internal class WazePanelView(context: Context, private val host: WazeHostImpl) :
         }
     }
 
-    private val cardBackground = GradientDrawable().apply { setColor(Color.rgb(17, 17, 21)) }
+    /** Where Waze landed after a start into the ActivityView; only a secondary display (ours) counts as working. */
+    private val verifyLanding = object : Runnable {
+        override fun run() {
+            if (shown != WazeStrategy.ACTIVITY_VIEW || activityView == null || !isAttachedToWindow) return
+            val displays = Hidden.displaysWithPackage(Packages.WAZE)
+            when {
+                displays == null -> {
+                    // Can't read the stacks: Waze covering our Home right after the start is the tell.
+                    if (!host.homeVisible()) landedOnMainDisplay() else host.onStrategyWorked(WazeStrategy.ACTIVITY_VIEW)
+                }
+                displays.any { it != Display.DEFAULT_DISPLAY } -> host.onStrategyWorked(WazeStrategy.ACTIVITY_VIEW)
+                displays.isNotEmpty() -> landedOnMainDisplay()
+                // No Waze task yet (cold start): look again shortly.
+                ++verifyAttempts < MAX_VERIFY_ATTEMPTS -> postDelayed(this, VERIFY_DELAY_MS)
+                else -> host.log("Waze task not found after the embedded start")
+            }
+        }
+    }
+
+    private fun landedOnMainDisplay() {
+        host.onStrategyFailed(WazeStrategy.ACTIVITY_VIEW, "Waze opened on the main display, not in the panel")
+        host.showOurHome()
+    }
+
+    /** While shown: Waze back in the panel if it left it (full screen and back, or its process died). */
+    private val keepEmbedded = object : Runnable {
+        override fun run() {
+            if (!isShown || shown != WazeStrategy.ACTIVITY_VIEW) return
+            reembedIfAway(minIntervalMs = REEMBED_MIN_INTERVAL_MS)
+            postDelayed(this, KEEP_EMBEDDED_MS)
+        }
+    }
+
+    /** Re-sends the launch intent into the ActivityView when Waze isn't on our display; true if it did. */
+    private fun reembedIfAway(minIntervalMs: Long): Boolean {
+        val av = activityView ?: return false
+        if (!wazeStarted) return false
+        val displays = Hidden.displaysWithPackage(Packages.WAZE)
+        val away = displays == null || displays.none { it != Display.DEFAULT_DISPLAY }
+        // Without the stack list we can't tell: then only the old, slow re-send (at most every 30 s).
+        val interval = if (displays == null) RELAUNCH_MIN_INTERVAL_MS else minIntervalMs
+        if (!away || SystemClock.elapsedRealtime() - lastRelaunchAtMs < interval) return false
+        lastRelaunchAtMs = SystemClock.elapsedRealtime()
+        val intent = host.launchIntent() ?: return false
+        if (displays != null) host.log(if (displays.isEmpty()) "Waze was gone; relaunching it in the panel" else "Bringing Waze back into the panel")
+        val (result, _) = Hidden.startInActivityView(av, intent)
+        if (result == Hidden.StartResult.STARTED) {
+            verifyAttempts = 0
+            removeCallbacks(verifyLanding)
+            postDelayed(verifyLanding, VERIFY_DELAY_MS)
+        }
+        return true
+    }
+
+    /** Rounded like every other card (DESIGN radius 28); the UI masks the ActivityView's corners above it. */
+    private val cardBackground = GradientDrawable().apply {
+        setColor(Color.rgb(17, 17, 21))
+        cornerRadius = CORNER_RADIUS_PX
+    }
+
+    /** Night (low beam): the tile's whites drop to #E0E0E0 like the rest of the UI (A11). */
+    fun setNight(night: Boolean) {
+        if (night == this.night) return
+        this.night = night
+        if (shown == WazeStrategy.TILE) {
+            removeAllViews()
+            addView(tile(), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }
+    }
 
     init {
         background = cardBackground
@@ -109,15 +189,17 @@ internal class WazePanelView(context: Context, private val host: WazeHostImpl) :
      */
     override fun onVisibilityAggregated(isVisible: Boolean) {
         super.onVisibilityAggregated(isVisible)
+        removeCallbacks(keepEmbedded)
         if (!isVisible) return
         when (shown) {
             WazeStrategy.ACTIVITY_VIEW -> {
                 if (activityView == null) {
                     shown = null
                     show(WazeStrategy.ACTIVITY_VIEW)
-                } else if (wazeStarted && SystemClock.elapsedRealtime() - lastRelaunchAtMs > RELAUNCH_MIN_INTERVAL_MS) {
-                    lastRelaunchAtMs = SystemClock.elapsedRealtime()
-                    host.launchIntent()?.let { Hidden.startInActivityView(activityView ?: return, it) }
+                } else {
+                    // Home puts Waze back in the panel (B11): at once, if it isn't there.
+                    reembedIfAway(minIntervalMs = 0L)
+                    postDelayed(keepEmbedded, KEEP_EMBEDDED_MS)
                 }
             }
             else -> Unit
@@ -131,6 +213,8 @@ internal class WazePanelView(context: Context, private val host: WazeHostImpl) :
 
     override fun onDetachedFromWindow() {
         removeCallbacks(tryStart)
+        removeCallbacks(verifyLanding)
+        removeCallbacks(keepEmbedded)
         // The activity is going away: free the virtual display (Waze keeps navigating in its own process).
         releaseEmbedded()
         super.onDetachedFromWindow()
@@ -139,6 +223,8 @@ internal class WazePanelView(context: Context, private val host: WazeHostImpl) :
     fun releaseEmbedded() {
         removeCallbacks(tryStart)
         removeCallbacks(embedRunnable)
+        removeCallbacks(verifyLanding)
+        removeCallbacks(keepEmbedded)
         activityView?.let {
             Hidden.releaseActivityView(it)
             removeView(it)
@@ -165,7 +251,7 @@ internal class WazePanelView(context: Context, private val host: WazeHostImpl) :
             setOnClickListener { host.openFullScreen() }
             addView(TextView(context).apply {
                 setText(if (host.wazeInstalled) R.string.system_waze_tile_title else R.string.system_waze_not_installed)
-                setTextColor(Color.WHITE)
+                setTextColor(if (night) Color.rgb(0xE0, 0xE0, 0xE0) else Color.WHITE)
                 setTextSize(TypedValue.COMPLEX_UNIT_PX, px(40))
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 gravity = Gravity.CENTER
@@ -185,5 +271,10 @@ internal class WazePanelView(context: Context, private val host: WazeHostImpl) :
         const val START_RETRY_MS = 150L
         const val MAX_START_ATTEMPTS = 40 // ~6 s
         const val RELAUNCH_MIN_INTERVAL_MS = 30_000L
+        const val VERIFY_DELAY_MS = 1_500L
+        const val MAX_VERIFY_ATTEMPTS = 6
+        const val KEEP_EMBEDDED_MS = 5_000L
+        const val REEMBED_MIN_INTERVAL_MS = 10_000L
+        const val CORNER_RADIUS_PX = 28f
     }
 }

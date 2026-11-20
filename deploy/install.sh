@@ -15,14 +15,18 @@
 #   --no-reboot       stop before the reboot (permissions, listener and HOME then need a second run)
 #
 # What it does, in order (idempotent: a second run converges and skips what is already in place):
-#   1. Checks: ANDROID_SERIAL set, the APK is signed with the AOSP test platform key (SHA-1 27196e38…), the
-#      privapp whitelist covers the APK's privileged permissions, the device is the rooted Android 9 unit.
+#   1. Checks: ANDROID_SERIAL set, the APK is signed with the AOSP test platform key (SHA-1 27196e38…), the device
+#      is the rooted Android 9 unit, and every permission the APK requests that the DEVICE marks privileged is in
+#      the privapp whitelist (a missing entry makes an enforcing system_server crash at every boot, and adb here
+#      runs over Wi-Fi, which lives in system_server). Over Wi-Fi adb it asks you to confirm a non-Wi-Fi recovery path.
 #   2. Backs up to deploy/backups/<time>-install/: HOME, package states (disabled, ZLink hidden), every setting
 #      it changes, the notification listeners, any previous CLA Home files, the stock launcher APK hash.
-#   3. Pushes the APK to /system/priv-app/ClaHome/ and the privapp-permissions XML to /system/etc/permissions/.
+#   3. Pushes the APK to /system/priv-app/ClaHome/ and the privapp-permissions XML to /system/etc/permissions/, and
+#      verifies both on the device (SHA-1) before anything else changes or the unit reboots.
 #   4. Unhides ZLink; optionally enables freeform / multi-display.
 #   5. Reboots so the package manager scans the new privileged app.
-#   6. Grants the runtime permissions, notification access (next-turn chip), and sets CLA Home as HOME.
+#   6. Grants the runtime permissions, notification access (next-turn chip), clears CLA Home's crash-loop safe mode
+#      (app.clahome.CrashGuard) and sets CLA Home as HOME.
 #   7. Keeps the stock services: never disables, hides or uninstalls com.touchus.benchilauncher (its MainService
 #      runs the CAN/MCU link, radio and Bluetooth; CLA Home starts it at every boot). Verifies it is enabled.
 # Undo: deploy/rollback.sh.
@@ -38,7 +42,7 @@ MULTIDISPLAY=0
 UNHIDE_ZLINK=1
 REBOOT=1
 
-usage() { sed -n '2,32p' "$0"; exit "${1:-0}"; }
+usage() { sed -n '2,36p' "$0"; exit "${1:-0}"; }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -66,18 +70,46 @@ BUILD_TOOLS="${ANDROID_HOME:-$HOME/Library/Android/sdk}/build-tools/34.0.0"
 signers="$("$BUILD_TOOLS/apksigner" verify --print-certs "$APK" | grep -i 'certificate SHA-1 digest' | awk '{print tolower($NF)}' | sort -u)"
 [[ "$signers" == "$EXPECTED_SHA1" ]] || die "APK must be signed only by the platform key $EXPECTED_SHA1 (found: ${signers:-none})"
 info "Signer OK (platform key)"
-if [[ -x "$BUILD_TOOLS/aapt2" ]]; then
-  requested="$("$BUILD_TOOLS/aapt2" dump permissions "$APK" | sed -n "s/^uses-permission: name='\([^']*\)'.*/\1/p")"
-  while IFS= read -r perm; do
-    grep -qx "$perm" <<<"$requested" || die "privapp XML lists $perm, which the APK doesn't request (stale whitelist)"
-  done < <(sed -n 's/.*<permission name="\([^"]*\)".*/\1/p' "$PRIVAPP_XML")
-  info "privapp whitelist matches the APK"
-fi
+# Mandatory: without aapt2 the boot-loop guard below can't run.
+[[ -x "$BUILD_TOOLS/aapt2" ]] || die "aapt2 not found in $BUILD_TOOLS (needed to check the privapp whitelist against the APK)"
+requested="$("$BUILD_TOOLS/aapt2" dump permissions "$APK" | sed -n "s/^uses-permission: name='\([^']*\)'.*/\1/p" | sort -u)"
+[[ -n "$requested" ]] || die "aapt2 found no permissions in $APK (unexpected; refusing to guess)"
+whitelisted="$(sed -n 's/.*<permission name="\([^"]*\)".*/\1/p' "$PRIVAPP_XML" | sort -u)"
+# The harmless direction: a stale entry grants nothing.
+while IFS= read -r perm; do
+  [[ -z "$perm" ]] && continue
+  grep -qx "$perm" <<<"$requested" || warn "privapp XML lists $perm, which the APK doesn't request (stale entry, harmless)"
+done <<<"$whitelisted"
 APK_SHA1="$(host_sha1 "$APK")"
 
 step "Connecting to $ANDROID_SERIAL"
 connect_device
 check_device
+
+# The dangerous direction, decided by the DEVICE's own protection levels: every permission the APK requests that
+# this ROM marks privileged must be whitelisted, whatever ro.control_privapp_permissions says today.
+step "Privileged permissions (boot-loop guard)"
+info "ro.control_privapp_permissions=$(q getprop ro.control_privapp_permissions | sed 's/^$/<unset>/')"
+device_privileged="$(q pm list permissions -f | awk '
+  /^\+ permission:/ { name = substr($0, index($0, ":") + 1); next }
+  /protectionLevel:/ { if (name != "" && $0 ~ /privileged/) print name; name = "" }' | sort -u)"
+[[ -n "$device_privileged" ]] || die "Could not read protection levels from the device (pm list permissions -f); refusing to install blind"
+missing_privileged=""
+while IFS= read -r perm; do
+  [[ -z "$perm" ]] && continue
+  if grep -qx "$perm" <<<"$device_privileged" && ! grep -qx "$perm" <<<"$whitelisted"; then
+    missing_privileged+="$perm "
+  fi
+done <<<"$requested"
+[[ -z "$missing_privileged" ]] ||
+  die "The APK requests privileged permission(s) not in $PRIVAPP_XML: ${missing_privileged}(an enforcing ROM would boot-loop). Whitelist them and rebuild."
+info "Every privileged permission the APK requests is whitelisted"
+
+if [[ "$ANDROID_SERIAL" == *:* && $DRY_RUN -eq 0 ]]; then
+  warn "adb runs over Wi-Fi. If system_server ever fails to boot, Wi-Fi (and this adb) go with it."
+  warn "Before installing, make sure you have a non-Wi-Fi way in: USB adb (cable + adbd on USB) or a UART shell."
+  confirm "Type 'recovery-ok' once a non-Wi-Fi recovery path is confirmed:" "recovery-ok"
+fi
 
 if [[ $DRY_RUN -eq 1 ]]; then info "DRY RUN: nothing on the device will change"; fi
 confirm "Install CLA Home on $ANDROID_SERIAL and make it the default HOME? [y/N]"
@@ -114,6 +146,11 @@ else
   remount_system
   mut "mkdir -p $PRIVAPP_DIR"
   run adb push "$APK" "$PRIVAPP_APK"
+  # adb over TCP is unencrypted and Wi-Fi drops happen: never reboot into bytes we didn't verify.
+  if [[ $DRY_RUN -eq 0 && "$(device_sha1 "$PRIVAPP_APK")" != "$APK_SHA1" ]]; then
+    mut "rm -f $PRIVAPP_APK"
+    die "The APK on the device doesn't match $APK (interrupted or altered push); removed it. Run again (USB adb preferred)."
+  fi
   need_reboot=1
 fi
 if [[ "$(device_sha1 "$PRIVAPP_XML_DEVICE")" == "$(host_sha1 "$PRIVAPP_XML")" ]]; then
@@ -121,6 +158,9 @@ if [[ "$(device_sha1 "$PRIVAPP_XML_DEVICE")" == "$(host_sha1 "$PRIVAPP_XML")" ]]
 else
   remount_system
   run adb push "$PRIVAPP_XML" "$PRIVAPP_XML_DEVICE"
+  if [[ $DRY_RUN -eq 0 && "$(device_sha1 "$PRIVAPP_XML_DEVICE")" != "$(host_sha1 "$PRIVAPP_XML")" ]]; then
+    die "The privapp whitelist on the device doesn't match $PRIVAPP_XML (interrupted push). Do NOT reboot; run again."
+  fi
   need_reboot=1
 fi
 if [[ $MULTIDISPLAY -eq 1 ]]; then
@@ -190,6 +230,8 @@ if [[ $DRY_RUN -eq 0 ]] && ! q dumpsys package "$OUR_PKG" | grep -q 'android.per
   mut "appops set $OUR_PKG GET_USAGE_STATS allow"
 fi
 mut "cmd notification allow_listener $LISTENER"
+# A new build gets a clean start: drop the crash-loop safe-mode record (device-protected storage, timestamps only).
+mut "rm -f /data/user_de/0/$OUR_PKG/files/crash_guard"
 if [[ "$(current_home)" == "$OUR_HOME" ]]; then
   info "CLA Home is already the default HOME"
 else

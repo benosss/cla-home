@@ -71,6 +71,18 @@ internal fun appTileHeight(count: Int): Int {
     return if (rows <= 2) (Tokens.USABLE_H - Tokens.GAP) / 2 else (Tokens.USABLE_H - 2 * Tokens.GAP) / 3
 }
 
+/**
+ * The 6-row cap while moving (A12) applies to the list in the middle: the pinned tiles and the last tile (our
+ * Settings, with Screen off) always stay, however many other apps are installed.
+ */
+internal fun cappedWhileMoving(all: List<AppTile>, max: Int = AppCatalog.MAX_TILES, pinned: Int = AppCatalog.PINNED.size): List<AppTile> {
+    if (all.size <= max) return all
+    val head = all.take(pinned)
+    val last = all.last()
+    val middle = all.subList(pinned.coerceAtMost(all.size - 1), all.size - 1).take((max - head.size - 1).coerceAtLeast(0))
+    return head + middle + last
+}
+
 /** A tile opens only if its app is there and, while moving, only if it isn't a full-screen app. */
 internal fun AppTile.enabled(moving: Boolean) = available && !(moving && fullScreen)
 
@@ -82,7 +94,7 @@ internal fun AppTile.enabled(moving: Boolean) = available && !(moving && fullScr
 @Composable
 internal fun AppsPage(all: List<AppTile>, moving: Boolean) {
     val focus = LocalKnobFocus.current
-    val tiles = if (moving) all.take(AppCatalog.MAX_TILES) else all
+    val tiles = if (moving) cappedWhileMoving(all) else all
     BindKnobFocus(tiles.size, columns = APPS_COLUMNS) { i -> tiles[i].takeIf { it.enabled(moving) }?.onClick?.invoke() }
     val tileH = appTileHeight(tiles.size)
     val grid = rememberLazyGridState()
@@ -128,15 +140,18 @@ private fun Tile(t: AppTile, enabled: Boolean, locked: Boolean, focused: Boolean
                 val alpha = if (enabled) 1f else 0.35f
                 val turn = t.nextTurn
                 when {
-                    turn != null -> Icon(maneuverIcon(turn.maneuver), 96, ink.silver)
+                    turn != null -> Icon(maneuverIcon(turn.maneuver), 88, ink.silver)
                     t.icon != null -> Icon(t.icon, 96, ink.silver.copy(alpha = alpha))
                     t.image != null -> Image(t.image, null, Modifier.size(96.px), alpha = alpha)
                     else -> Icon(Icons.Apps, 96, ink.silver.copy(alpha = alpha))
                 }
                 Spacer(Modifier.height(16.px))
                 if (turn != null) {
-                    BasicText(turn.distanceLabel, style = text(36, FontWeight.Bold))
-                    turn.street?.let { BasicText(it, style = sub(22), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    // Still labelled, so the driver finds Waze while it navigates (B17); the turn goes underneath.
+                    BasicText(t.label, style = text(24, FontWeight.SemiBold))
+                    Spacer(Modifier.height(4.px))
+                    val line = listOfNotNull(turn.distanceLabel, turn.street?.takeIf { it.isNotBlank() }).joinToString(" · ")
+                    BasicText(line, style = sub(22), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 } else {
                     BasicText(
                         t.label,

@@ -46,6 +46,9 @@ interface WazeHost {
     fun setPanelBounds(rectPx: Rect?)
 
     fun openFullScreen()
+
+    /** Night (low beam): anything the host draws itself follows the night whites (A11). */
+    fun setNightMode(night: Boolean) {}
 }
 
 enum class Maneuver {

@@ -6,6 +6,8 @@ import android.content.Intent
 import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
+import app.clahome.car.logcat.LogLine
+import app.clahome.car.logcat.LogOriginFilter
 import app.clahome.core.AppServices
 import app.clahome.core.Packages
 import kotlinx.coroutines.awaitCancellation
@@ -78,11 +80,17 @@ internal class BtAudioSource(
          */
         fun logcatLines(graph: AppServices): Flow<String> = flow {
             var attempt = 0
+            // Any app can log with this tag; only the stock launcher's uid counts (I2, see LogOriginFilter).
+            val origin = LogOriginFilter()
             while (currentCoroutineContext().isActive) {
-                val cmd = listOf("/system/bin/logcat", "-b", "main", "-v", "brief", "-T", SEED_LINES.toString(), "-s", "$TAG_BT:D")
+                val cmd = listOf(
+                    "/system/bin/logcat", "-b", "main", "-v", "time", "-v", "uid", "-T", SEED_LINES.toString(), "-s", "$TAG_BT:D",
+                )
                 var emitted = 0
                 try {
                     readProcess(cmd) { line ->
+                        val parsed = LogLine.parse(line) ?: return@readProcess
+                        if (parsed.tag != TAG_BT || !origin.accept(parsed)) return@readProcess
                         emitted++
                         emit(line)
                     }

@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.UserManager
+import app.clahome.CrashGuard
 
 /**
  * BOOT_COMPLETED / LOCKED_BOOT_COMPLETED. Starts [CarCoreService], which keeps the stock launcher's
@@ -17,6 +18,8 @@ class BootReceiver : BroadcastReceiver() {
             Intent.ACTION_LOCKED_BOOT_COMPLETED, Intent.ACTION_BOOT_COMPLETED -> Unit
             else -> return
         }
+        // Safe mode (app.clahome.CrashGuard): the stock launcher is HOME, start nothing of ours.
+        if (CrashGuard.isTripped(context)) return
         val unlocked = context.getSystemService(UserManager::class.java)?.isUserUnlocked != false
         if (unlocked) CarCoreService.start(context)
     }

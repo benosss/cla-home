@@ -64,7 +64,9 @@ object Icons {
     val SkipForward = icon("skip-forward") { path("m5 4 10 8-10 8z", fill = true); path("M19 5v14") }
     val Play = icon("play") { path("M7 4.5v15a1 1 0 0 0 1.5.86l12-7.5a1 1 0 0 0 0-1.72l-12-7.5A1 1 0 0 0 7 4.5z", fill = true) }
     val Pause = icon("pause") { rect(6f, 4f, 4f, 16f, 1f, fill = true); rect(14f, 4f, 4f, 16f, 1f, fill = true) }
-    val Heart = icon("heart") { path("M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z") }
+    private const val HEART = "M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"
+    val Heart = icon("heart") { path(HEART) }
+    val HeartFilled = icon("heart-filled") { path(HEART, fill = true); path(HEART) }
     val Shuffle = icon("shuffle") {
         path("M2 18h1.4c1.3 0 2.5-.6 3.3-1.7l6.1-8.6c.7-1.1 2-1.7 3.3-1.7H22"); path("m18 2 4 4-4 4")
         path("M2 6h1.9c1.5 0 2.9.9 3.6 2.2"); path("M22 18h-5.9c-1.3 0-2.6-.7-3.3-1.8l-.5-.8"); path("m18 14 4 4-4 4")
@@ -129,6 +131,11 @@ object Icons {
     val Back = icon("back") { path("m15 18-6-6 6-6") }
     val TurnLeft = icon("turn-left") { path("M9 14 4 9l5-5"); path("M20 20v-7a4 4 0 0 0-4-4H4") }
     val TurnRight = icon("turn-right") { path("m15 14 5-5-5-5"); path("M4 20v-7a4 4 0 0 1 4-4h12") }
+    val SlightLeft = icon("slight-left") { path("M7 17V7h10"); path("M17 17 7 7") }
+    val SlightRight = icon("slight-right") { path("M7 7h10v10"); path("M7 17 17 7") }
+
+    /** Motorway exit on the left: the road goes on ahead, the slip road leaves to the upper left. */
+    val ExitLeft = icon("exit-left") { path("M17 21V3"); path("M17 14 7 4"); path("M7 10V4h6") }
     val Straight = icon("straight") { path("m5 12 7-7 7 7"); path("M12 19V5") }
     val Roundabout = icon("roundabout") { circle(12f, 9f, 4f); path("M12 22v-9"); path("m14.8 6.2 4.7-4.7"); path("M15 1.5h4.5V6") }
     val QrCode = icon("qr") {

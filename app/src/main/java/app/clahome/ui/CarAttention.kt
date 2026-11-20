@@ -103,12 +103,18 @@ internal fun statusLines(car: CarState, warnings: Collection<OverlayEvent.Warnin
     }
     val amber = buildList {
         if (car.seatbeltWarning) add(StatusLine("Seatbelt not fastened", Attention.WARNING))
-        car.radar?.takeIf { it.anyObstacle() }?.let { add(StatusLine(radarText(it), Attention.WARNING)) }
+        car.radar?.takeIf { it.anyObstacle() }?.let { add(StatusLine(radarText(it), radarAttention(it))) }
         if (lowTyre(car)) add(StatusLine("Low tyre pressure", Attention.WARNING))
         warnings.filter { it.kind != WarningKind.LOW_TYRE || !lowTyre(car) }.forEach { add(StatusLine(it.title, Attention.WARNING)) }
     }
     val closed = if (critical.isEmpty()) listOf(StatusLine("Doors, boot and bonnet closed", Attention.OK)) else emptyList()
     return critical + closed + amber
+}
+
+/** The obstacle line in the same colour as its closest arc (CarOutline.radarColor): red at 0-2, amber otherwise. */
+internal fun radarAttention(r: Radar): Attention {
+    val closest = (r.frontLevels() + r.rearLevels()).minOrNull() ?: return Attention.NONE
+    return if (closest <= 2) Attention.CRITICAL else Attention.WARNING
 }
 
 private fun radarText(r: Radar): String {

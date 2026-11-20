@@ -24,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,6 +71,13 @@ internal fun callButtons(call: CallState): List<String> = when (call) {
 }
 
 /**
+ * "Open phone" opens the stock BT phone screen full screen, with its dialpad and the whole contacts list: like the
+ * other full-screen app UIs only when parked (A12), except during a call, when it is the stock call screen.
+ * (Owner question in docs/STATUS.md: keep, or allow it while moving as the car's own phone UI.)
+ */
+internal fun phoneOpensWhile(moving: Boolean, call: CallState): Boolean = !moving || call.isActive
+
+/**
  * Phone page (DESIGN "Phone page"): the stock BT phone UI behind "Open phone", the call in progress with its
  * buttons (this page replaces the call overlay), and the recent calls of this trip. Knob order: the call
  * buttons, Open phone, then the recent calls.
@@ -79,10 +87,11 @@ internal fun PhonePage(m: PhoneModel, a: PhoneActions) {
     val focus = LocalKnobFocus.current
     val calls = m.recent.take(MAX_LIST_ROWS)
     val buttons = callButtons(m.call)
+    val canOpen = phoneOpensWhile(m.moving, m.call)
     BindKnobFocus(buttons.size + 1 + calls.size) { i ->
         when {
             i < buttons.size -> if (buttons[i] == "Answer") a.answer() else a.hangUp()
-            else -> a.openPhone()
+            canOpen -> a.openPhone()
         }
     }
     val openIndex = buttons.size
@@ -106,14 +115,20 @@ internal fun PhonePage(m: PhoneModel, a: PhoneActions) {
                         .focusRing(focus.isFocused(openIndex), 28)
                         .fillMaxWidth()
                         .height(120.px)
-                        .background(LocalInk.current.metal, RoundedCornerShape(28.px))
-                        .tap(onClick = a.openPhone),
+                        .background(if (canOpen) LocalInk.current.metal else SolidColor(Tokens.Button), RoundedCornerShape(28.px))
+                        .tap(enabled = canOpen, onClick = a.openPhone),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Phone, 40, Tokens.OnMetal)
-                    Spacer(Modifier.width(18.px))
-                    BasicText("Open phone", style = text(34, FontWeight.SemiBold, color = Tokens.OnMetal))
+                    if (canOpen) {
+                        Icon(Icons.Phone, 40, Tokens.OnMetal)
+                        Spacer(Modifier.width(18.px))
+                        BasicText("Open phone", style = text(34, FontWeight.SemiBold, color = Tokens.OnMetal))
+                    } else {
+                        Icon(Icons.Lock, 34, LocalInk.current.silver)
+                        Spacer(Modifier.width(18.px))
+                        BasicText("Open phone when parked", style = text(30, FontWeight.SemiBold, color = Tokens.Sub))
+                    }
                 }
             }
         }
@@ -123,7 +138,7 @@ internal fun PhonePage(m: PhoneModel, a: PhoneActions) {
                 BasicText("Recent calls", style = sub(22))
                 Spacer(Modifier.height(16.px))
                 if (calls.isEmpty()) BasicText("No calls since the car started", style = sub(24))
-                calls.forEachIndexed { i, c -> CallRow(c, focus.isFocused(openIndex + 1 + i), a.openPhone) }
+                calls.forEachIndexed { i, c -> CallRow(c, focus.isFocused(openIndex + 1 + i), canOpen, a.openPhone) }
             }
         }
     }
@@ -162,25 +177,29 @@ private fun ActiveCall(m: PhoneModel, a: PhoneActions, buttons: List<String>) {
         buttons.forEachIndexed { i, b ->
             if (i > 0) Spacer(Modifier.width(16.px))
             when (b) {
-                "Answer" -> CallButton(Icons.Phone, Tokens.Answer, focus.isFocused(i), a.answer)
-                else -> CallButton(Icons.Close, Tokens.Critical, focus.isFocused(i), a.hangUp)
+                "Answer" -> CallButton("Answer", Icons.Phone, Tokens.Answer, focus.isFocused(i), a.answer)
+                else -> CallButton(b, Icons.Close, Tokens.Critical, focus.isFocused(i), a.hangUp)
             }
         }
     }
 }
 
+/** 110 px square with its label under the icon, like the call card's buttons (never colour alone). */
 @Composable
-private fun CallButton(icon: ImageVector, color: Color, focused: Boolean, onClick: () -> Unit) {
-    Box(
+private fun CallButton(label: String, icon: ImageVector, color: Color, focused: Boolean, onClick: () -> Unit) {
+    Column(
         Modifier.focusRing(focused, 28).size(110.px).background(color, RoundedCornerShape(28.px)).tap(onClick = onClick),
-        contentAlignment = Alignment.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
-        Icon(icon, 44, LocalInk.current.primary)
+        Icon(icon, 40, LocalInk.current.primary)
+        Spacer(Modifier.height(4.px))
+        BasicText(label, style = text(20, FontWeight.Bold, color = LocalInk.current.primary), maxLines = 1)
     }
 }
 
 @Composable
-private fun CallRow(c: CallLogEntry, focused: Boolean, onClick: () -> Unit) {
+private fun CallRow(c: CallLogEntry, focused: Boolean, enabled: Boolean, onClick: () -> Unit) {
     val ink = LocalInk.current
     val (icon, color) = when (c.direction) {
         CallLogEntry.Direction.INCOMING -> Icons.PhoneIncoming to ink.silver
@@ -188,7 +207,7 @@ private fun CallRow(c: CallLogEntry, focused: Boolean, onClick: () -> Unit) {
         CallLogEntry.Direction.MISSED -> Icons.PhoneMissed to Tokens.Critical
     }
     Row(
-        Modifier.focusRing(focused, 20).fillMaxWidth().height(88.px).tap(onClick = onClick).padding(horizontal = 8.px),
+        Modifier.focusRing(focused, 20).fillMaxWidth().height(88.px).tap(enabled = enabled, onClick = onClick).padding(horizontal = 8.px),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, 32, color)

@@ -87,9 +87,9 @@ class UiRulesTest {
         assertEquals(0.75f, BlobMotion.phaseRate(30), 1e-6f)
         assertEquals(1f, BlobMotion.amplitude(0), 1e-6f)
         assertEquals(1.5f, BlobMotion.amplitude(80), 1e-6f)
-        // DESIGN's 0.42 → 0.6 curve rescaled to REQUIREMENTS A3's 35 % ceiling.
-        assertEquals(0.245f, BlobMotion.glow(0, night = false), 1e-6f)
-        assertEquals(0.35f, BlobMotion.glow(200, night = false), 1e-6f)
+        // DESIGN's 0.42 → 0.6 curve rescaled to REQUIREMENTS A3's 39 % ceiling (owner decision 2026-11-21).
+        assertEquals(0.273f, BlobMotion.glow(0, night = false), 1e-6f)
+        assertEquals(0.39f, BlobMotion.glow(200, night = false), 1e-6f)
         assertEquals(0.15f, BlobMotion.glow(50, night = true), 1e-6f)
         // Livelier with speed (A4), never above 35 % (A3), never frozen: the phase always advances.
         var last = 0f
@@ -209,7 +209,13 @@ class UiRulesTest {
     @Test
     fun overlayButtonsPutAnswerOnTheDriversSide() {
         assertEquals(listOf(OverlayButton.DECLINE, OverlayButton.ANSWER), overlayButtons(OverlayEvent.Call(Samples.incomingCall)))
-        assertEquals(listOf(OverlayButton.HANG_UP), overlayButtons(OverlayEvent.Call(CallState.Active("A", null, 0))))
+        // Dialing keeps the card's Hang up; an answered call is a compact banner and leaves the knob to the page.
+        assertEquals(listOf(OverlayButton.HANG_UP), overlayButtons(OverlayEvent.Call(CallState.Dialing("A", null))))
+        assertTrue(overlayButtons(OverlayEvent.Call(CallState.Active("A", null, 0))).isEmpty())
+        // The knob starts on Answer, so the first push answers (never declines).
+        assertEquals(1, app.clahome.ui.overlay.initialOverlayFocus(OverlayEvent.Call(Samples.incomingCall)))
+        assertEquals(0, app.clahome.ui.overlay.initialOverlayFocus(OverlayEvent.Call(CallState.Dialing("A", null))))
+        assertEquals(-1, app.clahome.ui.overlay.initialOverlayFocus(OverlayEvent.Warning("t", WarningKind.OTHER, "x")))
         assertEquals(listOf(OverlayButton.DISMISS), overlayButtons(OverlayEvent.Warning("t", WarningKind.OTHER, "x")))
         assertTrue(overlayButtons(OverlayEvent.VolumeFeedback(1, 2, false)).isEmpty())
         assertTrue(overlayButtons(null).isEmpty())

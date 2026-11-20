@@ -33,7 +33,8 @@ internal object NtfyProtocol {
 
     val DEFAULT_BASE: HttpUrl = "https://ntfy.sh/".toHttpUrl()
 
-    private val TOPIC = Regex("[A-Za-z0-9_-]{24,64}")
+    /** REQUIREMENTS C6: exactly 32 characters of [A-Za-z0-9_-]. */
+    private val TOPIC = Regex("[A-Za-z0-9_-]{32}")
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = false
@@ -77,7 +78,7 @@ internal class ServerClock(private val clock: Clock, private val wallSeconds: ()
 }
 
 /** Why a message was not acted on. Logged by name only (never the content). */
-internal enum class Rejection { BAD_ID, WRONG_TOPIC, DUPLICATE, NO_TIME, TOO_OLD, FROM_FUTURE, EMPTY, TOO_LARGE, NOT_A_ROUTE }
+internal enum class Rejection { BAD_ID, WRONG_TOPIC, DUPLICATE, NO_TIME, TOO_OLD, FROM_FUTURE, EMPTY, TOO_LARGE, NOT_A_ROUTE, RATE_LIMITED }
 
 internal sealed interface Verdict {
     data class Accept(val id: String, val timeSec: Long, val route: RouteRequest) : Verdict
@@ -95,7 +96,17 @@ internal object MessagePolicy {
 
     private val ID = Regex("[A-Za-z0-9]{1,64}")
 
-    fun evaluate(event: NtfyEvent, expectedTopic: String, nowSec: Long, isSeen: (String) -> Boolean): Verdict {
+    /**
+     * [watermarkSec]: server time of the newest route ever accepted. Anything older is a replay, whatever its id (the
+     * id set is bounded, so a flood could push an old id out of it).
+     */
+    fun evaluate(
+        event: NtfyEvent,
+        expectedTopic: String,
+        nowSec: Long,
+        watermarkSec: Long? = null,
+        isSeen: (String) -> Boolean,
+    ): Verdict {
         val id = event.id?.takeIf { ID.matches(it) } ?: return Verdict.Reject(null, event.time, Rejection.BAD_ID)
         val time = event.time
         if (event.topic != null && event.topic != expectedTopic) return Verdict.Reject(id, time, Rejection.WRONG_TOPIC)
@@ -104,6 +115,7 @@ internal object MessagePolicy {
         val age = nowSec - time
         if (age > MAX_AGE_SEC) return Verdict.Reject(id, time, Rejection.TOO_OLD)
         if (age < -MAX_FUTURE_SEC) return Verdict.Reject(id, time, Rejection.FROM_FUTURE)
+        if (watermarkSec != null && time < watermarkSec) return Verdict.Reject(id, time, Rejection.DUPLICATE)
         val message = event.message
         if (message.isNullOrBlank()) return Verdict.Reject(id, time, Rejection.EMPTY)
         if (message.toByteArray(Charsets.UTF_8).size > MAX_MESSAGE_BYTES) return Verdict.Reject(id, time, Rejection.TOO_LARGE)
@@ -114,8 +126,9 @@ internal object MessagePolicy {
 
 /**
  * Message ids already handled, with their server time, so the 30-minute replay on every reconnect (and after a
- * process restart) never re-triggers a route. Bounded; entries older than [RETAIN_SEC] are dropped.
- * Stores ids and times only, never content.
+ * process restart) never re-triggers a route. Bounded; entries older than [RETAIN_SEC] are dropped. Only accepted
+ * routes are added (junk can't evict them), and [watermarkSec], the newest accepted route's time, rejects any older
+ * replay even if its id fell out. Stores ids and times only, never content.
  */
 internal class SeenIds(private val persisted: Persistence = Persistence.None) {
     interface Persistence {
@@ -131,6 +144,7 @@ internal class SeenIds(private val persisted: Persistence = Persistence.None) {
 
     private val entries = LinkedHashMap<String, Long>()
     private var loaded = false
+    private var watermark: Long? = null
 
     @Synchronized
     fun contains(id: String): Boolean {
@@ -138,20 +152,35 @@ internal class SeenIds(private val persisted: Persistence = Persistence.None) {
         return id in entries
     }
 
+    /** Server time of the newest accepted route, or null before the first. */
+    val watermarkSec: Long?
+        @Synchronized get() {
+            load()
+            return watermark
+        }
+
     @Synchronized
     fun add(id: String, timeSec: Long, nowSec: Long) {
         load()
         entries.remove(id)
         entries[id] = timeSec
+        watermark = maxOf(watermark ?: timeSec, timeSec)
         entries.entries.removeAll { nowSec - it.value > RETAIN_SEC }
         while (entries.size > MAX_ENTRIES) entries.remove(entries.keys.first())
-        persisted.save(entries.entries.joinToString(",") { "${it.key}:${it.value}" })
+        persisted.save("w=${watermark};" + entries.entries.joinToString(",") { "${it.key}:${it.value}" })
     }
 
     private fun load() {
         if (loaded) return
         loaded = true
-        persisted.load()?.split(',')?.forEach { e ->
+        val raw = persisted.load() ?: return
+        val list = if (raw.startsWith("w=")) {
+            watermark = raw.substringAfter("w=").substringBefore(';').toLongOrNull()
+            raw.substringAfter(';', "")
+        } else {
+            raw
+        }
+        list.split(',').forEach { e ->
             val parts = e.split(':')
             val id = parts.getOrNull(0)?.takeIf { it.isNotEmpty() && it.all(Char::isLetterOrDigit) } ?: return@forEach
             val time = parts.getOrNull(1)?.toLongOrNull() ?: return@forEach

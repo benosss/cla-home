@@ -16,11 +16,9 @@ class ArtColorsAndBandsTest {
         return (0xFF shl 24) or (ch(c.red) shl 16) or (ch(c.green) shl 8) or ch(c.blue)
     }
 
-    /** What sits behind the music card's top text in the worst case: card tint over a full glow, over #060608. */
-    private fun worstCaseBehindText(c: Int): Double {
-        val glow = ArtColors.composite(c, ArtColors.BACKGROUND, MediaMotion.MAX_GLOW)
-        return ArtColors.luminance(ArtColors.composite(c, glow, MediaMotion.CARD_TINT_ALPHA))
-    }
+    /** What sits behind the music card's top text: its c1 layer at 33 % over the card's opaque base (no glow). */
+    private fun worstCaseBehindText(c: Int): Double =
+        ArtColors.luminance(ArtColors.composite(c, ArtColors.CARD_BASE, MediaMotion.CARD_TINT_ALPHA))
 
     @Test
     fun brightColoursAreDarkenedUntilTheTintBehindTextIsDark() {
@@ -29,6 +27,28 @@ class ArtColorsAndBandsTest {
             assertTrue("%08x".format(c), worstCaseBehindText(clamped) <= ArtColors.MAX_TINT_LUMINANCE + 2e-3)
             assertEquals(0xFF, clamped ushr 24)
         }
+    }
+
+    @Test
+    fun theGlowIsVisibleInTheSongsColourButNeverAWhiteHaze() {
+        // A mid-saturation song colour: at the parked glow, the blob peak over #060608 rises at least ~12 % (A3).
+        for (c in listOf(0xFF3A6FA0.toInt(), 0xFF1E3A5A.toInt(), 0xFF6D28D9.toInt(), 0xFFFFEB3B.toInt(), 0xFF8A5A44.toInt())) {
+            val glow = ArtColors.clampForGlow(c)
+            val peak = ArtColors.composite(glow, ArtColors.BACKGROUND, MediaMotion.glowAlpha(0f, night = false))
+            val rise = maxOf((peak shr 16) and 0xFF, (peak shr 8) and 0xFF, peak and 0xFF) - 8
+            assertTrue("%08x rises only %d".format(c, rise), rise >= 0.12 * 255)
+            val v = maxOf((glow shr 16) and 0xFF, (glow shr 8) and 0xFF, glow and 0xFF) / 255.0
+            assertTrue("%08x value %.2f".format(c, v), v <= ArtColors.GLOW_MAX_VALUE + 0.01)
+        }
+        // Same hue: blue stays blue.
+        val blue = ArtColors.clampForGlow(0xFF1E3A5A.toInt())
+        assertTrue((blue and 0xFF) > ((blue shr 16) and 0xFF))
+        // A grey stays grey (no invented colour).
+        val grey = ArtColors.clampForGlow(0xFF505050.toInt())
+        assertEquals((grey shr 16) and 0xFF, grey and 0xFF)
+        // The song's glow and its card tint are separate: the tint is dark, the glow bright.
+        val colors = ArtColors.fromSwatches(0xFFFFEB3B.toInt(), 0xFF1D4ED8.toInt())
+        assertTrue(ArtColors.luminance(argb(colors.glow1)) > ArtColors.luminance(argb(colors.c1)))
     }
 
     @Test
@@ -67,15 +87,16 @@ class ArtColorsAndBandsTest {
     }
 
     @Test
-    fun glowNeverExceeds35PercentAndRisesWithSpeed() {
-        assertEquals(0.245f, MediaMotion.glowAlpha(0f, night = false), 1e-4f)
+    fun glowNeverExceeds39PercentAndRisesWithSpeed() {
+        // Owner decision 2026-11-21 (A3): 39 % cap, about 27 % parked.
+        assertEquals(0.273f, MediaMotion.glowAlpha(0f, night = false), 1e-4f)
         assertTrue(MediaMotion.glowAlpha(60f, false) > MediaMotion.glowAlpha(0f, false))
         for (v in listOf(0f, 30f, 100f, 126f, 200f, 300f)) {
             assertTrue("$v km/h", MediaMotion.glowAlpha(v, false) <= MediaMotion.MAX_GLOW + 1e-6f)
             assertTrue("$v km/h at night", MediaMotion.glowAlpha(v, true) <= MediaMotion.NIGHT_GLOW + 1e-6f)
         }
-        assertEquals(0.35f, MediaMotion.glowAlpha(200f, false), 1e-6f)
-        assertEquals(0.245f, MediaMotion.glowAlpha(-5f, false), 1e-4f)
+        assertEquals(0.39f, MediaMotion.glowAlpha(200f, false), 1e-6f)
+        assertEquals(0.273f, MediaMotion.glowAlpha(-5f, false), 1e-4f)
     }
 
     @Test

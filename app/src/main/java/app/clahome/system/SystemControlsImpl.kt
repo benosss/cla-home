@@ -32,6 +32,13 @@ internal object ControlRules {
     /** A tap on the CarPlay tile allows ZLink to come up for this long. */
     const val ZLINK_TAP_GRACE_MS = 20_000L
 
+    /**
+     * ZLink's status broadcast can be sent by any app (it is a normal app, so the sender can't be checked): at most
+     * one "back to Home" per this interval, so a spoofed CONNECTED/ENTER pair can't keep pulling Home over CarPlay
+     * or full-screen Waze.
+     */
+    const val ZLINK_SEND_BACK_MIN_INTERVAL_MS = 5 * 60_000L
+
     fun isZlinkShown(status: String) = status == "MAIN_PAGE_SHOW" || status == "ENTER"
 
     /** True if ZLink just showed itself without the user asking (B12: CarPlay opens only when tapped). */
@@ -41,6 +48,10 @@ internal object ControlRules {
         val tap = lastTapAtMs
         return tap == null || nowMs - tap > ZLINK_TAP_GRACE_MS
     }
+
+    /** True if an unrequested ZLink may be sent back now (rate limit, see [ZLINK_SEND_BACK_MIN_INTERVAL_MS]). */
+    fun maySendBack(nowMs: Long, lastSentBackAtMs: Long?): Boolean =
+        lastSentBackAtMs == null || nowMs - lastSentBackAtMs >= ZLINK_SEND_BACK_MIN_INTERVAL_MS
 }
 
 /**
@@ -55,6 +66,8 @@ internal class SystemControlsImpl(private val graph: AppServices) : SystemContro
     @Volatile private var lastCarPlayTapAtMs: Long? = null
 
     @Volatile private var zlinkConnectedAtMs: Long? = null
+
+    @Volatile private var zlinkSentBackAtMs: Long? = null
     private var wakeJob: Job? = null
 
     /** Called once from SystemModule.start. */
@@ -69,9 +82,12 @@ internal class SystemControlsImpl(private val graph: AppServices) : SystemContro
                     e.status == "DISCONNECT" -> zlinkConnectedAtMs = null
                     ControlRules.isZlinkShown(e.status) &&
                         ControlRules.isUnrequestedZlink(now, zlinkConnectedAtMs, lastCarPlayTapAtMs) -> {
-                        Log.i(TAG, "CarPlay came up on its own after the phone connected; back to Home")
-                        zlinkConnectedAtMs = null // Only the first auto-launch is sent back.
-                        bringOurHomeToFront()
+                        zlinkConnectedAtMs = null // Only the first auto-launch after a connect is sent back.
+                        if (ControlRules.maySendBack(now, zlinkSentBackAtMs)) {
+                            Log.i(TAG, "CarPlay came up on its own after the phone connected; back to Home")
+                            zlinkSentBackAtMs = now
+                            bringOurHomeToFront()
+                        }
                     }
                 }
             }

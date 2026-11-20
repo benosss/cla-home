@@ -115,7 +115,45 @@ class StockLauncherTest {
         val pid = MutableStateFlow<Int?>(2099)
         val health = MutableStateFlow(SourceHealth(source = "logcat", status = SourceHealth.Status.OK, lastFrameAtMs = 0L))
         val clock = Clock { scope.testScheduler.currentTime }
-        val stock = StockLauncherImpl(scope.backgroundScope, clock, { health }, { pid }, actions)
+        var mayInterrupt = true
+        val stock = StockLauncherImpl(scope.backgroundScope, clock, { health }, { pid }, actions, mayInterrupt = { mayInterrupt })
+    }
+
+    @Test
+    fun theWatchdogNeverCoversCarPlayOrWazeOrInterruptsWhileDriving() = runTest {
+        val h = Harness(this)
+        advanceTimeBy(60_000) // the log has been silent for a minute
+        h.mayInterrupt = false // another app in front, or moving
+        h.stock.ensureRunning()
+        settle()
+        assertTrue("nothing started over another app or while moving", h.actions.log.isEmpty())
+        // Back on our Home, parked: now it may.
+        h.mayInterrupt = true
+        h.stock.ensureRunning()
+        runCurrent()
+        assertEquals(listOf("stock"), h.actions.log)
+    }
+
+    @Test
+    fun theWatchdogGivesUpAfterTwoLaunchesWithoutCarDataAndSaysSo() = runTest {
+        val h = Harness(this)
+        advanceTimeBy(60_000)
+        repeat(StockLauncherImpl.MAX_FAILED_ATTEMPTS) {
+            h.stock.ensureRunning()
+            settle(StockLauncherImpl.MIN_RELAUNCH_INTERVAL_MS + 1_000) // no frames ever arrive
+        }
+        assertEquals(StockLauncherImpl.MAX_FAILED_ATTEMPTS, h.actions.log.count { it == "stock" })
+        assertTrue(h.stock.stockServiceProblem.value != null)
+        h.actions.log.clear()
+        settle(StockLauncherImpl.MIN_RELAUNCH_INTERVAL_MS + 1_000)
+        h.stock.ensureRunning()
+        settle()
+        assertTrue("gave up: no more stock-screen flashes", h.actions.log.isEmpty())
+        // Live frames again: all well, the note goes.
+        h.health.value = h.health.value.copy(lastFrameAtMs = testScheduler.currentTime)
+        h.stock.ensureRunning()
+        settle()
+        assertEquals(null, h.stock.stockServiceProblem.value)
     }
 
     @Test

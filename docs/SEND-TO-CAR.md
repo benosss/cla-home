@@ -16,8 +16,9 @@ The secret topic is the only key. Nothing in this file contains it, and nothing 
 
 ## 1. The secret topic (once, on the Mac)
 
-The topic lives in `~/.config/cla-home/ntfy_topic`: 32 characters of `A-Z a-z 0-9 _ -`, nothing else. If the file
-is missing or malformed, the build still works and "Send to CLA" shows as disabled.
+The topic lives in `~/.config/cla-home/ntfy_topic`: exactly 32 characters of `A-Z a-z 0-9 _ -`, nothing else. If the
+file is missing or malformed, the build still works (it prints a warning, never the value) and "Send to CLA" shows as
+disabled.
 
 To create one without ever displaying it:
 
@@ -97,11 +98,26 @@ The car only ever starts **Waze navigation** with a `waze://` intent addressed t
 - Paused while the screen is off and while the unit is in MCU standby (ACC off); reconnects on wake.
 - Status: **Apps → Settings → Send to CLA**: *Listening*, *Connecting*, *Offline* (no network or backing off),
   *Paused* (screen off / standby) or *Disabled* (no topic in the build).
+- Started routes are rate limited: at most one every 30 s and five per 10 minutes; the rest are dropped
+  (`RATE_LIMITED`). A burst (the replay after a reconnect) starts only the newest route.
+- Only accepted routes are remembered (64 ids), plus the time of the newest one: anything older is a replay, even if
+  its id was forgotten.
+- On screen, under the setup QR, Settings shows the three essential steps (copy the link, POST it from the
+  Shortcut, Share Sheet on). This file is the full guide.
 
 ## 7. Privacy and rotating the topic
 
-- Anyone who knows the topic can send the car a destination (and nothing else). ntfy.sh is a public service:
-  messages sit in its cache for up to 12 hours. Don't send anything you wouldn't put in a navigation app.
+- Anyone who knows the topic can send the car a destination (and nothing else), and can read the destinations you
+  share from ntfy.sh's cache. ntfy.sh is a public service: messages sit in its cache for up to 12 hours. Don't send
+  anything you wouldn't put in a navigation app.
+- **Where the topic can be read (owner decision: accepted, REQUIREMENTS C6 puts it in `BuildConfig`).** It is
+  compiled into the APK, and `/system/priv-app/ClaHome/ClaHome.apk` is world-readable (0644): any app installed on
+  the unit, and anyone on the unit's root adb, can pull the APK and read it. Install only apps you trust, keep network
+  adb off when not deploying (docs/SECURITY.md), and rotate the topic if you suspect either.
+- **Build outputs are secret too.** `app/build/outputs/mapping/release/` (R8's mapping and the resource shrinker's
+  `resources.txt`) lists the topic as a plain string constant. It is git-ignored; never share those files for crash
+  deobfuscation.
+- **Never share the Shortcut** (iCloud link, AirDrop): it embeds the publish URL.
 - To rotate: create a new topic (section 1), rebuild and reinstall, then update the URL in the Shortcut (section
   2 and 3.4). Old messages to the old topic are ignored.
 

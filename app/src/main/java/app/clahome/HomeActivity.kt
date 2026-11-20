@@ -20,8 +20,17 @@ class HomeActivity : ComponentActivity() {
 
     private lateinit var delegate: HomeActivityDelegate
 
+    private var safeMode = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (CrashGuard.isTripped(this)) {
+            // This build kept crashing: the stock launcher is HOME until a different APK is installed.
+            safeMode = true
+            CrashGuard.handOverToStock(this)
+            finish()
+            return
+        }
         val graph = appGraph
         graph.start()
 
@@ -35,12 +44,14 @@ class HomeActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (safeMode) return
         setIntent(intent)
         delegate.onNewIntent(this, intent)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (safeMode) return
         delegate.onWindowFocusChanged(this, hasFocus)
     }
 
@@ -50,6 +61,7 @@ class HomeActivity : ComponentActivity() {
      * calls, safety alerts and ACC on wake it from the car area.
      */
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (safeMode) return super.dispatchTouchEvent(ev)
         val hooks = appGraph.stockLauncher as? StockHooks
         if (hooks != null && hooks.screenOff.value) {
             if (ev.actionMasked == MotionEvent.ACTION_DOWN) hooks.wakeScreen()
@@ -62,5 +74,5 @@ class HomeActivity : ComponentActivity() {
     // ComponentActivity re-declares it with @RestrictTo.
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean =
-        delegate.dispatchKeyEvent(this, event) || super.dispatchKeyEvent(event)
+        (!safeMode && delegate.dispatchKeyEvent(this, event)) || super.dispatchKeyEvent(event)
 }

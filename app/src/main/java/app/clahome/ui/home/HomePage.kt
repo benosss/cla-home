@@ -210,7 +210,11 @@ private fun CarCard(car: CarState, status: CarStatus, modifier: Modifier) {
                 Column(verticalArrangement = Arrangement.spacedBy(20.px)) {
                     Row {
                         Stat("Range", car.rangeKm?.takeIf { it > 0 }?.toString(), "km", Modifier.width(132.px))
-                        Stat("Fuel", car.fuelL100?.let { String.format(java.util.Locale.UK, "%.1f", it) }, "L/100")
+                        // This car's CAN box has no fuel field (B6, docs/car-data.md): the slot shows the average
+                        // speed instead, unless a CAN box ever reports consumption.
+                        val fuel = car.fuelL100
+                        if (fuel != null) Stat("Fuel", String.format(java.util.Locale.UK, "%.1f", fuel), "L/100")
+                        else Stat("Avg speed", car.avgSpeedKmh?.toString(), "km/h")
                     }
                     Row {
                         // The driver's side (right, RHD) set point, or "Off" (B7).
@@ -250,8 +254,13 @@ private fun Stat(label: String, value: String?, unit: String?, modifier: Modifie
     }
 }
 
-/** linear-gradient(165°, c1@33% 0%, c2@12% 42%, rgba(14,14,18,0.92) 72%), drawn at draw time. */
+/**
+ * linear-gradient(165°, c1@33% 0%, c2@12% 42%, rgba(14,14,18,0.92) 72%), drawn at draw time over an opaque #0E0E12
+ * base, so the background glow never sits behind the card's text (A3: tint behind text stays dark; the glow can then
+ * be bright enough to see elsewhere).
+ */
 internal fun Modifier.songTint(c1: State<Color>, c2: State<Color>, radius: Float): Modifier = drawBehind {
+    drawRoundRect(MUSIC_CARD_BASE, cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius))
     val angle = (165.0 - 90.0) * PI / 180.0 // CSS angles start at "to top"
     val dx = cos(angle).toFloat()
     val dy = sin(angle).toFloat()
@@ -269,6 +278,9 @@ internal fun Modifier.songTint(c1: State<Color>, c2: State<Color>, radius: Float
     )
     drawRoundRect(brush, cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius))
 }
+
+/** The music card's opaque base under the song tint (ArtColors clamps c1 against it). */
+internal val MUSIC_CARD_BASE = Color(0xFF0E0E12)
 
 @Composable
 private fun MusicCard(m: HomeModel, a: HomeActions, modifier: Modifier) {
@@ -379,7 +391,8 @@ private fun AppButton(label: String, dot: Color, locked: Boolean, onClick: () ->
     Row(
         Modifier
             .height(88.px)
-            .background(Tokens.Button, RoundedCornerShape(24.px))
+            // Locked (moving): no button surface, so it doesn't invite a tap that does nothing (A12).
+            .then(if (locked) Modifier.alpha(0.45f) else Modifier.background(Tokens.Button, RoundedCornerShape(24.px)))
             .tap(enabled = !locked, onClick = onClick)
             .padding(horizontal = 28.px),
         verticalAlignment = Alignment.CenterVertically,

@@ -43,6 +43,8 @@ internal data class RelayGate(val awake: Boolean, val online: Boolean, val netwo
  *   it opens again.
  * - A burst of accepted messages (the replay after a reconnect) is settled for [settleMs] and only the newest
  *   one is handed to [onRoute], so Waze isn't sent through every route of the last half hour.
+ * - Started routes are rate limited ([StartLimiter]): if the topic ever leaked, a stream of posts can't keep
+ *   rerouting Waze and flashing the banner while driving. The excess is dropped as RATE_LIMITED.
  * - Never logs the topic, URLs, message content or destinations: [log] gets fixed strings and enum names.
  */
 internal class RelayEngine(
@@ -57,6 +59,7 @@ internal class RelayEngine(
     private val healthyAfterMs: Long = HEALTHY_AFTER_MS,
     private val rateLimitDelayMs: Long = RATE_LIMIT_DELAY_MS,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val limiter: StartLimiter = StartLimiter(),
     private val onRoute: suspend (RouteRequest) -> Unit,
     private val log: (String) -> Unit = {},
 ) {
@@ -171,17 +174,16 @@ internal class RelayEngine(
             NtfyProtocol.EVENT_OPEN, NtfyProtocol.EVENT_KEEPALIVE -> serverClock.update(event.time)
             NtfyProtocol.EVENT_MESSAGE -> {
                 val nowSec = serverClock.nowSec()
-                when (val v = MessagePolicy.evaluate(event, topic, nowSec, seen::contains)) {
+                when (val v = MessagePolicy.evaluate(event, topic, nowSec, seen.watermarkSec, seen::contains)) {
                     is Verdict.Accept -> {
                         seen.add(v.id, v.timeSec, nowSec)
                         _status.update { it.copy(lastMessageAtMs = clock.nowMs()) }
                         log("Route accepted")
                         settler.offer(v.route, v.timeSec)
                     }
-                    is Verdict.Reject -> {
-                        if (v.id != null && v.why != Rejection.DUPLICATE) seen.add(v.id, v.timeSec ?: nowSec, nowSec)
-                        if (v.why != Rejection.DUPLICATE) log("Message ignored: ${v.why}")
-                    }
+                    // Rejected ids are not remembered: junk must never push accepted ones out of the bounded set,
+                    // and a replayed reject is simply rejected again.
+                    is Verdict.Reject -> if (v.why != Rejection.DUPLICATE) log("Message ignored: ${v.why}")
                 }
             }
             else -> Unit
@@ -205,6 +207,10 @@ internal class RelayEngine(
             job = scope.launch {
                 delay(settleMs)
                 val pick = synchronized(this@Settler) { newest.also { newest = null } } ?: return@launch
+                if (!limiter.tryStart(clock.nowMs())) {
+                    log("Message ignored: ${Rejection.RATE_LIMITED}")
+                    return@launch
+                }
                 onRoute(pick.first)
             }
         }
@@ -214,5 +220,27 @@ internal class RelayEngine(
         const val SETTLE_MS = 1_500L
         const val HEALTHY_AFTER_MS = 30_000L
         const val RATE_LIMIT_DELAY_MS = 60_000L
+    }
+}
+
+/**
+ * At most one started route per [minGapMs] and [maxPerWindow] per [windowMs] ([app.clahome.core.Clock] time).
+ * Thread-safe.
+ */
+internal class StartLimiter(
+    private val minGapMs: Long = 30_000L,
+    private val maxPerWindow: Int = 5,
+    private val windowMs: Long = 10 * 60_000L,
+) {
+    private val starts = ArrayDeque<Long>()
+
+    @Synchronized
+    fun tryStart(nowMs: Long): Boolean {
+        while (starts.isNotEmpty() && nowMs - starts.first() >= windowMs) starts.removeFirst()
+        val last = starts.lastOrNull()
+        if (last != null && nowMs - last < minGapMs) return false
+        if (starts.size >= maxPerWindow) return false
+        starts.addLast(nowMs)
+        return true
     }
 }

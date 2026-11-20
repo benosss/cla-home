@@ -96,6 +96,7 @@ internal class SpotifyHandoffImpl(private val graph: AppServices) : SpotifyHando
     private fun launchRun(reason: HandoffReason, isRetry: Boolean) {
         if (!isConfigured) return
         graph.env.scope.launch(graph.env.dispatchers.io) {
+            if (reason != HandoffReason.MANUAL && inStandby()) return@launch
             if (!_signedIn.value) refreshSignedIn()
             if (!_signedIn.value) return@launch
             if (!running.tryLock()) return@launch
@@ -115,6 +116,18 @@ internal class SpotifyHandoffImpl(private val graph: AppServices) : SpotifyHando
                 running.unlock()
             }
         }
+    }
+
+    /**
+     * True in MCU standby (ignition off). The stock launcher force-stops us at ACC off and Android restarts our HOME
+     * at once: that fresh process sees the network come up (BOOT) while the owner walks away with the iPhone, and
+     * must not pull its playback to a car whose amplifier is already off. So automatic triggers first wait briefly
+     * for the standby flag to be rebuilt ([app.clahome.core.StockStatus.restored]), then skip while in standby.
+     */
+    private suspend fun inStandby(): Boolean {
+        val status = graph.stockEvents.status
+        if (!status.value.restored) withTimeoutOrNull(STANDBY_RESTORE_WAIT_MS) { status.first { it.restored } }
+        return status.value.standby
     }
 
     private suspend fun runHandoff(reason: HandoffReason): HandoffOutcome {
@@ -260,6 +273,8 @@ internal class SpotifyHandoffImpl(private val graph: AppServices) : SpotifyHando
     }
 
     private companion object {
+        /** How long an automatic trigger waits for the standby flag after a process start. */
+        const val STANDBY_RESTORE_WAIT_MS = 5_000L
         const val TAG = "SpotifyHandoff"
         const val PREFS = "spotify_handoff"
         const val KEY_DEVICE_HINT = "device_name_hint"

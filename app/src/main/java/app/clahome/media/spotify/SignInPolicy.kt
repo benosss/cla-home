@@ -11,12 +11,31 @@ import java.net.URLDecoder
  * - Top-level pages load only over HTTPS from Spotify's account hosts ([ACCOUNT_HOSTS]): the login/consent
  *   pages and the login challenge (captcha) page. JavaScript therefore only ever runs for those origins (plus
  *   the frames they embed themselves, e.g. reCAPTCHA).
- * - Frames must be HTTPS (or `about:`/inline documents). Sub-resources must be HTTPS or inline (`data:`/`blob:`, which reach neither the
- *   network nor the device). `file:`, `content:`, `javascript:`, `intent:` and plain HTTP are refused everywhere.
+ * - Main-frame requests are checked again where every request passes ([request]): a form POST doesn't go through
+ *   `shouldOverrideUrlLoading`, so without this a main-frame POST to another host would load and run its script.
+ * - Frames must be HTTPS from the login's own hosts or its captcha vendors ([FRAME_HOST_SUFFIXES]; DEVICE-VERIFY with
+ *   the real login, K5), or `about:`/inline documents. Sub-resources must be HTTPS or inline (`data:`/`blob:`, which
+ *   reach neither the network nor the device). `file:`, `content:`, `javascript:`, `intent:` and plain HTTP are
+ *   refused everywhere.
  * - `clahome://callback` is consumed by us and never loaded.
  */
 object SignInPolicy {
     val ACCOUNT_HOSTS = setOf("accounts.spotify.com", "challenge.spotify.com")
+
+    /** Frames the login may embed: Spotify itself and the captcha vendors it uses. Matched as host suffixes. */
+    val FRAME_HOST_SUFFIXES = setOf(
+        "spotify.com",
+        "scdn.co",
+        "spotifycdn.com",
+        "google.com",
+        "gstatic.com",
+        "recaptcha.net",
+        "hcaptcha.com",
+        "arkoselabs.com",
+    )
+
+    /** Oldest WebView (Chromium) major version the sign-in runs on; older renderers have known exploitable bugs. */
+    const val MIN_WEBVIEW_MAJOR = 80
     private const val CALLBACK_SCHEME = "clahome"
     private const val CALLBACK_HOST = "callback"
 
@@ -32,8 +51,29 @@ object SignInPolicy {
             return if (mainFrame && uri.host?.lowercase() == CALLBACK_HOST) Decision.CALLBACK else Decision.BLOCK
         }
         if (scheme != "https" || uri.rawUserInfo != null) return Decision.BLOCK
-        if (!mainFrame) return Decision.ALLOW
+        if (!mainFrame) return if (isFrameHost(uri.host)) Decision.ALLOW else Decision.BLOCK
         return if (isAccountHost(uri.host)) Decision.ALLOW else Decision.BLOCK
+    }
+
+    /**
+     * Every request, from `shouldInterceptRequest`: sub-resources by [subresourceAllowed], main-frame documents (form
+     * POSTs included) only from the account hosts.
+     */
+    fun request(url: String, mainFrame: Boolean): Boolean {
+        if (!subresourceAllowed(url)) return false
+        if (!mainFrame) return true
+        return isAccountHost(parse(url)?.host)
+    }
+
+    fun isFrameHost(host: String?): Boolean {
+        val h = host?.lowercase()?.trimEnd('.') ?: return false
+        return FRAME_HOST_SUFFIXES.any { h == it || h.endsWith(".$it") }
+    }
+
+    /** True if a WebView with [versionName] (e.g. "119.0.6045.193") is new enough; unknown versions pass. */
+    fun webViewSupported(versionName: String?): Boolean {
+        val major = versionName?.substringBefore('.')?.toIntOrNull() ?: return true
+        return major >= MIN_WEBVIEW_MAJOR
     }
 
     /** Any request the page makes (scripts, images, XHR, frames): HTTPS, or inline `data:`/`blob:` content. */

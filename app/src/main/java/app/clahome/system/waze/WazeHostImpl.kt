@@ -65,8 +65,11 @@ internal class WazeHostImpl(private val graph: AppServices) : WazeHost {
             false
         }
 
+    /** Off the main thread at start-up: loads the preferences and the boot-constant feature flags. */
     fun warmUp() {
         _diagnostics.update { it.copy(preferred = preferred) }
+        multiDisplay
+        freeform
     }
 
     override fun setPreferredStrategy(strategy: WazeStrategy) {
@@ -76,11 +79,19 @@ internal class WazeHostImpl(private val graph: AppServices) : WazeHost {
         choose()
     }
 
+    /**
+     * Returns at once: picking the strategy reads preferences and asks the package manager (binder calls), so it
+     * runs on the next main-loop turn, never inside Home's first composition (J1).
+     */
     override fun createPanelView(context: Context): View {
         val view = WazePanelView(context, this)
         panel = WeakReference(view)
-        choose()
+        view.post { if (panel?.get() === view) choose() }
         return view
+    }
+
+    override fun setNightMode(night: Boolean) {
+        panel?.get()?.setNight(night)
     }
 
     override fun setPanelBounds(rectPx: Rect?) {
@@ -119,15 +130,28 @@ internal class WazeHostImpl(private val graph: AppServices) : WazeHost {
         return start(intent, null)
     }
 
+    /**
+     * Full screen (B11) without tearing the panel down first: releasing the ActivityView destroys its display and the
+     * Waze activity on it, asynchronously, racing this start. Android 9 moves the existing Waze task to the requested
+     * display instead ("reparentToDisplay"), keeping its state; the panel stays alive and takes Waze back when Home
+     * shows again (WazePanelView). DEVICE-VERIFY both directions on the unit.
+     */
     override fun openFullScreen() {
         val intent = launchIntent() ?: return log("Waze is not installed")
-        panel?.get()?.releaseEmbedded()
         freeformShownFor = null
         val options = ActivityOptions.makeBasic()
         // Out of the virtual display / freeform stack, onto the main display, full screen.
         options.launchDisplayId = Display.DEFAULT_DISPLAY
         Hidden.setLaunchWindowingMode(options, WINDOWING_MODE_FULLSCREEN)
         start(intent, options)
+    }
+
+    internal fun homeVisible(): Boolean = graph.homeVisible.value
+
+    /** Our HOME back in front (Waze landed full screen instead of in the panel). */
+    internal fun showOurHome() {
+        start(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setPackage(Packages.SELF)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION), null)
     }
 
     // Called by the panel view.
@@ -171,12 +195,16 @@ internal class WazeHostImpl(private val graph: AppServices) : WazeHost {
         return why == null
     }
 
-    private fun multiDisplaySupported(): Boolean =
-        context.packageManager.hasSystemFeature(FEATURE_MULTI_DISPLAY)
-
-    private fun freeformSupported(): Boolean =
+    // Both only change with a reboot: asked once (warmUp does it off the main thread).
+    private val multiDisplay: Boolean by lazy { context.packageManager.hasSystemFeature(FEATURE_MULTI_DISPLAY) }
+    private val freeform: Boolean by lazy {
         context.packageManager.hasSystemFeature(PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT) ||
             Settings.Global.getInt(context.contentResolver, "enable_freeform_support", 0) != 0
+    }
+
+    private fun multiDisplaySupported(): Boolean = multiDisplay
+
+    private fun freeformSupported(): Boolean = freeform
 
     /**
      * Freeform: our Home went in front of the Waze window (e.g. a tap on Home's left side focuses its task).

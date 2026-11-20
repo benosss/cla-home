@@ -44,7 +44,9 @@ import app.clahome.media.spotify.Pkce
 import app.clahome.media.spotify.SignInPolicy
 import app.clahome.media.spotify.SignInWebData
 import app.clahome.media.spotify.SpotifyHandoffImpl
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 
 /**
@@ -63,20 +65,33 @@ class SpotifyAuthActivity : ComponentActivity() {
     private var state: String = ""
     private val phase = mutableStateOf(Phase.SIGN_IN)
 
-    private enum class Phase { SIGN_IN, EXCHANGING, DONE, CANCELLED, FAILED, UNAVAILABLE }
+    private enum class Phase { SIGN_IN, EXCHANGING, DONE, CANCELLED, FAILED, UNAVAILABLE, OLD_WEBVIEW }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         verifier = savedInstanceState?.getString(KEY_VERIFIER) ?: Pkce.newVerifier()
         state = savedInstanceState?.getString(KEY_STATE) ?: Pkce.newState()
         val handoff = appServices.spotify as? SpotifyHandoffImpl
-        if (handoff == null || !handoff.isConfigured) phase.value = Phase.UNAVAILABLE
+        if (handoff == null || !handoff.isConfigured) {
+            phase.value = Phase.UNAVAILABLE
+        } else if (!SignInPolicy.webViewSupported(webViewVersion())) {
+            // An old system WebView renders the login inside our (platform-signed) app: refuse, ask for an update.
+            phase.value = Phase.OLD_WEBVIEW
+        }
 
         setContent {
             val driving by appServices.driving.state.collectAsStateWithLifecycle()
             Screen(phase.value, moving = driving.moving, onClose = ::finish) { WebContainer() }
         }
     }
+
+    /** Leaving the screen any way (✕, back, cancel, a failed sign-in) never leaves Spotify's web session behind. */
+    override fun onDestroy() {
+        if (isFinishing) SignInWebData.clear()
+        super.onDestroy()
+    }
+
+    private fun webViewVersion(): String? = runCatching { WebView.getCurrentWebViewPackage()?.versionName }.getOrNull()
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
@@ -146,9 +161,10 @@ class SpotifyAuthActivity : ComponentActivity() {
                 }
             }
 
-            // Belt and braces: anything that isn't HTTPS (or inline data) never reaches the network or the disk.
+            // Every request: nothing but HTTPS (or inline data), and main-frame documents (form POSTs included, which
+            // skip shouldOverrideUrlLoading) only from Spotify's account hosts.
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
-                if (SignInPolicy.subresourceAllowed(request.url.toString())) null else blocked()
+                if (SignInPolicy.request(request.url.toString(), request.isForMainFrame)) null else blocked()
         }
         // Page console messages can contain URLs (with the client id or the code): keep them out of logcat.
         view.webChromeClient = object : WebChromeClient() {
@@ -166,8 +182,14 @@ class SpotifyAuthActivity : ComponentActivity() {
         if (phase.value != Phase.SIGN_IN) return
         when (val result = SignInPolicy.parseCallback(url, state)) {
             is SignInPolicy.Callback.Code -> exchange(result.code)
-            is SignInPolicy.Callback.Denied -> phase.value = Phase.CANCELLED
-            SignInPolicy.Callback.StateMismatch, SignInPolicy.Callback.Invalid -> phase.value = Phase.FAILED
+            is SignInPolicy.Callback.Denied -> {
+                phase.value = Phase.CANCELLED
+                SignInWebData.clear()
+            }
+            SignInPolicy.Callback.StateMismatch, SignInPolicy.Callback.Invalid -> {
+                phase.value = Phase.FAILED
+                SignInWebData.clear()
+            }
         }
     }
 
@@ -175,9 +197,13 @@ class SpotifyAuthActivity : ComponentActivity() {
         val handoff = appServices.spotify as? SpotifyHandoffImpl ?: return
         phase.value = Phase.EXCHANGING
         lifecycleScope.launch {
-            val ok = handoff.completeSignIn(code, verifier)
-            // Only the encrypted OAuth tokens are kept; the web session goes either way.
-            SignInWebData.clear()
+            val ok = try {
+                handoff.completeSignIn(code, verifier)
+            } finally {
+                // Only the encrypted OAuth tokens are kept; the web session goes either way, even if this screen is
+                // closed mid-exchange (the clear itself can't be cancelled).
+                withContext(NonCancellable) { SignInWebData.clear() }
+            }
             phase.value = if (ok) Phase.DONE else Phase.FAILED
             if (ok) finish()
         }
@@ -220,6 +246,7 @@ class SpotifyAuthActivity : ComponentActivity() {
             ) {
                 when {
                     phase == Phase.UNAVAILABLE -> Message("Spotify sign-in isn't set up in this build")
+                    phase == Phase.OLD_WEBVIEW -> Message("Update Android System WebView first (Play Store), then try again")
                     moving -> Message("Sign in when parked")
                     phase == Phase.EXCHANGING -> Message("Signing in…")
                     phase == Phase.CANCELLED -> Message("Sign-in was cancelled. Close and try again.")

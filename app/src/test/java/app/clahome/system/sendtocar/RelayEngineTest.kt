@@ -19,6 +19,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -29,7 +30,7 @@ import java.util.concurrent.TimeUnit
 /** The ntfy subscription loop against a local MockWebServer standing in for ntfy.sh. */
 class RelayEngineTest {
 
-    private val topic = "test_topic_0123456789abcdefXYZ-" // fake: never the real one
+    private val topic = "test_topic_0123456789abcdefXYZ-_" // fake (32 chars): never the real one
     private val serverNow = 1_800_000_000L
     private lateinit var server: MockWebServer
     private val routes = Channel<RouteRequest>(Channel.UNLIMITED)
@@ -48,7 +49,11 @@ class RelayEngineTest {
         server.shutdown()
     }
 
-    private fun engine(seen: SeenIds = SeenIds(), backoffBaseMs: Long = 20) = RelayEngine(
+    private fun engine(
+        seen: SeenIds = SeenIds(),
+        backoffBaseMs: Long = 20,
+        limiter: StartLimiter = StartLimiter(minGapMs = 0, maxPerWindow = 100),
+    ) = RelayEngine(
         http = OkHttpClient.Builder().readTimeout(5, TimeUnit.SECONDS).build(),
         base = server.url("/"),
         topic = topic,
@@ -59,6 +64,7 @@ class RelayEngineTest {
         settleMs = 150,
         healthyAfterMs = 60_000,
         rateLimitDelayMs = 50,
+        limiter = limiter,
         onRoute = { routes.send(it) },
         log = { logs += it },
     )
@@ -136,6 +142,29 @@ class RelayEngineTest {
         assertEquals("Paddington Station", (nextRoute() as RouteRequest.Query).text)
         assertNull(nextRoute(500))
         job.cancelAndJoin()
+    }
+
+    @Test
+    fun startedRoutesAreRateLimitedSoALeakedTopicCantKeepReroutingWaze() = runBlocking {
+        // A route was started a moment ago; a second one now is dropped, not started.
+        val limiter = StartLimiter(minGapMs = 60_000, maxPerWindow = 5)
+        assertTrue(limiter.tryStart(System.nanoTime() / 1_000_000)) // the engine's clock
+        server.enqueue(stream(open(), message("r2", 2, "Baker Street")))
+        val e = engine(limiter = limiter)
+        val job = scope.launch { e.run(MutableStateFlow(RelayGate(awake = true, online = true))) }
+        assertNull(nextRoute(700))
+        assertTrue(logs.any { it == "Message ignored: RATE_LIMITED" })
+        job.cancelAndJoin()
+    }
+
+    @Test
+    fun startLimiterAllowsOnePerGapAndFivePerWindow() {
+        val l = StartLimiter(minGapMs = 30_000, maxPerWindow = 5, windowMs = 600_000)
+        assertTrue(l.tryStart(0))
+        assertFalse(l.tryStart(29_999))
+        for (i in 1..4) assertTrue(l.tryStart(i * 30_000L))
+        assertFalse("sixth within ten minutes", l.tryStart(5 * 30_000L))
+        assertTrue("first one aged out", l.tryStart(600_000L))
     }
 
     @Test

@@ -7,14 +7,15 @@ import kotlin.math.min
  * The song-driven motion formulas (docs/DESIGN.md "Background" and "Music card", docs/REQUIREMENTS.md A3/A4),
  * in one pure place so the UI and the media area agree and the numbers are unit-tested.
  *
- * - Glow: DESIGN's curve `0.42 + v/700` (capped at 0.6) is rescaled into the owner's A3 cap of 35 %, so it
- *   still rises with speed: parked 0.245, 126 km/h and up 0.35. Night (A11) caps it at 0.15.
+ * - Glow: DESIGN's curve `0.42 + v/700` (capped at 0.6) is rescaled into the owner's A3 cap of 39 % (owner decision
+ *   2026-11-21, after a visual comparison), so it still rises with speed: parked 0.273, 126 km/h and up 0.39.
+ *   Night (A11) caps it at 0.15.
  * - Visualiser energy: `0.45 + 0.55 · min(1, v/100)` multiplies the bar amplitude (D3).
  * - Motion never stops while the screen is on (A4): the phase rate and amplitude only grow with speed.
  */
 object MediaMotion {
-    /** A3: glow opacity never exceeds this. */
-    const val MAX_GLOW = 0.35f
+    /** A3: glow opacity never exceeds this (owner decision 2026-11-21). */
+    const val MAX_GLOW = 0.39f
 
     /** A11: glow cap at night (low beam on). */
     const val NIGHT_GLOW = 0.15f
@@ -40,10 +41,12 @@ object MediaMotion {
     fun amplitude(speedKmh: Float): Float = 1f + max(0f, speedKmh) / 160f
 
     /**
-     * How much of the strongest song colour can sit behind text on the music card in the worst case:
-     * the card's c1 layer at 33 % over a full-strength glow blob of the same colour at [MAX_GLOW].
-     * [app.clahome.media.ArtColors] clamps colours against this so the tint behind text stays dark.
+     * How much of the strongest song colour sits behind text on the music card: the card's c1 layer at 33 %. The
+     * card has an opaque base (#0E0E12) under its tint, so no glow adds to it; [app.clahome.media.ArtColors] clamps
+     * the card colours against this, and the glow colours separately (bright enough to see in the gaps).
      */
     const val CARD_TINT_ALPHA = 0.33f
-    val worstCaseTintCoverage: Float get() = 1f - (1f - CARD_TINT_ALPHA) * (1f - MAX_GLOW)
+
+    /** Opaque base of the music card under its tint. */
+    const val CARD_BASE = 0xFF0E0E12.toInt()
 }

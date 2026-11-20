@@ -243,6 +243,27 @@ class SystemAndroidTest {
     }
 
     @Test
+    fun freeformFallbackPinsWazeToThePanelBoundsInAFreeformWindow() {
+        // C2: no multi-display feature, freeform enabled at deploy time: Waze in a freeform window over the panel.
+        android.provider.Settings.Global.putInt(app.contentResolver, "enable_freeform_support", 1)
+        install(Packages.WAZE)
+        val host = WazeHostImpl(FakeServices(app))
+        host.setPreferredStrategy(WazeStrategy.FREEFORM)
+        assertEquals(WazeStrategy.FREEFORM, host.strategy.value)
+        val panel = android.graphics.Rect(1168, 24, 1896, 696)
+        host.setPanelBounds(panel)
+        val started = shadowOf(app).nextStartedActivityForResult
+        assertEquals(Packages.WAZE, started.intent.`package` ?: started.intent.component?.packageName)
+        val options = started.options!!
+        @Suppress("DEPRECATION")
+        assertEquals(panel, options.getParcelable<android.graphics.Rect>("android:activity.launchBounds"))
+        assertEquals(5, options.getInt("android.activity.windowingMode")) // WINDOWING_MODE_FREEFORM
+        // Off Home: the panel goes away, our Home comes back above the freeform window.
+        host.setPanelBounds(null)
+        assertTrue(shadowOf(app).nextStartedActivity.hasCategory(Intent.CATEGORY_HOME))
+    }
+
+    @Test
     fun appGraphWiresTheRealSystemServices() {
         val graph = (app as app.clahome.ClaHomeApp).graph
         assertTrue(graph.systemControls is SystemControlsImpl)
@@ -264,7 +285,7 @@ class SystemAndroidTest {
         assertEquals(RelayState.DISABLED, off.status.value.state)
         assertNull(NtfySendToCarRelay(graph, topic = "bad topic with spaces 0123456789").publishUrl())
 
-        val fake = "fake_topic_for_tests_0123456789ab"
+        val fake = "fake_topic_for_tests_0123456789a" // 32 chars (C6)
         val on = NtfySendToCarRelay(graph, topic = fake)
         assertEquals("https://ntfy.sh/$fake", on.publishUrl())
         assertEquals(RelayState.CONNECTING, on.status.value.state)

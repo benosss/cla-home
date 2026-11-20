@@ -40,7 +40,7 @@ import kotlin.math.sin
  * so the media area's colour clamp and the UI use the same numbers.
  */
 object BlobMotion {
-    /** REQUIREMENTS A3: the glow is at most 35 % opacity. */
+    /** REQUIREMENTS A3: the glow is at most 39 % opacity (owner decision 2026-11-21). */
     const val GLOW_MAX = MediaMotion.MAX_GLOW
 
     /** REQUIREMENTS A11 / DESIGN: at night (low beam) the glow is capped at 15 %. */
@@ -53,7 +53,7 @@ object BlobMotion {
 
     /**
      * Blob 1 opacity. DESIGN's curve `min(0.6, 0.42 + v/700)` keeps its shape (livelier with speed, A4) but is
-     * rescaled so its ceiling is REQUIREMENTS A3's 35 %: 0.245 parked, 0.35 from about 126 km/h. Night caps it at 15 %.
+     * rescaled so its ceiling is REQUIREMENTS A3's 39 %: 0.273 parked, 0.39 from about 126 km/h. Night caps it at 15 %.
      */
     fun glow(speedKmh: Int, night: Boolean): Float = MediaMotion.glowAlpha(speedKmh.toFloat(), night)
 
@@ -76,9 +76,9 @@ object BlobMotion {
  */
 @Composable
 fun BlobBackground(colors: MediaColors, speedKmh: State<Int>, night: Boolean, active: Boolean) {
-    // Read only inside draw: the 1.5 s crossfade redraws without recomposing.
-    val c1 = animateColorAsState(colors.c1, tween(1_500), label = "c1")
-    val c2 = animateColorAsState(colors.c2, tween(1_500), label = "c2")
+    // Read only inside draw: the 1.5 s crossfade redraws without recomposing. The glow colours, not the card tint.
+    val c1 = animateColorAsState(colors.glow1, tween(1_500), label = "c1")
+    val c2 = animateColorAsState(colors.glow2, tween(1_500), label = "c2")
     val mask = remember { blobMask(MASK_PX) }
     val phase = remember { mutableFloatStateOf(0f) }
     val animate = LocalAnimate.current && active

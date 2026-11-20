@@ -10,6 +10,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -24,18 +27,23 @@ import app.clahome.ui.theme.px
 import app.clahome.ui.theme.sub
 import app.clahome.ui.theme.text
 
+/** What a tap on the next-turn chip does: back to Home, where the map is (provided by the UI root). */
+val LocalNextTurnClick = staticCompositionLocalOf<(() -> Unit)?> { null }
+
 /**
  * Waze's next turn on the pages other than Home (REQUIREMENTS C3; DESIGN "Up next"): 88 tall, turn icon 40,
- * distance 36/700, street 22. Read-only: Waze itself keeps navigating in the background.
+ * distance 36/700, street 22. Waze itself keeps navigating in the background; a tap goes back to the map on Home.
  */
 @Composable
 fun NextTurnChip(turn: NextTurn, modifier: Modifier = Modifier, maxWidth: Int = 520) {
     val ink = LocalInk.current
+    val onClick = LocalNextTurnClick.current
     Row(
         modifier
             .widthIn(max = maxWidth.px)
             .height(88.px)
             .background(Tokens.Button, RoundedCornerShape(24.px))
+            .then(if (onClick != null) Modifier.semantics { contentDescription = "Show the map" }.tap(onClick = onClick) else Modifier)
             .padding(horizontal = 20.px),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -49,9 +57,13 @@ fun NextTurnChip(turn: NextTurn, modifier: Modifier = Modifier, maxWidth: Int = 
     }
 }
 
+/** A bare EXIT (no side in Waze's text) draws as a left-hand slip road: UK exits are on the left, never a right turn. */
 internal fun maneuverIcon(m: Maneuver) = when (m) {
-    Maneuver.LEFT, Maneuver.SHARP_LEFT, Maneuver.SLIGHT_LEFT -> Icons.TurnLeft
-    Maneuver.RIGHT, Maneuver.SHARP_RIGHT, Maneuver.SLIGHT_RIGHT, Maneuver.EXIT -> Icons.TurnRight
+    Maneuver.LEFT, Maneuver.SHARP_LEFT -> Icons.TurnLeft
+    Maneuver.SLIGHT_LEFT -> Icons.SlightLeft
+    Maneuver.RIGHT, Maneuver.SHARP_RIGHT -> Icons.TurnRight
+    Maneuver.SLIGHT_RIGHT -> Icons.SlightRight
+    Maneuver.EXIT -> Icons.ExitLeft
     Maneuver.U_TURN -> Icons.UTurn
     Maneuver.ROUNDABOUT -> Icons.Roundabout
     Maneuver.ARRIVE -> Icons.Flag

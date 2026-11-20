@@ -29,16 +29,20 @@ val spotifyClientId: String = providers
         }
     }
 
-// Secret ntfy.sh topic for the Waze "Send to CLA" relay (docs/REQUIREMENTS.md C6). Treated like a password:
-// never printed, logged or committed. Missing file means "" and the relay disables itself.
+// Secret ntfy.sh topic for the Waze "Send to CLA" relay (docs/REQUIREMENTS.md C6): exactly 32 chars of
+// [A-Za-z0-9_-]. Treated like a password: never printed, logged or committed. A missing or malformed file means ""
+// and the relay disables itself: the feature is off, the build is never broken (C6).
 val ntfyTopic: String = providers
     .fileContents(objects.fileProperty().fileValue(claHomeConfigDir.resolve("ntfy_topic")))
     .asText
     .map { it.trim() }
     .getOrElse("")
-    .also { t ->
-        if (t.isNotEmpty() && !t.matches(Regex("[A-Za-z0-9_-]{24,64}"))) {
-            throw GradleException("ntfy_topic must be 24-64 chars of [A-Za-z0-9_-] (value not shown)")
+    .let { t ->
+        if (t.isEmpty() || t.matches(Regex("[A-Za-z0-9_-]{32}"))) {
+            t
+        } else {
+            logger.warn("ntfy_topic is not 32 chars of [A-Za-z0-9_-] (value not shown): Send to CLA is disabled in this build")
+            ""
         }
     }
 
@@ -182,6 +186,10 @@ abstract class SignWithPlatformKeyTask : DefaultTask() {
     @get:Input
     abstract val expectedCertSha1: Property<String>
 
+    /** REQUIREMENTS J4: the signed APK must stay under this many bytes (it lives in /system/priv-app). */
+    @get:Input
+    abstract val maxApkBytes: Property<Long>
+
     @get:OutputFile
     abstract val signedApk: RegularFileProperty
 
@@ -246,7 +254,13 @@ abstract class SignWithPlatformKeyTask : DefaultTask() {
             throw GradleException("Release APK signer SHA-1 $signers does not match the platform cert $expected.")
         }
         aligned.delete()
-        logger.lifecycle("Platform-signed APK: ${output.path} (signer SHA-1 $expected)")
+        val size = output.length()
+        val budget = maxApkBytes.get()
+        if (size > budget) {
+            output.delete()
+            throw GradleException("Release APK is $size bytes, over the $budget byte budget (REQUIREMENTS J4).")
+        }
+        logger.lifecycle("Platform-signed APK: ${output.path} (signer SHA-1 $expected, $size of $budget bytes)")
     }
 }
 
@@ -268,6 +282,7 @@ androidComponents {
             platformKey.set(claHomeConfigDir.resolve("keys/platform.pk8"))
             platformCert.set(claHomeConfigDir.resolve("keys/platform.x509.pem"))
             expectedCertSha1.set(platformCertSha1)
+            maxApkBytes.set(4L * 1024 * 1024)
             signedApk.set(layout.buildDirectory.file("outputs/apk/release/ClaHome-release.apk"))
         }
     }

@@ -1,0 +1,99 @@
+package app.clahome.ui
+
+import androidx.compose.ui.graphics.Color
+import app.clahome.core.CallState
+import app.clahome.core.OverlayEvent
+import app.clahome.core.Radar
+import app.clahome.core.SafetyIssue
+import app.clahome.ui.overlay.OutsideOverlayRules
+import app.clahome.ui.overlay.OverlayGeometry
+import app.clahome.ui.overlay.safetySubline
+import app.clahome.ui.pages.AppTile
+import app.clahome.ui.pages.SettingsRow
+import app.clahome.ui.pages.cappedWhileMoving
+import app.clahome.ui.pages.enabled
+import app.clahome.ui.pages.phoneOpensWhile
+import app.clahome.ui.pages.seekPosition
+import app.clahome.ui.theme.Icons
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** The lockouts and overlay placement rules added after the expert review (A12, G1, B8, B16, A8, A11). */
+class DrivingLockoutRulesTest {
+
+    private val safety = OverlayEvent.SafetyAlert(listOf(SafetyIssue.DOOR_REAR_LEFT), 50)
+
+    @Test
+    fun safetyAlertsAndTheVolumePillShowOverOtherAppsButNeverOverHome() {
+        assertEquals(safety, OutsideOverlayRules.shown(safety, homeVisible = false, standby = false))
+        val volume = OverlayEvent.VolumeFeedback(5, 30, false)
+        assertEquals(volume, OutsideOverlayRules.shown(volume, homeVisible = false, standby = false))
+        assertNull("Home draws its own", OutsideOverlayRules.shown(safety, homeVisible = true, standby = false))
+        assertNull(OutsideOverlayRules.shown(safety, homeVisible = false, standby = true))
+        assertNull("the stock call window covers calls outside Home", OutsideOverlayRules.shown(OverlayEvent.Call(CallState.Ringing("A", null)), false, false))
+        // The window is exactly the banner, left of the map (G3).
+        val b = OutsideOverlayRules.bounds(safety)
+        assertEquals(listOf(160, 24, 984, 112), b.toList())
+        assertTrue(b[0] + b[2] <= 1168)
+    }
+
+    @Test
+    fun theVolumePillStartsBelowTheWazeExpandButton() {
+        // Expand button: x 1792-1872, y 48-128 (HomePage). The pill: x 1792-1896.
+        assertTrue(OverlayGeometry.VOLUME_TOP >= 128 + 16)
+        assertEquals(1792, OverlayGeometry.VOLUME_X)
+        assertTrue(OverlayGeometry.VOLUME_TOP + OverlayGeometry.VOLUME_H <= 720 - 100)
+    }
+
+    @Test
+    fun theMovingCapAlwaysKeepsThePinnedTilesAndSettings() {
+        val pinned = (1..6).map { AppTile("P$it", null, fullScreen = true) {} }
+        val others = (1..40).map { AppTile("O$it", null, fullScreen = true) {} }
+        val settings = AppTile("Settings", Icons.Settings, fullScreen = false) {}
+        val capped = cappedWhileMoving(pinned + others + settings, max = 24, pinned = 6)
+        assertEquals(24, capped.size)
+        assertEquals("Settings", capped.last().label)
+        assertEquals(pinned.map { it.label }, capped.take(6).map { it.label })
+        val few = pinned + settings
+        assertEquals(few, cappedWhileMoving(few, max = 24, pinned = 6))
+    }
+
+    @Test
+    fun stockFullScreensLockWhileMoving() {
+        val sound = SettingsRow("Sound", "x", Icons.Sliders, lockedWhileMoving = true) {}
+        val screenOff = SettingsRow("Screen off", "x", Icons.Power) {}
+        assertTrue(sound.enabled(moving = false))
+        assertFalse(sound.enabled(moving = true))
+        assertTrue("screen off stays available", screenOff.enabled(moving = true))
+        // The stock phone screen (dialpad, whole contacts list): parked, or during a call.
+        assertTrue(phoneOpensWhile(moving = false, call = CallState.Idle))
+        assertFalse(phoneOpensWhile(moving = true, call = CallState.Idle))
+        assertTrue(phoneOpensWhile(moving = true, call = CallState.Active("A", null, 0)))
+    }
+
+    @Test
+    fun seekingMapsTheWholeStripAndClamps() {
+        assertEquals(0L, seekPosition(-5f, 400f, 200_000))
+        assertEquals(100_000L, seekPosition(200f, 400f, 200_000))
+        assertEquals(200_000L, seekPosition(900f, 400f, 200_000))
+        assertEquals(0L, seekPosition(10f, 0f, 200_000))
+    }
+
+    @Test
+    fun theObstacleLineMatchesTheColourOfTheClosestArc() {
+        fun radar(rearLeft: Int) = Radar(12, 12, 12, 12, rearLeft, 12, 12, 12)
+        assertEquals(Attention.CRITICAL, radarAttention(radar(2)))
+        assertEquals(Attention.WARNING, radarAttention(radar(4)))
+        assertEquals(Attention.WARNING, radarAttention(radar(6)))
+    }
+
+    @Test
+    fun theSafetySublineIsNeverBrighterThanTheNightWhites() {
+        assertEquals(Color(0xFFF2C4C4).red, safetySubline(Color.White).red, 0.01f)
+        val night = safetySubline(Color(0xFFE0E0E0))
+        assertTrue(night.red <= 0xE0 / 255f + 1e-3f && night.green < night.red)
+    }
+}

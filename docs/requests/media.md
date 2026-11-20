@@ -2,7 +2,7 @@
 
 ## UI: glow opacity must use the A3 cap (35 %)
 
-- **Status:** done (audit/ui + merge): the UI rescaled DESIGN's curve to the 35 % cap; at the merge `BlobMotion` delegates to `MediaMotion.glowAlpha` / `phaseRatePerSec` / `amplitude`, so there is one formula.
+- **Status:** done (audit/ui + merge): the UI rescaled DESIGN's curve to the 35 % cap; at the merge `BlobMotion` delegates to `MediaMotion.glowAlpha` / `phaseRatePerSec` / `amplitude`, so there is one formula. **Superseded (2026-11-21):** the owner raised the cap to 39 % (A3), and the glow now has its own colours (`MediaColors.glow1/glow2`); see docs/REVIEW.md #18-19.
 - **What:** in `ui/components/BlobBackground.kt`, replace `BlobMotion.glow()` (`min(0.6, 0.42 + v/700)`, night 0.15) with `app.clahome.core.MediaMotion.glowAlpha(speedKmh, night)`. Keep the x0.75 / x0.45 weights for blobs 2 and 3. Optionally use `MediaMotion.phaseRatePerSec(v)` and `MediaMotion.amplitude(v)` for the drift too.
 - **Why:** REQUIREMENTS A3 says "Glow is at most 35 % opacity". The current curve reaches 0.42–0.60 in the day. `MediaMotion.glowAlpha` keeps DESIGN's speed curve but rescales it into the cap: 0.245 when parked, rising to 0.35 from 126 km/h, and 0.15 at night. It's unit-tested in `ArtColorsAndBandsTest`. `ArtColors` also clamps song colours against this 35 % worst case, so the tint behind text stays at luminance ≤ 0.06.
 - **Workaround until then:** none needed for safety. The colours are already clamped for a 35 % glow. A higher glow only makes the background brighter than the owner asked for.

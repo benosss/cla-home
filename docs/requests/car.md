@@ -4,7 +4,7 @@ Background for all of these: `docs/car-data.md` sections 4 and 7 (verified in th
 
 ## system: ignore the HOME intent the stock launcher injects (G4)
 
-- **Status:** done (merge): `HomeActivityDelegateImpl.onNewIntent` skips `navigate(HOME)` while `StockHooks.isInjectedHomeExpected()`; tested in `SystemAndroidTest.theHomeKeyTheStockLauncherInjectsKeepsThePage`. PageKeeper stays as a second guard.
+- **Status:** done (merge): `HomeActivityDelegateImpl.onNewIntent` skips `navigate(HOME)` while `StockHooks.isInjectedHomeExpected()`; tested in `SystemAndroidTest.theHomeKeyTheStockLauncherInjectsKeepsThePage`. PageKeeper stayed as a second guard until the expert review fixes (2026-11-21) removed it: it could only undo a deliberate Home (docs/REVIEW.md #14).
 - **What:** in `system/HomeActivityDelegateImpl.onNewIntent`, navigate to `Page.HOME` only when the stock launcher isn't expected to have injected it:
   ```kotlin
   override fun onNewIntent(activity: ComponentActivity, intent: Intent) {

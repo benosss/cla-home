@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -150,6 +151,13 @@ internal fun mediaSources(media: MediaState?, moving: Boolean, a: MediaActions):
     )
 }
 
+/** Height of the seek strip: the 16 px bar sits in an 80 px touch target (A8). */
+internal const val SEEK_TARGET_PX = 80
+
+/** The position a tap or drag at [x] on a strip [width] wide seeks to, clamped to the track. */
+internal fun seekPosition(x: Float, width: Float, durationMs: Long): Long =
+    if (width <= 0f) 0L else ((x / width).coerceIn(0f, 1f) * durationMs).toLong()
+
 /** One control of the transport row, for knob focus. */
 internal class TransportControl(val kind: Kind, val action: () -> Unit) {
     enum class Kind { SHUFFLE, PREV, PLAY_PAUSE, NEXT, REPEAT, LIKE }
@@ -242,25 +250,46 @@ private fun NowPlayingCard(m: MediaModel, a: MediaActions, transport: List<Trans
                     BasicText(media.album.orEmpty(), style = sub(20), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.weight(1f))
                     if (media.liked != null) {
-                        IconTile(Icons.Heart, size = 80, iconSize = 36, radius = 24, background = Tokens.Button, tint = ink.silver, active = media.liked == true, focused = focused(TransportControl.Kind.LIKE), onClick = a.like)
+                        // Liked = a filled heart in white; not liked = an outline in silver. The tile stays a plain
+                        // button, so it never competes with the metal play button (A2).
+                        val liked = media.liked == true
+                        IconTile(
+                            if (liked) Icons.HeartFilled else Icons.Heart, size = 80, iconSize = 36, radius = 24, background = Tokens.Button,
+                            tint = if (liked) ink.primary else ink.silver, focused = focused(TransportControl.Kind.LIKE),
+                            contentDescription = if (liked) "Liked" else "Like", onClick = a.like,
+                        )
                     }
                 }
             }
             Spacer(Modifier.height(28.px))
             val energy = remember { derivedStateOf { visualizerEnergy(m.speedKmh.value) } }
             VisualizerBars(m.levels, bars = 64, barWidth = 8, maxHeight = 84, energy = energy, c1 = c1, c2 = c2)
-            Spacer(Modifier.height(24.px))
+            // The seek strip below is 80 tall with the 16 px bar centred: its own padding replaces the old 24 px gap.
             val now = m.nowMs
             val fraction = { if (media.durationMs > 0) media.positionAt(now.value).toFloat() / media.durationMs else 0f }
-            // Seeking only when parked.
-            val seek = if (!m.moving && media.durationMs > 0) {
-                Modifier.pointerInput(media.durationMs) {
-                    detectTapGestures { o -> a.seekTo((o.x / size.width * media.durationMs).toLong()) }
-                }
+            // Seeking only when parked, by tap or drag anywhere on an 80 px tall strip (A8 target size).
+            val canSeek = !m.moving && media.durationMs > 0
+            val seek = if (canSeek) {
+                Modifier
+                    .pointerInput(media.durationMs) {
+                        detectTapGestures { o -> a.seekTo(seekPosition(o.x, size.width.toFloat(), media.durationMs)) }
+                    }
+                    .pointerInput(media.durationMs) {
+                        // One seek where the finger lifts, not a seek per move event.
+                        var x = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = { x = it.x },
+                            onDragEnd = { a.seekTo(seekPosition(x, size.width.toFloat(), media.durationMs)) },
+                            onHorizontalDrag = { change, _ -> x = change.position.x },
+                        )
+                    }
             } else Modifier
-            // A position thumb only for a known length (not live streams or the phone's Bluetooth audio).
-            ProgressBar(fraction, ink.silver, thumb = if (media.durationMs > 0) 16 else 0, modifier = seek.height(16.px))
-            Spacer(Modifier.height(10.px))
+            // A position thumb only for a known length and only when seeking works (not while moving, live streams or
+            // the phone's Bluetooth audio), so it never invites a tap that is ignored.
+            Box(Modifier.fillMaxWidth().height(SEEK_TARGET_PX.px).then(seek), contentAlignment = Alignment.Center) {
+                ProgressBar(fraction, ink.silver, thumb = if (canSeek) 16 else 0, modifier = Modifier.height(16.px))
+            }
+
             // The phone's Bluetooth audio reports no position or length: no times at all rather than a made-up clock.
             if (media.appPackage != Packages.BT_AUDIO) {
                 Row(Modifier.fillMaxWidth()) {

@@ -24,12 +24,19 @@ object NextTurnParser {
         return NextTurn(maneuver(all), label, streetName?.trim()?.trimEnd('.', ',')?.take(60), nowMs)
     }
 
+    /**
+     * The manoeuvre named in [s]. A motorway exit takes its side from the text ("Exit left", "Keep left to take the
+     * exit": a slight left); [Maneuver.EXIT] is kept for an exit with no side given. In the UK exits are usually on
+     * the left, so the chip never draws a bare exit as a right turn.
+     */
     fun maneuver(s: String): Maneuver {
         val t = s.lowercase()
         return when {
             "u-turn" in t || "u turn" in t || "make a u" in t -> Maneuver.U_TURN
             "roundabout" in t -> Maneuver.ROUNDABOUT
             "arriv" in t || "destination" in t -> Maneuver.ARRIVE
+            "exit" in t && "left" in t -> Maneuver.SLIGHT_LEFT
+            "exit" in t && "right" in t -> Maneuver.SLIGHT_RIGHT
             "exit" in t -> Maneuver.EXIT
             "sharp left" in t -> Maneuver.SHARP_LEFT
             "sharp right" in t -> Maneuver.SHARP_RIGHT

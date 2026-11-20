@@ -34,6 +34,10 @@ class CallTracker(private val wallClock: () -> Long) {
     private var callDirection = CallLogEntry.Direction.INCOMING
     private var lastCallEventAtMs = 0L
 
+    /** [apply] time of the last line from the BT module (any line, not only call events). */
+    var lastBtLineAtMs = 0L
+        private set
+
     /**
      * Applies one BT log message. [live] = false for lines replayed from the log buffer at start-up: they
      * update the phone connection and phonebook but never start a call (it may have ended long ago).
@@ -41,6 +45,7 @@ class CallTracker(private val wallClock: () -> Long) {
      */
     fun apply(message: String, nowMs: Long, live: Boolean): Boolean {
         val body = message.substringAfter(PREFIX, missingDelimiterValue = "").ifEmpty { return false }
+        if (live) lastBtLineAtMs = nowMs
         val before = Triple(state, recent, connectedPhone)
         when {
             body.startsWith(" hexstring: MX0") -> deviceName(body.removePrefix(" hexstring: MX0"))
@@ -59,14 +64,20 @@ class CallTracker(private val wallClock: () -> Long) {
         return before != Triple(state, recent, connectedPhone)
     }
 
-    /** Safety net: a ringing/dialing state with no BT traffic for [timeoutMs] is dropped. */
-    fun expire(nowMs: Long, timeoutMs: Long = 120_000L): Boolean {
+    /**
+     * Safety net for a missed end-of-call line: a ringing/dialing state with no call event for [timeoutMs] is
+     * dropped, and an active call once the BT module has logged nothing at all for [activeTimeoutMs] (a stuck
+     * "active" call would keep the wheel's Answer/Hang-up from skipping tracks for the rest of the drive, F1).
+     */
+    fun expire(nowMs: Long, timeoutMs: Long = 120_000L, activeTimeoutMs: Long = ACTIVE_TIMEOUT_MS): Boolean {
         val s = state
-        if ((s is CallState.Ringing || s is CallState.Dialing) && nowMs - lastCallEventAtMs > timeoutMs) {
-            endCall()
-            return true
+        val expired = when (s) {
+            is CallState.Ringing, is CallState.Dialing -> nowMs - lastCallEventAtMs > timeoutMs
+            is CallState.Active -> nowMs - maxOf(lastCallEventAtMs, lastBtLineAtMs) > activeTimeoutMs
+            CallState.Idle -> false
         }
-        return false
+        if (expired) endCall()
+        return expired
     }
 
     private fun status(status: String, nowMs: Long, live: Boolean) {
@@ -153,12 +164,14 @@ class CallTracker(private val wallClock: () -> Long) {
     /** Last 9 digits: matches "+44 7700 900123" with "07700900123". */
     private fun String.phoneKey(): String? = filter { it.isDigit() }.takeLast(9).takeIf { it.length >= 5 }
 
-    private companion object {
-        const val PREFIX = "tag-bt2"
-        const val ADDRESS_LEN = 12
-        const val MAX_RECENT = 6
-        const val MAX_NAME = 48
-        const val MAX_PHONEBOOK = 3_000
-        const val DEFAULT_PHONE_NAME = "Phone"
+    companion object {
+        /** An active call with no BT log line at all for this long is considered over (DEVICE-VERIFY with real calls). */
+        const val ACTIVE_TIMEOUT_MS = 15 * 60_000L
+        private const val PREFIX = "tag-bt2"
+        private const val ADDRESS_LEN = 12
+        private const val MAX_RECENT = 6
+        private const val MAX_NAME = 48
+        private const val MAX_PHONEBOOK = 3_000
+        private const val DEFAULT_PHONE_NAME = "Phone"
     }
 }

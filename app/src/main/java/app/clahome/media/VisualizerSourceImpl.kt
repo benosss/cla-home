@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
 import app.clahome.core.AppServices
+import app.clahome.core.StockHooks
 import app.clahome.core.VisualizerMode
 import app.clahome.core.VisualizerSource
 import kotlinx.coroutines.NonCancellable
@@ -19,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -180,9 +182,11 @@ internal class VisualizerSourceImpl(private val graph: AppServices) : Visualizer
 
     fun watch() {
         if (!started.compareAndSet(false, true)) return
+        // The stock MCU backlight-off (`main_close_screen`, B14) leaves Android interactive: idle with it too (J2).
+        val screenOff = (graph.stockLauncher as? StockHooks)?.screenOff ?: flowOf(false)
         graph.env.scope.launch {
-            combine(requested, graph.homeVisible, graph.stockEvents.status) { want, visible, stock ->
-                want && visible && !stock.standby
+            combine(requested, graph.homeVisible, graph.stockEvents.status, screenOff) { want, visible, stock, off ->
+                want && visible && !stock.standby && !off
             }.distinctUntilChanged().collectLatest { active ->
                 if (active) run() else idle()
             }

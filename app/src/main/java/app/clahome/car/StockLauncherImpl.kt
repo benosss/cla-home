@@ -4,7 +4,6 @@ import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.os.SystemClock
 import app.clahome.core.CameraView
 import app.clahome.core.Clock
 import app.clahome.core.Packages
@@ -175,15 +174,13 @@ internal class AndroidStockActions(private val context: Context) : StockActions 
     )
 
     override fun loadPrimedPid(): Int? = runCatching {
-        if (prefs.getLong(KEY_BOOT, 0L) == bootId()) prefs.getInt(KEY_PID, 0).takeIf { it > 0 } else null
+        if (prefs.getString(KEY_BOOT_ID, null) == BootId.current) prefs.getInt(KEY_PID, 0).takeIf { it > 0 } else null
     }.getOrNull()
 
+    /** Pids are only comparable within one boot: stored with the kernel's boot id (not the clock-derived boot time). */
     override fun savePrimedPid(pid: Int) {
-        runCatching { prefs.edit().putInt(KEY_PID, pid).putLong(KEY_BOOT, bootId()).apply() }
+        runCatching { prefs.edit().putInt(KEY_PID, pid).putString(KEY_BOOT_ID, BootId.current).apply() }
     }
-
-    /** Device boot time at minute resolution: pids are only comparable within one boot. */
-    private fun bootId(): Long = (System.currentTimeMillis() - SystemClock.elapsedRealtime()) / 60_000L
 
     private fun start(intent: Intent): Boolean = try {
         context.startActivity(intent)
@@ -200,7 +197,7 @@ internal class AndroidStockActions(private val context: Context) : StockActions 
         const val TAG = "StockLauncher"
         const val PREFS = "car_stock_launcher"
         const val KEY_PID = "primed_pid"
-        const val KEY_BOOT = "primed_boot"
+        const val KEY_BOOT_ID = "primed_boot_id"
         const val STOCK_LAUNCHER_ACTIVITY = "com.touchus.benchilauncher.Launcher"
     }
 }
@@ -212,12 +209,18 @@ internal class AndroidStockActions(private val context: Context) : StockActions 
  * MainService is not exported and only the stock `Launcher` activity starts it (`Launcher.onCreate`);
  * `LauncherApplication.onCreate` doesn't, so a broadcast that merely wakes the process is not enough.
  * [ensureRunning] therefore starts that activity once, waits for CAN frames to appear in the log (which
- * proves MainService runs) and returns to our HOME. It only does so when the log has gone quiet, and at
- * most once per [MIN_RELAUNCH_INTERVAL_MS], because it briefly shows the stock screen.
+ * proves MainService runs) and returns to our HOME. Because that briefly covers the screen, it only does so:
+ * - when no live stock log line has arrived for [FRESH_MS] (replayed lines never count, see [CarLogPipeline]);
+ * - while our Home is in front and the car is parked ([mayInterrupt]): never over CarPlay, full-screen Waze or
+ *   another app, never while driving; otherwise it waits for the next check;
+ * - at most once per [MIN_RELAUNCH_INTERVAL_MS], and at most [MAX_FAILED_ATTEMPTS] times per process when no
+ *   frames follow (READ_LOGS missing, CAN box unplugged, a firmware log-format change): then it gives up and says
+ *   so in [stockServiceProblem] instead of flashing the stock screen every 10 minutes.
  *
  * @param health the car data source health (CAN frames in the log = MainService runs).
  * @param stockPid the stock launcher's process id from its log lines (see [CarLogPipeline.stockPid]).
- * @param onHomeGuard told when an injected KEYCODE_HOME is expected, until when (see [PageKeeper]).
+ * @param mayInterrupt true while starting the stock Launcher may cover the screen (our Home in front, parked).
+ * @param onHomeGuard told when an injected KEYCODE_HOME is expected, until when.
  */
 internal class StockLauncherImpl(
     private val scope: CoroutineScope,
@@ -225,6 +228,7 @@ internal class StockLauncherImpl(
     private val health: () -> StateFlow<SourceHealth>,
     private val stockPid: () -> StateFlow<Int?>,
     private val actions: StockActions,
+    private val mayInterrupt: () -> Boolean = { true },
     private val onHomeGuard: (untilMs: Long) -> Unit = {},
 ) : StockLauncher, StockControl {
 
@@ -246,6 +250,10 @@ internal class StockLauncherImpl(
 
     private val _screenOff = MutableStateFlow(false)
     override val screenOff: StateFlow<Boolean> = _screenOff.asStateFlow()
+
+    private var failedAttempts = 0
+    private val _problem = MutableStateFlow<String?>(null)
+    override val stockServiceProblem: StateFlow<String?> = _problem.asStateFlow()
 
     override val cameraViewOpen: Boolean
         get() = cameraOpenedAtMs?.let { clock.nowMs() - it < CAMERA_TIMEOUT_MS } ?: false
@@ -350,7 +358,13 @@ internal class StockLauncherImpl(
     }
 
     private suspend fun ensureRunningNow() {
-        if (logIsFresh()) return
+        if (logIsFresh()) {
+            if (_problem.value != null) _problem.value = null
+            failedAttempts = 0
+            return
+        }
+        if (failedAttempts >= MAX_FAILED_ATTEMPTS) return
+        if (!mayInterrupt()) return
         val last = lastLaunchAtMs
         if (last != null && clock.nowMs() - last < MIN_RELAUNCH_INTERVAL_MS) return
 
@@ -363,7 +377,16 @@ internal class StockLauncherImpl(
         val frame = withTimeoutOrNull(WAIT_FOR_SERVICE_MS) {
             health().first { (it.lastFrameAtMs ?: Long.MIN_VALUE) >= launchedAt }
         }
-        if (frame == null) CarLog.w(TAG, "No CAN frames ${WAIT_FOR_SERVICE_MS}ms after starting the stock launcher")
+        if (frame == null) {
+            failedAttempts++
+            CarLog.w(TAG, "No CAN frames ${WAIT_FOR_SERVICE_MS}ms after starting the stock launcher ($failedAttempts/$MAX_FAILED_ATTEMPTS)")
+            if (failedAttempts >= MAX_FAILED_ATTEMPTS) {
+                _problem.value = "No car data after starting the stock launcher $MAX_FAILED_ATTEMPTS times; stopped trying"
+            }
+        } else {
+            failedAttempts = 0
+            _problem.value = null
+        }
         markPrimed()
         delay(SETTLE_MS)
         guardHome(HOME_RETURN_GUARD_MS)
@@ -382,6 +405,9 @@ internal class StockLauncherImpl(
         const val SETTLE_MS = 400L
         const val HOME_RETURN_GUARD_MS = 1_500L
         const val MIN_RELAUNCH_INTERVAL_MS = 10 * 60_000L
+
+        /** Relaunches with no CAN frames afterwards before the watchdog gives up for this process. */
+        const val MAX_FAILED_ATTEMPTS = 2
 
         /** Forget a 360° view we opened after this long, in case its close was never seen. */
         const val CAMERA_TIMEOUT_MS = 10 * 60_000L

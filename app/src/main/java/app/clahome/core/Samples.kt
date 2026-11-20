@@ -15,7 +15,8 @@ object Samples {
         avgSpeedKmh = 34,
         outsideTempC = 29.0f,
         rangeKm = 512,
-        fuelL100 = 6.4f,
+        // This car's CAN box never reports fuel (docs/car-data.md): the UI must look right without it.
+        fuelL100 = null,
         odometerKm = 48_213,
         rpm = 0,
         tripTimeMin = 42,
@@ -38,7 +39,8 @@ object Samples {
         positionMs = 81_000L,
         positionUpdatedAtMs = 0L,
         isPlaying = true,
-        colors = MediaColors(c1 = Color(0xFF6D28D9), c2 = Color(0xFF1D4ED8)),
+        // Card tint as ArtColors clamps it (dark behind text); glow colours kept bright enough to see (A3).
+        colors = MediaColors(c1 = Color(0xFF4A1C94), c2 = Color(0xFF173DA8), glow1 = Color(0xFF6D28D9), glow2 = Color(0xFF1D4ED8)),
     )
 
     val connectivity = ConnectivityState(

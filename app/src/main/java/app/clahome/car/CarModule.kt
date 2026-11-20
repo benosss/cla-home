@@ -69,19 +69,23 @@ object CarModule {
 
     fun drivingStateProvider(graph: AppServices): DrivingStateProvider = DrivingStateProviderImpl(graph)
 
-    fun stockLauncher(graph: AppServices): StockLauncher {
-        val pages = PageKeeper(graph.env.scope, graph.env.clock) { graph.navigator }
-        return StockLauncherImpl(
-            scope = graph.env.scope,
-            clock = graph.env.clock,
-            health = { graph.carData.health },
-            stockPid = { pipeline(graph).stockPid },
-            actions = AndroidStockActions(graph.env.context),
-            onHomeGuard = pages::keepUntil,
-        )
-    }
+    /**
+     * The HomeActivity delegate ignores the KEYCODE_HOME the stock launcher injects while
+     * [app.clahome.core.StockHooks.isInjectedHomeExpected] (G4). A deliberate Home (rail tap, knob star, knob Back)
+     * inside that window is the driver's and is never undone.
+     */
+    fun stockLauncher(graph: AppServices): StockLauncher = StockLauncherImpl(
+        scope = graph.env.scope,
+        clock = graph.env.clock,
+        health = { graph.carData.health },
+        stockPid = { pipeline(graph).stockPid },
+        actions = AndroidStockActions(graph.env.context),
+        // Starting the stock Launcher covers whatever is in front: only over our own Home, and only when parked.
+        mayInterrupt = { graph.homeVisible.value && !graph.driving.state.value.moving },
+    )
 
-    fun stockEventSource(graph: AppServices): StockEventSource = StockEventSourceImpl(graph.env.clock)
+    fun stockEventSource(graph: AppServices): StockEventSource =
+        StockEventSourceImpl(graph.env.clock, DeviceAccStore(graph.env.context))
 
     /** Called once per process from AppGraph.start(), off the main thread. */
     fun start(graph: AppServices) {
@@ -91,9 +95,13 @@ object CarModule {
 
         val events = graph.stockEvents as? StockEventSourceImpl
         if (events != null) {
-            // ACC on/off is also in the log, which (unlike broadcasts) other apps can't spoof cheaply.
+            // The ACC state saved earlier in this boot, then the one the log seed shows (which wins): after the stock
+            // launcher force-stops us at ACC off, the restarted process must know it is in standby (H2).
+            events.loadSaved()
+            graph.env.scope.launch { pipeline.restoredAcc.collect { it?.let(events::onRestored) } }
+            // ACC on/off is also in the log; only the stock launcher's uid is accepted there (LogOriginFilter).
             graph.env.scope.launch { pipeline.stockEvents.collect(events::onTrusted) }
-            registerStockReceiver(graph.env.context, events)
+            registerStockReceivers(graph.env.context, events)
         }
 
         (graph.stockLauncher as? StockLauncherImpl)?.let { watchStockLayers(graph, it) }
@@ -134,19 +142,21 @@ object CarModule {
 
     /**
      * Manifest receivers of a targetSdk >= 26 app miss these implicit broadcasts, so register at runtime too.
-     * Exported because the senders are other apps; the input is untrusted and parsed by [StockEventSourceImpl].
+     * The MCU actions require [StockEvent.MCU_SENDER_PERMISSION] from the sender (I2): only the stock launcher (system
+     * uid) can send them. ZLink is a normal app, so its status is accepted from anyone; its effects are rate limited
+     * ([app.clahome.system.SystemControlsImpl]).
      */
-    private fun registerStockReceiver(context: Context, events: StockEventSourceImpl) {
-        val filter = IntentFilter().apply {
-            addAction(StockEvent.ACTION_WAKE)
-            addAction(StockEvent.ACTION_STANDBY)
-            addAction(StockEvent.ACTION_ZLINK)
-        }
+    private fun registerStockReceivers(context: Context, events: StockEventSourceImpl) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) = events.onBroadcast(intent)
         }
-        // Process-lifetime registration on the application context: nothing to unregister.
-        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        val mcu = IntentFilter().apply {
+            addAction(StockEvent.ACTION_WAKE)
+            addAction(StockEvent.ACTION_STANDBY)
+        }
+        // Process-lifetime registrations on the application context: nothing to unregister.
+        ContextCompat.registerReceiver(context, receiver, mcu, StockEvent.MCU_SENDER_PERMISSION, null, ContextCompat.RECEIVER_EXPORTED)
+        ContextCompat.registerReceiver(context, receiver, IntentFilter(StockEvent.ACTION_ZLINK), ContextCompat.RECEIVER_EXPORTED)
     }
 }
 
@@ -173,14 +183,50 @@ private class LogcatCallSource(pipeline: CarLogPipeline, private val context: Co
     override fun hangUp() = StockBroadcasts.answerOrHangUp(context, answer = false)
 }
 
+/** The last ACC state, kept for the rest of this boot (device-protected storage, so it works before unlock). */
+internal interface AccStore {
+    /** The standby flag saved earlier in this boot, or null. */
+    fun load(): Boolean?
+
+    fun save(standby: Boolean)
+}
+
+internal class DeviceAccStore(context: Context) : AccStore {
+    private val prefs by lazy {
+        context.createDeviceProtectedStorageContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    }
+
+    override fun load(): Boolean? = runCatching {
+        if (prefs.getString(KEY_BOOT_ID, null) == BootId.current && prefs.contains(KEY_STANDBY)) prefs.getBoolean(KEY_STANDBY, false) else null
+    }.getOrNull()
+
+    // commit(): the stock launcher force-stops us right after ACC off, an async write could be lost.
+    override fun save(standby: Boolean) {
+        runCatching { prefs.edit().putString(KEY_BOOT_ID, BootId.current).putBoolean(KEY_STANDBY, standby).commit() }
+    }
+
+    private companion object {
+        const val PREFS = "car_acc"
+        const val KEY_BOOT_ID = "boot_id"
+        const val KEY_STANDBY = "standby"
+    }
+}
+
 /**
- * MCU ACC on/off and ZLink status. [onBroadcast] input is UNTRUSTED (exported receiver): only known actions
- * and bounded string extras are read, and the effects are benign (pause/resume, status text).
+ * MCU ACC on/off and ZLink status. [onBroadcast] input is UNTRUSTED for ZLink (any app can send it): only known
+ * actions and bounded string extras are read. The MCU actions reach us only from senders holding
+ * [StockEvent.MCU_SENDER_PERMISSION] (the stock launcher).
  *
  * ACC arrives twice (the broadcast and the stock launcher's log line): a repeat of the same ACC event
  * within [ACC_REPEAT_MS] updates nothing and isn't re-emitted.
+ *
+ * After a process start the standby flag is rebuilt, without emitting events, from [AccStore] (this boot) and then
+ * from the log seed ([onRestored]); a live event always wins over both.
  */
-internal class StockEventSourceImpl(private val clock: Clock = Clock { System.nanoTime() / 1_000_000L }) : StockEventSource {
+internal class StockEventSourceImpl(
+    private val clock: Clock = Clock { System.nanoTime() / 1_000_000L },
+    private val store: AccStore? = null,
+) : StockEventSource {
     private val _events = MutableSharedFlow<StockEvent>(extraBufferCapacity = 8, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     override val events: SharedFlow<StockEvent> = _events.asSharedFlow()
     private val _status = MutableStateFlow(StockStatus())
@@ -189,6 +235,7 @@ internal class StockEventSourceImpl(private val clock: Clock = Clock { System.na
     private val lock = Any()
     private var lastAcc: StockEvent? = null
     private var lastAccAtMs = 0L
+    private var liveAccSeen = false
 
     override fun onBroadcast(intent: Intent) {
         val event = try {
@@ -211,19 +258,46 @@ internal class StockEventSourceImpl(private val clock: Clock = Clock { System.na
         if (event is StockEvent.Wake || event is StockEvent.Standby) {
             synchronized(lock) {
                 val now = clock.nowMs()
+                liveAccSeen = true
                 if (event == lastAcc && now - lastAccAtMs < ACC_REPEAT_MS) return
                 lastAcc = event
                 lastAccAtMs = now
             }
+            store?.save(event == StockEvent.Standby)
         }
         _status.update {
             when (event) {
-                StockEvent.Wake -> it.copy(standby = false)
-                StockEvent.Standby -> it.copy(standby = true)
+                StockEvent.Wake -> it.copy(standby = false, restored = true)
+                StockEvent.Standby -> it.copy(standby = true, restored = true)
                 is StockEvent.Zlink -> it.copy(zlinkStatus = event.status, zlinkPhoneMode = event.phoneMode)
             }
         }
         _events.tryEmit(event)
+    }
+
+    /** Applies the standby flag saved earlier in this boot, unless a live event already set it. Off the main thread. */
+    fun loadSaved() {
+        val saved = store?.load() ?: return
+        synchronized(lock) {
+            if (liveAccSeen) return
+            _status.update { if (it.restored) it else it.copy(standby = saved) }
+        }
+    }
+
+    /**
+     * ACC rebuilt from replayed log lines ([RestoredAcc]): sets the flag (state only, no event) unless a live event
+     * already did. The seed always marks the status [StockStatus.restored], even when it said nothing about ACC.
+     */
+    fun onRestored(acc: RestoredAcc) {
+        synchronized(lock) {
+            if (liveAccSeen && acc.fromSeed) {
+                _status.update { it.copy(restored = true) }
+                return
+            }
+            val standby = acc.standby
+            _status.update { if (standby == null) it.copy(restored = true) else it.copy(standby = standby, restored = true) }
+        }
+        acc.standby?.let { store?.save(it) }
     }
 
     private fun String.isSafeToken() = isNotEmpty() && all { it.isLetterOrDigit() || it == '_' || it == '-' }

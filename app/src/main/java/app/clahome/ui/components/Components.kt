@@ -20,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -83,19 +84,24 @@ fun Modifier.tap(enabled: Boolean = true, onLongClick: (() -> Unit)? = null, onC
         onClick = onClick,
     )
 
-/** Knob focus: a 3 px silver ring drawn 6 px outside the element when focused (REQUIREMENTS F4). */
+/**
+ * Knob focus (REQUIREMENTS F4): a 4 px silver ring 6 px outside the element plus a faint white wash over it, so the
+ * selection reads at a glance from arm's length.
+ */
 @Composable
 fun Modifier.focusRing(focused: Boolean, radius: Int): Modifier {
     if (!focused) return this
     val color = LocalInk.current.silver
-    return drawBehind {
+    return drawWithContent {
+        drawContent()
+        drawRoundRect(color = Color.White.copy(alpha = 0.09f), cornerRadius = CornerRadius(radius.toFloat()))
         val inset = -6f
         drawRoundRect(
             color = color,
             topLeft = Offset(inset, inset),
             size = Size(size.width - 2 * inset, size.height - 2 * inset),
             cornerRadius = CornerRadius((radius + 6).toFloat()),
-            style = Stroke(width = 3f),
+            style = Stroke(width = 4f),
         )
     }
 }

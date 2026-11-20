@@ -93,6 +93,11 @@ data class InputContext(
     val page: Page = Page.HOME,
     val callActive: Boolean = false,
     val homeVisible: Boolean = false,
+    /**
+     * The incoming/outgoing call card (with its buttons) is drawn over the music card. On Home the knob then drives
+     * the card like on any other page (turn = move, push = press), not the hidden music transport (F4, G1).
+     */
+    val callCardShown: Boolean = false,
 )
 
 /**

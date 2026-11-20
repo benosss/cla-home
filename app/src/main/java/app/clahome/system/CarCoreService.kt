@@ -19,10 +19,12 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
+import app.clahome.CrashGuard
 import app.clahome.R
 import app.clahome.appGraph
 import app.clahome.core.AppServices
 import app.clahome.core.HandoffReason
+import app.clahome.ui.overlay.OutsideOverlayWindow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,14 +55,24 @@ class CarCoreService : LifecycleService() {
 
     /** Android interactive state; the stock MCU backlight-off (`main_close_screen`) doesn't change it. */
     private val screenOn = MutableStateFlow(true)
+    private var overlayWindow: OutsideOverlayWindow? = null
 
     override fun onCreate() {
         super.onCreate()
+        // Promised to startForegroundService: always, even in safe mode, or Android kills the process for it.
         startForeground(NOTIFICATION_ID, notification())
+        if (CrashGuard.isTripped(this)) {
+            // Safe mode (app.clahome.CrashGuard): the stock launcher is HOME; run nothing of ours.
+            stopSelf()
+            return
+        }
         appGraph.start()
         followScreen()
         watchStockLauncher()
         registerHandoffTriggers()
+        ParkedOnlyGuard(graph).start(lifecycleScope)
+        // Safety alerts and the volume pill over Waze / CarPlay full screen (G1, B8).
+        overlayWindow = OutsideOverlayWindow(this, graph).also { it.start(lifecycleScope) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -69,6 +81,7 @@ class CarCoreService : LifecycleService() {
     }
 
     override fun onDestroy() {
+        overlayWindow?.stop()
         networkCallback?.let { cb -> runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) } }
         receiver?.let { runCatching { unregisterReceiver(it) } }
         super.onDestroy()
@@ -82,14 +95,20 @@ class CarCoreService : LifecycleService() {
 
     /**
      * MainService (CAN/MCU link, BT, radio) only starts from the stock `Launcher` activity, and nothing starts it
-     * at boot now that we are HOME. While the unit is awake (screen on, no MCU standby): after a short grace (the
-     * log reader needs a moment to see frames if MainService already runs), make sure it runs, then re-check once
-     * a minute. [ensureRunning] does nothing while CAN frames flow and rate-limits the relaunch itself. Every
-     * wake (screen on, or MCU wakeUp after standby) restarts the cycle, so the check runs again right after it.
+     * at boot now that we are HOME. Starting it covers the screen, so only while that's harmless: the unit awake
+     * (screen on, no MCU standby), our Home in front and the car parked. Then, after a short grace (the log reader
+     * needs a moment to see frames if MainService already runs), make sure it runs and re-check once a minute.
+     * [ensureRunning] does nothing while live CAN frames flow, rate-limits the relaunch and gives up after repeated
+     * failures. Every change back to "eligible" (wake, back on Home, stopped) restarts the cycle.
      */
     private fun watchStockLauncher() {
         lifecycleScope.launch(Dispatchers.Default) {
-            combine(screenOn, graph.stockEvents.status.map { it.standby }) { on, standby -> on && !standby }
+            combine(
+                screenOn,
+                graph.stockEvents.status.map { it.standby },
+                graph.homeVisible,
+                graph.driving.state.map { it.moving },
+            ) { on, standby, home, moving -> on && !standby && home && !moving }
                 .distinctUntilChanged()
                 .collectLatest { awake ->
                     if (!awake) return@collectLatest

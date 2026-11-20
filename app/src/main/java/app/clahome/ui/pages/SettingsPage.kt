@@ -34,6 +34,7 @@ import app.clahome.core.RelayState
 import app.clahome.core.RelayStatus
 import app.clahome.core.SharedRoute
 import app.clahome.core.SourceHealth
+import app.clahome.core.SpeedSource
 import app.clahome.core.VisualizerMode
 import app.clahome.core.WazeDiagnostics
 import app.clahome.core.WazeStrategy
@@ -65,6 +66,12 @@ internal class SettingsModel(
     val nextTurn: NextTurn? = null,
     /** SIM data this month (H9); null = unavailable (no SIM, no stats access, or not read yet). */
     val dataUsage: DataUsage? = null,
+    /** Lockouts (A12): rows that open the full-screen stock settings, the Waze strategy and the allowance. */
+    val moving: Boolean = false,
+    /** Where the speed behind the lockouts comes from (H3 diagnostics). */
+    val speedSource: SpeedSource = SpeedSource.NONE,
+    /** The stock launcher's MainService seems down and we stopped restarting it (H1 diagnostics). */
+    val stockProblem: String? = null,
 )
 
 /**
@@ -87,7 +94,19 @@ internal class SettingsActions(
     val setDataLimit: (Long?) -> Unit = {},
 )
 
-internal class SettingsRow(val label: String, val subtitle: String, val icon: ImageVector, val onClick: () -> Unit)
+/**
+ * One settings row. [lockedWhileMoving]: it opens a full-screen app UI (the stock settings, with long lists and
+ * keyboards), so like the Apps tiles it only works when parked (A12).
+ */
+internal class SettingsRow(
+    val label: String,
+    val subtitle: String,
+    val icon: ImageVector,
+    val lockedWhileMoving: Boolean = false,
+    val onClick: () -> Unit,
+)
+
+internal fun SettingsRow.enabled(moving: Boolean) = !(moving && lockedWhileMoving)
 
 private const val SETTINGS_W = 600
 private const val SEND_W = 480
@@ -181,10 +200,10 @@ internal fun SettingsPage(rows: List<SettingsRow>, m: SettingsModel, a: Settings
     val strategyBase = rows.size + revealSlot + dataSlot
     BindKnobFocus(strategyBase + strategies.size) { i ->
         when {
-            i < rows.size -> rows[i].onClick()
+            i < rows.size -> rows[i].takeIf { it.enabled(m.moving) }?.onClick?.invoke()
             i < rows.size + revealSlot -> if (send.revealed) a.hideSetupCode() else if (canReveal) a.revealSetupCode()
-            i < strategyBase -> a.setDataLimit(nextDataLimit(m.dataUsage?.limitBytes))
-            else -> a.onWazeStrategy(strategies[i - strategyBase])
+            i < strategyBase -> if (!m.moving) a.setDataLimit(nextDataLimit(m.dataUsage?.limitBytes))
+            else -> if (!m.moving) a.onWazeStrategy(strategies[i - strategyBase])
         }
     }
     Box(Modifier.fillMaxSize()) {
@@ -195,7 +214,7 @@ internal fun SettingsPage(rows: List<SettingsRow>, m: SettingsModel, a: Settings
                     m.nextTurn?.let { NextTurnChip(it, maxWidth = 380) }
                 }
                 Spacer(Modifier.height(8.px))
-                rows.forEachIndexed { i, r -> RowItem(r, focus.isFocused(i)) }
+                rows.forEachIndexed { i, r -> RowItem(r, focus.isFocused(i), r.enabled(m.moving)) }
             }
         }
         SendToCarCard(send, m.nowMs, focus.isFocused(rows.size), a, Modifier.offset(SEND_X.px, Tokens.PAD.px).size(SEND_W.px, Tokens.USABLE_H.px))
@@ -204,15 +223,17 @@ internal fun SettingsPage(rows: List<SettingsRow>, m: SettingsModel, a: Settings
                 BasicText("About and diagnostics", style = text(30, FontWeight.SemiBold))
                 Spacer(Modifier.height(16.px))
                 Diag("Car data", carDataText(m.carHealth, m.nowMs))
+                m.stockProblem?.let { Diag("Stock service", it) }
                 Diag("CAN box", m.canboxVersion ?: "unknown")
+                Diag("Speed from", speedSourceText(m.speedSource))
                 Diag("Waze panel", "${m.waze.active?.let(::strategyLabel) ?: "starting"} (preferred ${strategyLabel(m.waze.preferred)})" + (m.waze.lastError?.let { " · $it" } ?: ""))
                 Diag("Visualizer", m.visualizer.name.lowercase())
                 Diag("Spotify handoff", handoffText(m.handoff))
                 Diag("Version", m.versionName)
                 Spacer(Modifier.weight(1f))
-                SimData(m.dataUsage, focus.isFocused(rows.size + revealSlot), a)
+                SimData(m.dataUsage, focus.isFocused(rows.size + revealSlot), m.moving, a)
                 Spacer(Modifier.height(20.px))
-                BasicText("Waze panel strategy", style = sub(22))
+                BasicText(if (m.moving) "Waze panel strategy · when parked" else "Waze panel strategy", style = sub(22))
                 Spacer(Modifier.height(12.px))
                 Row(horizontalArrangement = Arrangement.spacedBy(16.px)) {
                     strategies.forEachIndexed { i, s ->
@@ -223,10 +244,15 @@ internal fun SettingsPage(rows: List<SettingsRow>, m: SettingsModel, a: Settings
                                 .height(80.px)
                                 .weight(1f)
                                 .background(if (active) LocalInk.current.metal else SolidColor(Tokens.Button), RoundedCornerShape(24.px))
-                                .tap { a.onWazeStrategy(s) },
+                                .tap(enabled = !m.moving) { a.onWazeStrategy(s) },
                             contentAlignment = Alignment.Center,
                         ) {
-                            BasicText(strategyLabel(s), style = text(22, FontWeight.SemiBold, color = if (active) Tokens.OnMetal else LocalInk.current.primary))
+                            val color = when {
+                                active -> Tokens.OnMetal
+                                m.moving -> Tokens.Sub
+                                else -> LocalInk.current.primary
+                            }
+                            BasicText(strategyLabel(s), style = text(22, FontWeight.SemiBold, color = color))
                         }
                     }
                 }
@@ -237,7 +263,7 @@ internal fun SettingsPage(rows: List<SettingsRow>, m: SettingsModel, a: Settings
 
 /** SIM data used this month, with the allowance button and, when there is one, a bar against it (H9). */
 @Composable
-private fun SimData(u: DataUsage?, focused: Boolean, a: SettingsActions) {
+private fun SimData(u: DataUsage?, focused: Boolean, moving: Boolean, a: SettingsActions) {
     val (text, color) = dataUsageText(u)
     Row(Modifier.fillMaxWidth().height(80.px), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
@@ -252,10 +278,11 @@ private fun SimData(u: DataUsage?, focused: Boolean, a: SettingsActions) {
                     .height(80.px)
                     .width(200.px)
                     .background(Tokens.Button, RoundedCornerShape(24.px))
-                    .tap { a.setDataLimit(nextDataLimit(u.limitBytes)) },
+                    .tap(enabled = !moving) { a.setDataLimit(nextDataLimit(u.limitBytes)) },
                 contentAlignment = Alignment.Center,
             ) {
-                BasicText(u.limitBytes?.let { "Limit ${formatBytes(it)}" } ?: "No limit", style = text(22, FontWeight.SemiBold))
+                val label = u.limitBytes?.let { "Limit ${formatBytes(it)}" } ?: "No limit"
+                BasicText(label, style = text(22, FontWeight.SemiBold, color = if (moving) Tokens.Sub else LocalInk.current.primary))
             }
         }
     }
@@ -281,13 +308,14 @@ private fun SendToCarCard(m: SendToCarModel, nowMs: Long, focused: Boolean, a: S
             }
             Spacer(Modifier.height(8.px))
             val detail = when {
-                m.publishUrl == null -> "Add the ntfy topic file and rebuild to turn it on."
+                m.publishUrl == null -> "Add the ntfy topic file and rebuild to turn it on (docs/SEND-TO-CAR.md)."
                 m.status.state == RelayState.OFFLINE && m.status.lastError != null -> redactTopic(m.status.lastError!!, m.publishUrl)
                 m.lastRoute != null -> "Last route ${ago(nowMs, m.lastRoute.receivedAtMs)} · ${m.lastRoute.label}"
                 m.status.lastMessageAtMs != null -> "Last message ${ago(nowMs, m.status.lastMessageAtMs!!)}"
                 else -> "Share a Waze link or a place on the iPhone"
             }
-            BasicText(detail, style = sub(22), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            // While the QR is up its setup steps need the room; the status line above stays.
+            if (!m.revealed || m.publishUrl == null) BasicText(detail, style = sub(22), maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (m.publishUrl == null) return@Column
             Spacer(Modifier.weight(1f))
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -299,7 +327,7 @@ private fun SendToCarCard(m: SendToCarModel, nowMs: Long, focused: Boolean, a: S
                     }
                 } else {
                     Column(
-                        Modifier.size(280.px, 356.px).background(Tokens.Button, RoundedCornerShape(24.px)).padding(24.px),
+                        Modifier.size(280.px, 300.px).background(Tokens.Button, RoundedCornerShape(24.px)).padding(24.px),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
@@ -321,11 +349,21 @@ private fun SendToCarCard(m: SendToCarModel, nowMs: Long, focused: Boolean, a: S
                     }
                 }
             }
-            Spacer(Modifier.height(20.px))
-            BasicText("Scan it with the iPhone camera to set up the Share-sheet shortcut.", style = sub(22), maxLines = 2)
+            Spacer(Modifier.height(16.px))
+            // The essential steps, so setup works without the guide. The URL itself is never shown as text.
+            SETUP_STEPS.forEach { BasicText(it, style = sub(20), maxLines = 2) }
+            Spacer(Modifier.height(6.px))
+            BasicText("Full guide: docs/SEND-TO-CAR.md", style = sub(20), maxLines = 1)
         }
     }
 }
+
+/** The iPhone Shortcut setup in three steps (docs/SEND-TO-CAR.md has the full guide). */
+internal val SETUP_STEPS = listOf(
+    "1. Scan, long-press the link, tap Copy.",
+    "2. Paste it in Get Contents of URL (POST).",
+    "3. Turn on Show in Share Sheet.",
+)
 
 @Composable
 private fun SmallPill(label: String, focused: Boolean, onClick: () -> Unit) {
@@ -374,22 +412,29 @@ private fun Diag(label: String, value: String) {
 }
 
 @Composable
-private fun RowItem(r: SettingsRow, focused: Boolean) {
+private fun RowItem(r: SettingsRow, focused: Boolean, enabled: Boolean) {
     val ink = LocalInk.current
     Row(
-        Modifier.focusRing(focused, 20).fillMaxWidth().height(96.px).tap(onClick = r.onClick).padding(horizontal = 8.px),
+        Modifier.focusRing(focused, 20).fillMaxWidth().height(96.px).tap(enabled = enabled, onClick = r.onClick).padding(horizontal = 8.px),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(60.px).background(Tokens.Button, RoundedCornerShape(18.px)), contentAlignment = Alignment.Center) {
-            Icon(r.icon, 30, ink.silver)
+            Icon(r.icon, 30, ink.silver.copy(alpha = if (enabled) 1f else 0.35f))
         }
         Spacer(Modifier.width(20.px))
-        Column {
-            BasicText(r.label, style = text(24, FontWeight.SemiBold))
+        Column(Modifier.weight(1f)) {
+            BasicText(r.label, style = text(24, FontWeight.SemiBold, color = if (enabled) ink.primary else Tokens.Sub))
             Spacer(Modifier.height(4.px))
-            BasicText(r.subtitle, style = sub(20), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            BasicText(if (enabled) r.subtitle else "When parked", style = sub(20), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        if (!enabled) Icon(Icons.Lock, 28, ink.silver)
     }
+}
+
+internal fun speedSourceText(s: SpeedSource): String = when (s) {
+    SpeedSource.CAN -> "car (CAN)"
+    SpeedSource.GPS -> "GPS"
+    SpeedSource.NONE -> "no current speed"
 }
 
 internal class SpotifyAccountModel(

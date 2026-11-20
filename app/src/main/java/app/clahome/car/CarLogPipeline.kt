@@ -8,12 +8,14 @@ import app.clahome.car.decode.StockLogEvent
 import app.clahome.car.decode.StockLogParser
 import app.clahome.car.logcat.LineSource
 import app.clahome.car.logcat.LogLine
+import app.clahome.car.logcat.LogOriginFilter
 import app.clahome.car.logcat.ReaderItem
 import app.clahome.core.CallLogEntry
 import app.clahome.core.CallState
 import app.clahome.core.CarState
 import app.clahome.core.Clock
 import app.clahome.core.InputEvent
+import app.clahome.core.InputKey
 import app.clahome.core.SourceHealth
 import app.clahome.core.StockEvent
 import kotlinx.coroutines.CoroutineDispatcher
@@ -53,6 +55,14 @@ class CarLogPipeline(
     private val lock = Mutex()
     private val rate = RateMeter()
     private val unknownTypesLogged = HashSet<Int>()
+    private val origin = LogOriginFilter()
+    private val failuresLogged = HashSet<String>()
+
+    /** ACC as the seed last showed it (true = standby); null = the seed said nothing about ACC. */
+    private var seedStandby: Boolean? = null
+    private var seedDone = false
+    private var liveSeen = false
+    private var staleCallKeysLogged = false
 
     private val _state = MutableStateFlow(CarState())
     val state: StateFlow<CarState> = _state.asStateFlow()
@@ -67,6 +77,15 @@ class CarLogPipeline(
 
     /** ACC on/off as seen in the log (`onWakeUp` / `onEnterStandbyMode`), live lines only. */
     val stockEvents: SharedFlow<StockEvent> = _stockEvents.asSharedFlow()
+
+    private val _restoredAcc = MutableStateFlow<RestoredAcc?>(null)
+
+    /**
+     * The ACC state rebuilt from the start-up seed, published once the seed is complete (REQUIREMENTS H2: after the
+     * stock launcher force-stops us at ACC off, the restarted process must know it is in standby). Later, replayed
+     * (non-live) ACC lines from a logcat restart update it too. Never an action: consumers set state, emit nothing.
+     */
+    val restoredAcc: StateFlow<RestoredAcc?> = _restoredAcc.asStateFlow()
 
     private val _callState = MutableStateFlow<CallState>(CallState.Idle)
     val callState: StateFlow<CallState> = _callState.asStateFlow()
@@ -95,6 +114,7 @@ class CarLogPipeline(
             source.items().collect { item ->
                 when (item) {
                     is ReaderItem.Line -> process(item.text, item.live, clock.nowMs())
+                    ReaderItem.SeedDone -> onSeedDone()
                     is ReaderItem.Restarting -> {
                         CarLog.w(TAG, "Log reader restarting (#${item.attempt}): ${item.reason}")
                         _health.update {
@@ -113,6 +133,13 @@ class CarLogPipeline(
         }
     }
 
+    /** The seed is complete: publish the ACC state it showed. Public for tests. */
+    suspend fun onSeedDone() = lock.withLock {
+        if (seedDone) return@withLock
+        seedDone = true
+        _restoredAcc.value = RestoredAcc(standby = seedStandby, fromSeed = true)
+    }
+
     /** Stale detection and the call safety net. Public for tests. */
     suspend fun checkHealth(nowMs: Long) = lock.withLock {
         if (calls.expire(nowMs)) publishCalls()
@@ -123,11 +150,26 @@ class CarLogPipeline(
         }
     }
 
-    /** Processes one raw logcat line. Public for fixture tests. */
+    /**
+     * Processes one raw logcat line. Public for fixture tests. A malformed line is dropped on its own: it can never
+     * end the collector (and with it every car value, key and call) for good.
+     */
     suspend fun process(raw: String, live: Boolean, nowMs: Long) = lock.withLock {
-        val line = LogLine.parse(raw) ?: return@withLock
+        try {
+            processLocked(raw, live, nowMs)
+        } catch (e: RuntimeException) {
+            val kind = e.javaClass.simpleName
+            if (failuresLogged.size < MAX_FAILURES_LOGGED && failuresLogged.add(kind)) CarLog.w(TAG, "Dropped a log line: $kind")
+        }
+    }
+
+    private fun processLocked(raw: String, live: Boolean, nowMs: Long) {
+        val line = LogLine.parse(raw) ?: return
+        if (line.tag !in STOCK_TAGS) return
+        // Any app can log with these tags; only the stock launcher's uid counts (I2). Rejections are diagnostics.
+        if (!origin.accept(line)) return
         val handled = when (line.tag) {
-            TAG_CANBOX -> handleFrame(line.message, nowMs)
+            TAG_CANBOX -> handleFrame(line.message, live, nowMs)
             TAG_LISTEN, TAG_MAIN_SERVICE -> handleDecoded(line.message, live, nowMs)
             TAG_BT -> {
                 if (calls.apply(line.message, nowMs, live)) publishCalls()
@@ -136,10 +178,23 @@ class CarLogPipeline(
             else -> false
         }
         if (live && line.pid > 0 && line.tag != TAG_BT && _stockPid.value != line.pid) _stockPid.value = line.pid
-        if (handled) touchHealth(nowMs)
+        if (handled && live) {
+            liveSeen = true
+            touchHealth(nowMs)
+        }
     }
 
-    private fun handleFrame(message: String, nowMs: Long): Boolean {
+    /**
+     * Publishes the reducer's state after a line changed it ([changed]). Replayed lines are old: until the first live
+     * line they show as the last known values, not as live (E6), and they never mark the source healthy (H1: the
+     * stock-launcher watchdog relies on that to see a dead MainService right after our own restart).
+     */
+    private fun publishState(changed: Boolean, live: Boolean) {
+        val staleChanged = !live && !liveSeen && reducer.setStale(true)
+        if (changed || staleChanged) _state.value = reducer.current
+    }
+
+    private fun handleFrame(message: String, live: Boolean, nowMs: Long): Boolean {
         val start = message.indexOf("canboxParse:[")
         if (start < 0) return false
         val end = message.indexOf(']', start)
@@ -147,23 +202,40 @@ class CarLogPipeline(
         val hex = message.substring(start + 13, end)
         val update = CanFrameDecoder.decode(hex) ?: return true
         if (update is CanUpdate.Unknown) logUnknown(update)
-        if (reducer.applyRaw(update, nowMs)) _state.value = reducer.current
+        if (!live && !seedDone && update is CanUpdate.Base) seedStandby = !update.accOn
+        publishState(reducer.applyRaw(update, nowMs), live)
         return true
     }
 
     private fun handleDecoded(message: String, live: Boolean, nowMs: Long): Boolean {
         val event = StockLogParser.parse(message) ?: return false
         when (event) {
-            is StockLogEvent.Key -> if (live) _input.tryEmit(InputEvent(event.key, event.state, nowMs, event.raw))
-            StockLogEvent.Wake -> if (live) {
-                reducer.onWake(nowMs)
-                _stockEvents.tryEmit(StockEvent.Wake)
+            is StockLogEvent.Key -> if (live) {
+                noteCallKey(event.key, nowMs)
+                _input.tryEmit(InputEvent(event.key, event.state, nowMs, event.raw))
             }
-            StockLogEvent.Standby -> if (live) {
-                reducer.onStandby(nowMs)
-                _stockEvents.tryEmit(StockEvent.Standby)
+            StockLogEvent.Wake, StockLogEvent.Standby -> {
+                val standby = event == StockLogEvent.Standby
+                when {
+                    live -> {
+                        if (standby) reducer.onStandby(nowMs) else reducer.onWake(nowMs)
+                        _stockEvents.tryEmit(if (standby) StockEvent.Standby else StockEvent.Wake)
+                    }
+                    // The seed: the last ACC indicator wins, published when the seed is done.
+                    !seedDone -> seedStandby = standby
+                    // A logcat restart replayed it: state only (it may be seconds old).
+                    else -> _restoredAcc.value = RestoredAcc(standby = standby, fromSeed = false)
+                }
             }
-            else -> if (reducer.applyLog(event, nowMs)) _state.value = reducer.current
+            else -> {
+                if (!live && !seedDone && event is StockLogEvent.BaseInfo) {
+                    when (event.fields["iAccOpen"]) {
+                        "true" -> seedStandby = false
+                        "false" -> seedStandby = true
+                    }
+                }
+                publishState(reducer.applyLog(event, nowMs), live)
+            }
         }
         return true
     }
@@ -173,6 +245,17 @@ class CarLogPipeline(
         if (unknownTypesLogged.size >= MAX_UNKNOWN_TYPES_LOGGED || !unknownTypesLogged.add(update.type)) return
         val note = if (update.type == 0x37) " (stock decodes it as sport/ESP panel info; unverified on this car)" else ""
         CarLog.i(TAG, String.format(java.util.Locale.ROOT, "Unknown CAN frame 0x%02x [%s]%s", update.type, update.hex.take(64), note))
+    }
+
+    /**
+     * The wheel's Answer/Hang-up mean next/previous track only without a call (F1), so a call whose end line was
+     * missed would silently disable them. Logged once, for the car stage (no call captures exist yet).
+     */
+    private fun noteCallKey(key: InputKey, nowMs: Long) {
+        if (key != InputKey.PICK_UP && key != InputKey.HANG_UP) return
+        if (!calls.state.isActive || nowMs - calls.lastBtLineAtMs <= BT_QUIET_MS || staleCallKeysLogged) return
+        staleCallKeysLogged = true
+        CarLog.w(TAG, "Wheel call key during a call with no BT log line for ${BT_QUIET_MS / 1000} s (call state may be stale)")
     }
 
     private fun publishCalls() {
@@ -195,6 +278,8 @@ class CarLogPipeline(
                 detail = listOfNotNull(
                     _state.value.canboxVersion?.let { v -> "CAN box $v" },
                     String.format(java.util.Locale.ROOT, "%.1f frames/s", fps),
+                    if (origin.degraded) "uid unchecked" else null,
+                    origin.rejected.takeIf { n -> n > 0 }?.let { n -> "$n foreign lines dropped" },
                 ).joinToString(" · "),
             )
         }
@@ -208,11 +293,20 @@ class CarLogPipeline(
         const val TAG_LISTEN = "listenlogread"
         const val TAG_MAIN_SERVICE = "com.touchus.benchilauncher.MainService"
         const val TAG_BT = "com.backaudio.android.driver.bluetooth.BluetoothProtocolAnalyzer2"
+        private val STOCK_TAGS = setOf(TAG_CANBOX, TAG_LISTEN, TAG_MAIN_SERVICE, TAG_BT)
         private const val WATCHDOG_MS = 5_000L
         const val STALE_MS = 15_000L
         private const val MAX_UNKNOWN_TYPES_LOGGED = 16
+        private const val MAX_FAILURES_LOGGED = 8
+        private const val BT_QUIET_MS = 60_000L
     }
 }
+
+/**
+ * ACC rebuilt from replayed log lines. [standby] null = nothing in the seed said (no stock lines, or no ACC
+ * indicator). [fromSeed] = from the start-up seed (published once), else from a logcat restart's replayed gap.
+ */
+data class RestoredAcc(val standby: Boolean?, val fromSeed: Boolean)
 
 /** Messages per second over a sliding window of whole seconds. Fixed memory; not thread-safe. */
 internal class RateMeter(private val windowSeconds: Int = 10) {

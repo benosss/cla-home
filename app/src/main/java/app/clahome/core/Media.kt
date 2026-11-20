@@ -12,7 +12,13 @@ import kotlinx.coroutines.flow.StateFlow
  * tint behind text stays dark (relative luminance <= 0.06 at the alpha the UI uses). Text is never tinted.
  */
 @Immutable
-data class MediaColors(val c1: Color, val c2: Color) {
+/**
+ * Song colours (REQUIREMENTS A3, D2). [c1]/[c2] tint the music card and its visualiser: clamped so the tint behind
+ * text stays dark. [glow1]/[glow2] colour the background glow, which never sits behind text on the music card (it
+ * is opaque there) and only shows through the 86 % opaque cards elsewhere, so they keep their hue at a visible
+ * brightness. With no song, the neutral greys.
+ */
+data class MediaColors(val c1: Color, val c2: Color, val glow1: Color = c1, val glow2: Color = c2) {
     companion object {
         val Neutral = MediaColors(Color(0xFF3A3B40), Color(0xFF1E1F23))
     }

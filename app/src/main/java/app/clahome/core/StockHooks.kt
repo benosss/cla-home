@@ -31,4 +31,14 @@ interface StockHooks {
      * idempotent, returns at once.
      */
     fun wakeScreen()
+
+    /**
+     * Why the stock launcher's MainService (CAN/MCU link, BT, radio) is probably not running and we stopped trying to
+     * start it, for diagnostics; null while all is well. Plain text, never secret.
+     */
+    val stockServiceProblem: StateFlow<String?> get() = NO_PROBLEM
+
+    companion object {
+        private val NO_PROBLEM: StateFlow<String?> = kotlinx.coroutines.flow.MutableStateFlow(null)
+    }
 }

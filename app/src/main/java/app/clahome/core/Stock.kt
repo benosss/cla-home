@@ -95,6 +95,12 @@ sealed interface StockEvent {
         const val ACTION_WAKE = "com.unibroad.mcu.wakeUp"
         const val ACTION_STANDBY = "com.unibroad.mcu.enterStandbyMode"
         const val ACTION_ZLINK = "com.zjinnova.zlink"
+
+        /**
+         * Required from senders of the MCU actions (I2): a signature-level platform permission. The stock launcher
+         * sends them from the system uid, which holds every permission; another app can't.
+         */
+        const val MCU_SENDER_PERMISSION = "android.permission.INTERNAL_SYSTEM_WINDOW"
     }
 }
 
@@ -102,6 +108,13 @@ data class StockStatus(
     val standby: Boolean = false,
     val zlinkStatus: String? = null,
     val zlinkPhoneMode: String? = null,
+    /**
+     * [standby] has been rebuilt after a process start (from the stock launcher's log, or the value saved earlier in
+     * this boot). Until then [standby] is only a default: automatic actions that must not run in standby (the
+     * Spotify handoff) wait for this, briefly. The stock launcher force-stops us at ACC off and Android restarts our
+     * HOME at once, so a fresh process is often a process in standby.
+     */
+    val restored: Boolean = false,
 )
 
 /**

@@ -9,13 +9,22 @@ checked against the three captures in `docs/fixtures/logs/` and the decompiled s
 One `logcat` child process (`car/logcat/LogcatReader.kt`), fixed argv, no shell:
 
 ```
-/system/bin/logcat -b main -v time -s listenlogread:D com.touchus.benchilauncher.MainService:D \
+/system/bin/logcat -b main -v time -v uid -s listenlogread:D com.touchus.benchilauncher.MainService:D \
     driverlog_canbox:D com.backaudio.android.driver.bluetooth.BluetoothProtocolAnalyzer2:D
 ```
 
-- First a `-t 600` dump seeds the state (doors, lights, climate, phone connection). Seeded lines never produce
-  key events, ACC events or calls (they may be old).
-- Then `-T 1` follows live lines; logcat restarts with backoff (1 s doubling to 30 s) if it dies.
+- **Origin (I2):** any app can log with these tags. `-v uid` makes logcat print the writer's uid
+  (`... D/listenlogread( 1000: 2099): ...`); logd takes it from the socket credentials, so it can't be forged.
+  The stock launcher is `sharedUserId=android.uid.system`, uid 1000: once uids are seen, only those lines count
+  (`LogOriginFilter`); the rest are dropped and counted in diagnostics. A logcat that prints no uid field degrades
+  to accepting lines ("uid unchecked"). DEVICE-VERIFY that the stock lines show 1000.
+- First a `-t 5000` dump seeds the state (doors, lights, climate, phone connection, and ACC: the last
+  `onEnterStandbyMode` / `onWakeUp` or the base info's `iAccOpen`). Seeded lines never produce key events, ACC events
+  or calls (they may be old), show as stale until a live line arrives, and never mark the source healthy.
+- Then the follower starts from the last seeded line's timestamp (`-T '<MM-dd HH:mm:ss.mmm>'`); after a logcat
+  death it restarts with backoff (1 s doubling to 30 s) from the last line it delivered, so the gap is replayed.
+  Lines more than 2 s behind the wall clock are state-only (a key pressed while logcat was down never acts late;
+  a replayed ACC line updates the standby flag without an event).
 - The duplicate `CanboxParse` tag (same frames, logged twice) and the MCU frames (`driverlog`) are not read.
 - About 3 CAN frames and 1.5 decoded lines per second in the captures: one blocking reader thread, parsing
   without regex, state published only on change (or every 5 s for the frame time).
@@ -41,16 +50,23 @@ path of `CanboxParse.canProtocol`. Byte numbers below are buffer indices (payloa
 | 0x0A | (none on this path) | Unknown | 1 (after wake) | Logged as unknown |
 | 0x12 | analyzeOriginalCarPro | b3: 1 = Android, 2 = original Audio 20 screen; b4 source code | ~47 | Verified both values (wheel session: SPEECH flips to original) |
 | 0x35 | analyzeCarRunningInfoPro | b3 fog/low/high beam; b4 bit0 handbrake, bit1 foot brake; b5-6 range km (0 or ≥ 2047 = none); b7-8 RPM (0x3FFF = none); b9 outside temp = n/2 - 40 °C; b10-13 odometer in 0.1 km | ~130 | Verified: 29.0-29.5 °C, handbrake, low beam, 70,129 km. Range reads 0 with the engine off: **DEVICE-VERIFY** with the engine running |
-| 0x36 | analyzeCarRunningInfoPro2 | b3-4 RPM, b5 speed | ~125 | Identified: matches the stock decoder, 0x35's RPM marker and the 0 km/h on the cluster. It is the regular speed source (0x01 only arrives on change). Speed while driving: **DEVICE-VERIFY** |
+| 0x36 | analyzeCarRunningInfoPro2 | b3-4 RPM, b5 speed | ~125 (one per ~2.56 s) | Identified: matches the stock decoder, 0x35's RPM marker and the 0 km/h on the cluster. It is the regular speed source (0x01 only arrives on change). Speed while driving and its rate: **DEVICE-VERIFY**. At ~0.4 Hz the lockouts can engage up to ~2.5 s late; if the rate stays that low while driving, blend GPS speed (1 Hz) when the CAN sample is older than 1.5 s (deferred until the rate is measured) |
 | 0x37 | analyzeSCarPanelInfo (sport, ESP) | Unknown | 0 | Not in any capture: logged as unknown, so ESP and Sport stay "not reported" (hidden). **DEVICE-VERIFY** if it ever appears |
 | 0x7F | analyzeCanboxPro | ASCII `LY-Benz-V242,B7,83,F0,A4` | ~125 | Only the first field is a version: the last counts minutes, the second follows ACC (B7/37). `canboxVersion` = first field |
 
 Values the stock UI treats as invalid become `null` (range, RPM 0x3FFF, temperature outside -40..87.5, speed
 above 250). Raw frames win over decoded lines per category for 5 s.
 
+**0x35 carries no speed**, whatever REQUIREMENTS E2/B6 imply (`analyzeCarRunningInfoPro` has no speed field): speed
+comes from 0x36 (and 0x01 on change). Driving state fuses it with GPS (`car/DrivingStateProviderImpl.kt`
+`SpeedFusion`): stale CAN speed never counts, GPS takes over, and with no fresh source the lockouts hold their last
+state. GPS also overrides a CAN speed that keeps reading 0 while GPS has reported more than 10 km/h for 5 s.
+
 **Not on this CAN box at all:** fuel level (the cluster showed about half a tank in the captures; neither the
 frames nor the stock `CarRunInfo` carry it), fuel consumption and average speed (Smartpie protocol only),
-gear P (`iInP` is always false, so the gear is UNKNOWN except R), TPMS (see 5).
+gear P (`iInP` is always false, so the gear is UNKNOWN except R), TPMS (see 5). The UI hides what never comes: the
+Home car card's Fuel slot shows the average speed instead (unless a CAN box ever reports consumption), and the Car
+page drops the "Average fuel" cell.
 
 **Computed by us** (`decode/TripComputer.kt`): trip time (since the first frame after boot; every ignition-on
 is a cold boot) and average speed (trapezoidal distance from the CAN speed / trip time). A trip survives ACC
@@ -149,7 +165,8 @@ is dropped. Answer/hang up from our UI go to `BluetoothService.assistantReceiver
 2. **HOME injection.** `main_original`, `main_radio`, `main_phone`, `main_setting`, `media_bluetoothmusic`,
    `main_instrument` go through MainService message 1036: inject KEYCODE_HOME, then `Launcher.goToIcon` after
    200 ms. We are HOME, so that re-launches us. `StockHooks.isInjectedHomeExpected()` is true for 2.5 s so the
-   HomeActivity delegate can ignore it, and `PageKeeper` restores the page if it jumped to Home anyway (G4).
+   HomeActivity delegate ignores that HOME intent (G4). A Home the driver asks for (rail, knob star, knob Back)
+   inside the window is never undone (the old `PageKeeper` did exactly that and was removed after the review).
    MainService's own start (from priming or `ensureRunning`) injects HOME too.
 3. **Stock screens** (phone, settings dialog, BT music) are fragments/dialogs inside the stock Launcher
    activity, which is behind us after that injected HOME: we bring it to the front 0.9 s after the command.
@@ -163,10 +180,23 @@ is dropped. Answer/hang up from our UI go to `BluetoothService.assistantReceiver
    next ACC wake, or a touch (UI hook).
 6. **360° view** opened by us: closed by knob BACK/star (never in reverse gear), when the camera layer goes back
    to Android, above 20 km/h, or forgotten after 10 min.
-7. **MCU wake/standby**: runtime-registered receiver for `com.unibroad.mcu.wakeUp` / `enterStandbyMode` /
-   `com.zjinnova.zlink` (manifest receivers of a targetSdk 28 app miss implicit broadcasts), plus the log's
-   `onWakeUp` / `onEnterStandbyMode`. Untrusted extras: known actions only, bounded `[A-Za-z0-9_-]` tokens.
-   The same ACC event from both paths within 5 s counts once.
+7. **MCU wake/standby**: runtime-registered receivers (manifest receivers of a targetSdk 28 app miss implicit
+   broadcasts) for `com.unibroad.mcu.wakeUp` / `enterStandbyMode`, which require `INTERNAL_SYSTEM_WINDOW` from the
+   sender (the stock MainService sends them from the system uid; no other app holds it), and for
+   `com.zjinnova.zlink` (a normal app: untrusted, known actions only, bounded `[A-Za-z0-9_-]` tokens), plus the log's
+   `onWakeUp` / `onEnterStandbyMode`. The same ACC event from both paths within 5 s counts once.
+   At ACC off the stock `enterAcc()` force-stops every package with a task, ours included, and Android restarts our
+   HOME at once: the new process rebuilds the standby flag from the seed (and the value saved earlier in this boot,
+   device-protected storage, boot id from `/proc/sys/kernel/random/boot_id`) without emitting events.
+8. **Watchdog** (`ensureRunning`): starting the stock Launcher covers the screen, so only while our Home is in
+   front and the car is parked, only when no live CAN line has arrived for 10 s, at most once per 10 min, and never
+   again in this process after 2 launches with no frames (diagnostics then says so).
+9. **The stock floating ball.** `MainService.onCreate` (and `Launcher.onPause`) start `NavigationBarUtil`'s 2 s
+   loop, which shows `FloatingBallLayout`: a system-uid `TYPE_SYSTEM_ALERT` window at the left edge, vertically
+   centred, i.e. over our rail's Phone icon. Nothing in our app can hide a system-uid window, and the stock OS stays
+   as it is. The ball remembers where it is dragged (stock prefs `config.xml` keys `mLayoutx`/`mLayouty`): drag it
+   once to the bottom-left corner, below the Apps icon, where the rail has no target (owner setup, docs/STATUS.md).
+   DEVICE-VERIFY its size and whether it shows over our HOME.
 
 Timings (1.5 s prime, 0.9 s front delay, 2.5 s guard) come from the code paths above: **DEVICE-VERIFY**.
 
