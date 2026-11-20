@@ -1,0 +1,111 @@
+package app.clahome.core
+
+import android.content.Intent
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+
+/** Package names of apps on the head unit. */
+object Packages {
+    const val SELF = "app.clahome"
+    const val STOCK_LAUNCHER = "com.touchus.benchilauncher"
+    const val WAZE = "com.waze"
+    const val SPOTIFY = "com.spotify.music"
+    const val YT_MUSIC = "com.google.android.apps.youtube.music"
+    const val GOOGLE_MAPS = "com.google.android.apps.maps"
+    const val PLAY_STORE = "com.android.vending"
+    const val ZLINK = "com.zjinnova.zlink"
+}
+
+/**
+ * Remote-control commands understood by the stock launcher's exported ChangeMenuReceiver:
+ * broadcast [ACTION] with string extra [EXTRA_POS] = [pos].
+ */
+enum class StockMenu(val pos: String) {
+    ORIGINAL("main_original"),
+    RADIO("main_radio"),
+    PHONE("main_phone"),
+    BT_MUSIC("media_bluetoothmusic"),
+    INSTRUMENT("main_instrument"),
+    SETTINGS("main_setting"),
+    OPEN_360("open360"),
+    CAMERA_LEFT("360left"),
+    CAMERA_RIGHT("360right"),
+    CAMERA_REAR("360back"),
+    CAMERA_FRONT("360qian"),
+    CLOSE_360("close360"),
+    CLOSE_SCREEN("main_close_screen"),
+    OPEN_SCREEN("main_open_screen"),
+    ;
+
+    companion object {
+        const val ACTION = "com.unibroad.menu.changeMenu"
+        const val EXTRA_POS = "pos"
+    }
+}
+
+enum class CameraView(val menu: StockMenu) {
+    DEFAULT(StockMenu.OPEN_360),
+    FRONT(StockMenu.CAMERA_FRONT),
+    LEFT(StockMenu.CAMERA_LEFT),
+    RIGHT(StockMenu.CAMERA_RIGHT),
+    REAR(StockMenu.CAMERA_REAR),
+}
+
+/** Commands to the stock launcher, which keeps running the MCU/CAN link, radio and BT. */
+interface StockLauncher {
+    fun changeMenu(menu: StockMenu)
+
+    /** Make sure the stock process and its MainService are running (called at boot and periodically). */
+    fun ensureRunning()
+
+    fun openOriginalScreen() = changeMenu(StockMenu.ORIGINAL)
+
+    fun open360(view: CameraView = CameraView.DEFAULT) = changeMenu(view.menu)
+
+    fun close360() = changeMenu(StockMenu.CLOSE_360)
+
+    fun closeScreen() = changeMenu(StockMenu.CLOSE_SCREEN)
+
+    fun openPhone() = changeMenu(StockMenu.PHONE)
+
+    fun openBtMusic() = changeMenu(StockMenu.BT_MUSIC)
+
+    fun openSettings() = changeMenu(StockMenu.SETTINGS)
+}
+
+/** Parsed stock broadcasts. Built only from known actions and string extras (the input is untrusted). */
+sealed interface StockEvent {
+    /** `com.unibroad.mcu.wakeUp`: ACC on. */
+    data object Wake : StockEvent
+
+    /** `com.unibroad.mcu.enterStandbyMode`: ACC off. Pause everything. */
+    data object Standby : StockEvent
+
+    /** `com.zjinnova.zlink` status (CONNECTED, DISCONNECT, ENTER, EXIT, MAIN_PAGE_SHOW, MAIN_PAGE_HIDDEN, ...). */
+    data class Zlink(val status: String, val phoneMode: String?) : StockEvent
+
+    companion object {
+        const val ACTION_WAKE = "com.unibroad.mcu.wakeUp"
+        const val ACTION_STANDBY = "com.unibroad.mcu.enterStandbyMode"
+        const val ACTION_ZLINK = "com.zjinnova.zlink"
+    }
+}
+
+data class StockStatus(
+    val standby: Boolean = false,
+    val zlinkStatus: String? = null,
+    val zlinkPhoneMode: String? = null,
+)
+
+/**
+ * Stock MCU and ZLink broadcasts. Implementations register a runtime receiver for the
+ * [StockEvent] actions (manifest receivers in a targetSdk 28 app don't get implicit broadcasts);
+ * the manifest StockEventsReceiver forwards to [onBroadcast] too, for whatever reaches it.
+ */
+interface StockEventSource {
+    val events: SharedFlow<StockEvent>
+    val status: StateFlow<StockStatus>
+
+    /** Feed a raw, UNTRUSTED broadcast. Unknown actions and malformed extras are ignored. */
+    fun onBroadcast(intent: Intent)
+}

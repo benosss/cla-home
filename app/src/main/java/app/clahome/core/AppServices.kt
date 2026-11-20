@@ -1,0 +1,46 @@
+package app.clahome.core
+
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * Everything the app shares, built lazily by `app.clahome.AppGraph` through the per-area factory objects
+ * (`CarModule`, `MediaModule`, `SystemModule`, `UiModule`).
+ *
+ * Module factories receive this interface, so any implementation can depend on any other contract
+ * without touching integrator code. Instances are created on first access: a constructor must not
+ * read another contract that (directly or indirectly) reads it back, or lazy init will recurse.
+ * Constructors must also be cheap and side-effect free; start work in `<Area>Module.start` or lazily
+ * when a flow gains subscribers.
+ */
+interface AppServices {
+    val env: AppEnvironment
+
+    // core (integrator)
+    val overlays: OverlayQueue
+
+    /** True while HomeActivity is started (visible). Pause animation, the visualiser and polling when false. */
+    val homeVisible: StateFlow<Boolean>
+
+    // car/
+    val carData: CarDataSource
+    val input: InputSource
+    val inputRouter: InputRouter
+    val calls: CallSource
+    val driving: DrivingStateProvider
+    val stockLauncher: StockLauncher
+    val stockEvents: StockEventSource
+
+    // media/
+    val media: MediaRepository
+    val visualizer: VisualizerSource
+    val spotify: SpotifyHandoff
+
+    // system/
+    val connectivity: ConnectivityProvider
+    val weather: WeatherProvider
+    val waze: WazeHost
+    val nextTurn: NextTurnSource
+
+    // ui/
+    val navigator: Navigator
+}

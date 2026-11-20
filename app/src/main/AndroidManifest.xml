@@ -1,0 +1,142 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Integrator-owned. Builders: don't edit; file a request in docs/requests/<area>.md.
+    Every permission is justified in docs/PERMISSIONS.md. Privileged ones are whitelisted in
+    deploy/privapp-permissions-clahome.xml. No sharedUserId on purpose (least privilege).
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Privileged (signature|privileged): need the privapp whitelist. -->
+    <uses-permission
+        android:name="android.permission.READ_LOGS"
+        tools:ignore="ProtectedPermissions" />
+    <uses-permission
+        android:name="android.permission.MEDIA_CONTENT_CONTROL"
+        tools:ignore="ProtectedPermissions" />
+    <uses-permission
+        android:name="android.permission.ACTIVITY_EMBEDDING"
+        tools:ignore="ProtectedPermissions" />
+    <uses-permission
+        android:name="android.permission.MANAGE_ACTIVITY_STACKS"
+        tools:ignore="ProtectedPermissions" />
+    <uses-permission
+        android:name="android.permission.REAL_GET_TASKS"
+        tools:ignore="ProtectedPermissions" />
+
+    <!-- Signature-only: granted by the platform certificate. -->
+    <uses-permission
+        android:name="android.permission.INJECT_EVENTS"
+        tools:ignore="ProtectedPermissions" />
+    <uses-permission
+        android:name="android.permission.INTERNAL_SYSTEM_WINDOW"
+        tools:ignore="ProtectedPermissions" />
+
+    <!-- Dangerous (runtime): granted at deploy time with pm grant (see docs/PERMISSIONS.md). -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+
+    <!-- Appop / preinstalled. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+    <!-- Normal. -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.BLUETOOTH" />
+
+    <application
+        android:name=".ClaHomeApp"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:supportsRtl="false"
+        android:theme="@style/Theme.ClaHome"
+        android:usesCleartextTraffic="false"
+        tools:ignore="DataExtractionRules,RtlEnabled">
+
+        <!-- The HOME screen. Recreating it would tear down the embedded Waze display, so it handles
+             every config change itself. -->
+        <activity
+            android:name=".HomeActivity"
+            android:configChanges="density|fontScale|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:resumeWhilePausing="true"
+            android:screenOrientation="landscape"
+            android:stateNotNeeded="true"
+            android:theme="@style/Theme.ClaHome"
+            android:windowSoftInputMode="adjustNothing"
+            tools:ignore="DiscouragedApi,LockedOrientationActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- Spotify sign-in (WebView). The clahome://callback redirect is caught inside the WebView,
+             so this activity has no intent filter and is not exported. -->
+        <activity
+            android:name=".media.SpotifyAuthActivity"
+            android:configChanges="density|fontScale|keyboard|keyboardHidden|layoutDirection|locale|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:exported="false"
+            android:screenOrientation="landscape"
+            android:theme="@style/Theme.ClaHome"
+            android:windowSoftInputMode="adjustResize"
+            tools:ignore="DiscouragedApi,LockedOrientationActivity" />
+
+        <!-- Long-lived foreground service: keeps the car data pipeline alive while Home isn't visible. -->
+        <service
+            android:name=".system.CarCoreService"
+            android:exported="false" />
+
+        <!-- Waze next-turn chip. Bound only by system_server, which holds the permission. -->
+        <service
+            android:name=".system.WazeNotificationListener"
+            android:exported="false"
+            android:label="@string/waze_listener_label"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <!-- Boot broadcasts come from the system uid, so the receiver needs no export.
+             Direct-boot aware so LOCKED_BOOT_COMPLETED can kick the stock launcher as early as possible;
+             it must not touch credential-encrypted storage on that action. -->
+        <receiver
+            android:name=".system.BootReceiver"
+            android:directBootAware="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- UNTRUSTED INPUT. Implicit, unprotected broadcasts from the stock launcher (MCU ACC on/off)
+             and ZLink (CarPlay status). Exported because the senders broadcast implicitly; any app can
+             spoof them. Parse only known string extras, never launch components or act on intents or
+             component names taken from extras, and keep the effects benign (pause/resume, status).
+             Background-execution limits (targetSdk >= 26) may block delivery to this manifest
+             receiver; the reliable path is a runtime registration (see docs/CONTRACTS.md). -->
+        <receiver
+            android:name=".car.StockEventsReceiver"
+            android:exported="true"
+            tools:ignore="ExportedReceiver">
+            <intent-filter>
+                <action android:name="com.unibroad.mcu.wakeUp" />
+                <action android:name="com.unibroad.mcu.enterStandbyMode" />
+                <action android:name="com.zjinnova.zlink" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

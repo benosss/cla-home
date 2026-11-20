@@ -1,0 +1,159 @@
+package app.clahome.core
+
+import android.content.Context
+import android.content.Intent
+import androidx.compose.runtime.Immutable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * Album-art colours. Already contrast-safe when they reach the UI: the media builder clamps them so the
+ * tint behind text stays dark (relative luminance <= 0.06 at the alpha the UI uses). Text is never tinted.
+ */
+@Immutable
+data class MediaColors(val c1: Color, val c2: Color) {
+    companion object {
+        val Neutral = MediaColors(Color(0xFF3A3B40), Color(0xFF1E1F23))
+    }
+}
+
+@Immutable
+data class QueueItem(
+    val title: String,
+    val artist: String?,
+    val art: ImageBitmap? = null,
+)
+
+enum class RepeatMode { OFF, ALL, ONE }
+
+/** The active media session (the one playing, else the most recent). */
+@Immutable
+data class MediaState(
+    val appPackage: String,
+    val appLabel: String,
+    val title: String,
+    val artist: String?,
+    val album: String?,
+    val art: ImageBitmap?,
+    /** 0 when unknown (live streams). */
+    val durationMs: Long,
+    /** Position at [positionUpdatedAtMs]; use [positionAt] to extrapolate. */
+    val positionMs: Long,
+    val positionUpdatedAtMs: Long,
+    val isPlaying: Boolean,
+    val playbackSpeed: Float = 1f,
+    val colors: MediaColors = MediaColors.Neutral,
+    /** Show "Continued from iPhone" while [Clock.nowMs] < this. */
+    val handoffNoticeUntilMs: Long = 0L,
+    /** Up next, if the session exposes a queue. */
+    val queue: List<QueueItem> = emptyList(),
+    /** null = unknown / not controllable for this app. */
+    val shuffle: Boolean? = null,
+    val repeat: RepeatMode? = null,
+    val liked: Boolean? = null,
+) {
+    fun positionAt(nowMs: Long): Long {
+        if (!isPlaying) return positionMs
+        val p = positionMs + ((nowMs - positionUpdatedAtMs) * playbackSpeed).toLong()
+        return if (durationMs > 0) p.coerceIn(0L, durationMs) else p.coerceAtLeast(0L)
+    }
+
+    fun showsHandoffNotice(nowMs: Long): Boolean = nowMs < handoffNoticeUntilMs
+}
+
+/**
+ * Now playing + transport. All commands are fire-and-forget, safe to call from the main thread;
+ * implementations do binder/IO work off the main thread.
+ */
+interface MediaRepository {
+    /** null = nothing playing (no media session): the UI shows its empty state. */
+    val state: StateFlow<MediaState?>
+
+    fun next()
+
+    fun previous()
+
+    fun playPause()
+
+    fun seekTo(positionMs: Long)
+
+    /** Opens (or brings forward) a media app, e.g. [Packages.SPOTIFY] or [Packages.YT_MUSIC]. */
+    fun openApp(packageName: String)
+
+    // Optional capabilities: no-ops unless the active app supports them (see MediaState.shuffle/repeat/liked).
+    fun toggleShuffle() {}
+
+    fun cycleRepeat() {}
+
+    fun toggleLike() {}
+}
+
+enum class VisualizerMode {
+    /** Real FFT levels from the global output mix. */
+    REAL,
+
+    /** Tempo-less animation driven by playback state (Visualizer unavailable or returning silence). */
+    SYNTHETIC,
+    OFF,
+}
+
+/**
+ * Audio levels for the bar visualiser. Must cost nothing while stopped: release the Visualizer when
+ * stopped, when the screen is off and in standby.
+ */
+interface VisualizerSource {
+    /** [BANDS] levels in 0..1, low to high frequency. A fresh array per frame; never mutate it. */
+    val levels: StateFlow<FloatArray>
+    val mode: StateFlow<VisualizerMode>
+
+    /** Idempotent. The UI calls start() while a visualiser is on screen and stop() when none is. */
+    fun start()
+
+    fun stop()
+
+    companion object {
+        const val BANDS = 64
+    }
+}
+
+enum class HandoffReason { BOOT, NETWORK_UP, IPHONE_USB, IPHONE_BLUETOOTH, MANUAL }
+
+sealed interface HandoffStatus {
+    data object Idle : HandoffStatus
+
+    /** No client id was configured at build time. */
+    data object NotConfigured : HandoffStatus
+
+    data object SignedOut : HandoffStatus
+
+    data class InProgress(val reason: HandoffReason) : HandoffStatus
+
+    data class Transferred(val deviceName: String, val atMs: Long) : HandoffStatus
+
+    /** Nothing to do (not playing elsewhere, or already playing here). */
+    data class Skipped(val why: String, val atMs: Long) : HandoffStatus
+
+    /** HTTP 429: retry after [untilMs]. */
+    data class BackingOff(val untilMs: Long) : HandoffStatus
+
+    /** Gave up quietly (401/404/network). [why] never contains tokens. */
+    data class Failed(val why: String, val atMs: Long) : HandoffStatus
+}
+
+/** Moves Spotify playback from the phone to this unit (Spotify Web API, Authorization Code + PKCE). */
+interface SpotifyHandoff {
+    val status: StateFlow<HandoffStatus>
+    val isSignedIn: StateFlow<Boolean>
+
+    /** False when BuildConfig.SPOTIFY_CLIENT_ID is empty; sign-in is then unavailable. */
+    val isConfigured: Boolean
+
+    /** Safe to call repeatedly; implementations de-duplicate and back off. */
+    fun trigger(reason: HandoffReason)
+
+    /** Intent for the sign-in screen (SpotifyAuthActivity). */
+    fun signInIntent(context: Context): Intent
+
+    fun signOut()
+}

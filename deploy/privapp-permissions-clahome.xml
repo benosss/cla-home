@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Install to /system/etc/permissions/privapp-permissions-clahome.xml alongside
+    /system/priv-app/ClaHome/ClaHome.apk.
+
+    Android 9 grants signature|privileged permissions to a priv-app only if they are whitelisted here,
+    even when the app is platform-signed (with ro.control_privapp_permissions=enforce a missing entry
+    can stop the device from booting). Lists exactly the signature|privileged permissions from
+    app/src/main/AndroidManifest.xml; justification in docs/PERMISSIONS.md.
+
+    Not listed on purpose: INJECT_EVENTS and INTERNAL_SYSTEM_WINDOW are signature-only (granted by the
+    platform certificate), the rest are normal/dangerous/appop permissions.
+-->
+<permissions>
+    <privapp-permissions package="app.clahome">
+        <permission name="android.permission.ACTIVITY_EMBEDDING" />
+        <permission name="android.permission.MANAGE_ACTIVITY_STACKS" />
+        <permission name="android.permission.MEDIA_CONTENT_CONTROL" />
+        <permission name="android.permission.READ_LOGS" />
+        <permission name="android.permission.REAL_GET_TASKS" />
+    </privapp-permissions>
+</permissions>
