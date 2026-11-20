@@ -123,8 +123,11 @@ internal class ConnectivityProviderImpl(private val graph: AppServices) : Connec
                 emit()
             }
         }
+        // Protected system broadcast; the action is still checked, and the intent's extras are never read.
         val rssi = object : BroadcastReceiver() {
-            override fun onReceive(c: Context, intent: Intent) = emit()
+            override fun onReceive(c: Context, intent: Intent) {
+                if (intent.action == WifiManager.RSSI_CHANGED_ACTION) emit()
+            }
         }
         val signal = object : PhoneStateListener() {
             override fun onSignalStrengthsChanged(ss: SignalStrength) {

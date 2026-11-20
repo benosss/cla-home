@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    HTTPS only (docs/REQUIREMENTS.md I3). Cleartext is refused for every host, including localhost, and only the
+    system CA store is trusted: no user-installed CAs, no pinning overrides, no debug trust anchors.
+    Hosts the app talks to: ntfy.sh (Send to CLA), api.open-meteo.com (weather), api.spotify.com and
+    accounts.spotify.com (handoff and sign-in).
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

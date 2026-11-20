@@ -20,6 +20,9 @@
     <uses-permission
         android:name="android.permission.MANAGE_ACTIVITY_STACKS"
         tools:ignore="ProtectedPermissions" />
+    <uses-permission
+        android:name="android.permission.READ_NETWORK_USAGE_HISTORY"
+        tools:ignore="ProtectedPermissions" />
 
     <!-- Signature-only: granted by the platform certificate. -->
     <uses-permission
@@ -51,6 +54,7 @@
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="false"
+        android:networkSecurityConfig="@xml/system_network_security_config"
         android:theme="@style/Theme.ClaHome"
         android:usesCleartextTraffic="false"
         tools:ignore="DataExtractionRules,RtlEnabled">

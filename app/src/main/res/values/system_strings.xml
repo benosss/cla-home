@@ -5,4 +5,6 @@
     <string name="system_waze_tile_title">Waze</string>
     <string name="system_waze_not_installed">Waze is not installed</string>
     <string name="system_waze_tile_hint">Tap to open full screen</string>
+    <string name="system_waze_freeform_hint">Tap to show Waze</string>
+    <string name="system_route_from_iphone">Route from iPhone</string>
 </resources>

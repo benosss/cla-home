@@ -23,18 +23,29 @@ import app.clahome.R
 import app.clahome.appGraph
 import app.clahome.core.AppServices
 import app.clahome.core.HandoffReason
+import app.clahome.core.StockEvent
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Foreground service that keeps the car pipeline (log reader, overlays) alive while Home isn't visible, keeps
- * the stock launcher's MainService running, and fires the Spotify handoff triggers:
- * network up (BOOT once, then NETWORK_UP), an Apple device on USB (vendor 0x05AC), an iPhone over Android
- * Bluetooth (ACL connected) and a phone connecting to the stock BT module.
+ * Foreground service that keeps the car pipeline (log reader, overlays, the Send-to-CLA relay) alive while Home
+ * isn't visible, keeps the stock launcher's MainService running, and fires the Spotify handoff triggers:
+ * network up (BOOT once, then NETWORK_UP), car start (MCU wakeUp), screen on, an Apple device on USB
+ * (vendor 0x05AC), an iPhone over Android Bluetooth (ACL connected) and a phone connecting to the stock BT module.
+ *
+ * Power (docs/REQUIREMENTS.md H2): it follows Android's screen on/off and the MCU `wakeUp` /
+ * `enterStandbyMode` broadcasts. While the screen is off or the unit is in standby the stock-launcher watchdog
+ * sleeps; on every wake it re-checks that MainService runs. Work runs on Dispatchers.Default / IO, never on the
+ * main thread. (On ACC off the stock MainService force-stops the recent tasks' packages, ours included; the
+ * system restarts our HOME and this service with it.)
  */
 class CarCoreService : LifecycleService() {
 
@@ -42,10 +53,14 @@ class CarCoreService : LifecycleService() {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var receiver: BroadcastReceiver? = null
 
+    /** Android interactive state; the stock MCU backlight-off (`main_close_screen`) doesn't change it. */
+    private val screenOn = MutableStateFlow(true)
+
     override fun onCreate() {
         super.onCreate()
         startForeground(NOTIFICATION_ID, notification())
         appGraph.start()
+        followScreen()
         watchStockLauncher()
         registerHandoffTriggers()
     }
@@ -61,18 +76,31 @@ class CarCoreService : LifecycleService() {
         super.onDestroy()
     }
 
+    private fun followScreen() {
+        lifecycleScope.launch(Dispatchers.Default) {
+            DeviceSignals.screenOn(this@CarCoreService).collect { screenOn.value = it }
+        }
+    }
+
     /**
-     * At boot, give the stock launcher a few seconds to come up on its own (the log shows CAN frames once its
-     * MainService runs), then make sure it does. Afterwards, check once a minute; [ensureRunning] itself does
-     * nothing while frames flow and rate-limits the relaunch.
+     * MainService (CAN/MCU link, BT, radio) only starts from the stock `Launcher` activity, and nothing starts it
+     * at boot now that we are HOME. While the unit is awake (screen on, no MCU standby): after a short grace (the
+     * log reader needs a moment to see frames if MainService already runs), make sure it runs, then re-check once
+     * a minute. [ensureRunning] does nothing while CAN frames flow and rate-limits the relaunch itself. Every
+     * wake (screen on, or MCU wakeUp after standby) restarts the cycle, so the check runs again right after it.
      */
     private fun watchStockLauncher() {
-        lifecycleScope.launch {
-            delay(BOOT_GRACE_MS)
-            while (isActive) {
-                if (!graph.stockEvents.status.value.standby) graph.stockLauncher.ensureRunning()
-                delay(WATCHDOG_MS)
-            }
+        lifecycleScope.launch(Dispatchers.Default) {
+            combine(screenOn, graph.stockEvents.status.map { it.standby }) { on, standby -> on && !standby }
+                .distinctUntilChanged()
+                .collectLatest { awake ->
+                    if (!awake) return@collectLatest
+                    delay(BOOT_GRACE_MS)
+                    while (true) {
+                        graph.stockLauncher.ensureRunning()
+                        delay(WATCHDOG_MS)
+                    }
+                }
         }
     }
 
@@ -130,10 +158,19 @@ class CarCoreService : LifecycleService() {
         receiver = r
 
         // The iPhone usually pairs with the stock BT module (not Android Bluetooth): its connect counts too.
-        lifecycleScope.launch {
+        lifecycleScope.launch(Dispatchers.Default) {
             graph.calls.connectedPhone.map { it != null }.distinctUntilChanged().drop(1).collect { connected ->
                 if (connected) spotify.trigger(HandoffReason.IPHONE_BLUETOOTH)
             }
+        }
+
+        // Car start without a cold boot (MCU wakeUp after standby) and screen wake: check the account again.
+        // NETWORK_UP is the engine's rate-limited automatic reason (BOOT runs only once per process).
+        lifecycleScope.launch(Dispatchers.Default) {
+            graph.stockEvents.events.filter { it == StockEvent.Wake }.collect { spotify.trigger(HandoffReason.NETWORK_UP) }
+        }
+        lifecycleScope.launch(Dispatchers.Default) {
+            screenOn.drop(1).filter { it }.collect { spotify.trigger(HandoffReason.NETWORK_UP) }
         }
     }
 

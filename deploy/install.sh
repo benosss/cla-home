@@ -1,107 +1,210 @@
 #!/usr/bin/env bash
-# Installs CLA Home as a privileged, platform-signed system app and makes it the default HOME.
-# Human-supervised: read it first, run it from the repo root with the car parked and ignition on.
+# Installs CLA Home as a privileged, platform-signed system app and makes it the default HOME
+# (docs/REQUIREMENTS.md H1, H6). HUMAN-SUPERVISED: read it first; run from anywhere with the car parked and the
+# ignition on. Workflow agents never run this.
 #
-#   deploy/install.sh [--apk PATH] [--freeform] [--unhide-zlink] [--yes]
+#   ANDROID_SERIAL=192.168.100.15:5678 deploy/install.sh [options]
 #
-# Never uninstalls or disables the stock launcher (com.touchus.benchilauncher): its MainService runs the
-# CAN/MCU link, radio and Bluetooth. deploy/rollback.sh puts it back as HOME.
+#   --apk PATH        APK to install (default app/build/outputs/apk/release/ClaHome-release.apk)
+#   --dry-run         print every device change instead of making it (read-only checks still run)
+#   --yes             don't ask for confirmation
+#   --freeform        also enable freeform windows (Waze panel fallback 2; takes effect after the reboot)
+#   --multidisplay    add the activities_on_secondary_displays feature if this ROM lacks it (needed by the
+#                     embedded Waze panel, strategy 1). Our own XML in /system/etc/permissions; rollback removes it.
+#   --keep-zlink-hidden  don't unhide ZLink (CarPlay). Default: unhide it, so the Apps page can open it.
+#   --no-reboot       stop before the reboot (permissions, listener and HOME then need a second run)
+#
+# What it does, in order (idempotent: a second run converges and skips what is already in place):
+#   1. Checks: ANDROID_SERIAL set, the APK is signed with the AOSP test platform key (SHA-1 27196e38…), the
+#      privapp whitelist covers the APK's privileged permissions, the device is the rooted Android 9 unit.
+#   2. Backs up to deploy/backups/<time>-install/: HOME, package states (disabled, ZLink hidden), every setting
+#      it changes, the notification listeners, any previous CLA Home files, the stock launcher APK hash.
+#   3. Pushes the APK to /system/priv-app/ClaHome/ and the privapp-permissions XML to /system/etc/permissions/.
+#   4. Unhides ZLink; optionally enables freeform / multi-display.
+#   5. Reboots so the package manager scans the new privileged app.
+#   6. Grants the runtime permissions, notification access (next-turn chip), and sets CLA Home as HOME.
+#   7. Keeps the stock services: never disables, hides or uninstalls com.touchus.benchilauncher (its MainService
+#      runs the CAN/MCU link, radio and Bluetooth; CLA Home starts it at every boot). Verifies it is enabled.
+# Undo: deploy/rollback.sh.
 set -euo pipefail
+# shellcheck source=deploy/common.sh
+source "$(cd "$(dirname "$0")" && pwd)/common.sh"
 
-export ANDROID_SERIAL="${ANDROID_SERIAL:-192.168.100.15:5678}" # another adb device is attached: always target the car
-APK="app/build/outputs/apk/release/ClaHome-release.apk"
-PRIVAPP_XML="deploy/privapp-permissions-clahome.xml"
-EXPECTED_SHA1="27196e386b875e76adf700e7ea84e4c6eee33dfa"
+APK="$REPO_DIR/app/build/outputs/apk/release/ClaHome-release.apk"
+PRIVAPP_XML="$DEPLOY_DIR/privapp-permissions-clahome.xml"
+MULTIDISPLAY_XML="$DEPLOY_DIR/clahome-multidisplay.xml"
 FREEFORM=0
-UNHIDE_ZLINK=0
-ASSUME_YES=0
+MULTIDISPLAY=0
+UNHIDE_ZLINK=1
+REBOOT=1
+
+usage() { sed -n '2,32p' "$0"; exit "${1:-0}"; }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --apk) APK="$2"; shift 2 ;;
-    --freeform) FREEFORM=1; shift ;;
-    --unhide-zlink) UNHIDE_ZLINK=1; shift ;;
+    --apk) [[ $# -ge 2 ]] || die "--apk needs a path"; APK="$2"; shift 2 ;;
+    --dry-run) DRY_RUN=1; shift ;;
     --yes) ASSUME_YES=1; shift ;;
-    *) echo "Unknown option: $1" >&2; exit 2 ;;
+    --freeform) FREEFORM=1; shift ;;
+    --multidisplay) MULTIDISPLAY=1; shift ;;
+    --keep-zlink-hidden) UNHIDE_ZLINK=0; shift ;;
+    --no-reboot) REBOOT=0; shift ;;
+    -h|--help) usage 0 ;;
+    *) echo "Unknown option: $1" >&2; usage 2 ;;
   esac
 done
 
-die() { echo "ERROR: $*" >&2; exit 1; }
-step() { echo; echo "==> $*"; }
-sh_() { adb shell "$@"; }
+RUNTIME_PERMISSIONS=(RECORD_AUDIO READ_PHONE_STATE ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION)
 
-[[ -f "$APK" ]] || die "APK not found: $APK (run ./gradlew assembleRelease)"
+# ---------------------------------------------------------------------------------------------------------
+step "1/7 Host checks"
+require_serial
+[[ -f "$APK" ]] || die "APK not found: $APK (build it with: scripts/gradle-locked.sh assembleRelease)"
 [[ -f "$PRIVAPP_XML" ]] || die "Missing $PRIVAPP_XML"
-
-step "Checking the APK signer (must be the AOSP test platform key)"
-APKSIGNER="${ANDROID_HOME:-$HOME/Library/Android/sdk}/build-tools/34.0.0/apksigner"
-if [[ -x "$APKSIGNER" ]]; then
-  "$APKSIGNER" verify --print-certs "$APK" | grep -qi "SHA-1 digest: $EXPECTED_SHA1" || die "APK is not signed with the platform key"
-else
-  echo "apksigner not found; skipping the signer check"
+BUILD_TOOLS="${ANDROID_HOME:-$HOME/Library/Android/sdk}/build-tools/34.0.0"
+[[ -x "$BUILD_TOOLS/apksigner" ]] || die "apksigner not found in $BUILD_TOOLS (needed to verify the platform signature)"
+signers="$("$BUILD_TOOLS/apksigner" verify --print-certs "$APK" | grep -i 'certificate SHA-1 digest' | awk '{print tolower($NF)}' | sort -u)"
+[[ "$signers" == "$EXPECTED_SHA1" ]] || die "APK must be signed only by the platform key $EXPECTED_SHA1 (found: ${signers:-none})"
+info "Signer OK (platform key)"
+if [[ -x "$BUILD_TOOLS/aapt2" ]]; then
+  requested="$("$BUILD_TOOLS/aapt2" dump permissions "$APK" | sed -n "s/^uses-permission: name='\([^']*\)'.*/\1/p")"
+  while IFS= read -r perm; do
+    grep -qx "$perm" <<<"$requested" || die "privapp XML lists $perm, which the APK doesn't request (stale whitelist)"
+  done < <(sed -n 's/.*<permission name="\([^"]*\)".*/\1/p' "$PRIVAPP_XML")
+  info "privapp whitelist matches the APK"
 fi
+APK_SHA1="$(host_sha1 "$APK")"
 
 step "Connecting to $ANDROID_SERIAL"
-adb connect "$ANDROID_SERIAL" >/dev/null || true
-adb wait-for-device
-[[ "$(sh_ getprop ro.build.version.sdk | tr -d '\r')" == "28" ]] || die "Not the Android 9 head unit"
+connect_device
+check_device
 
-if [[ $ASSUME_YES -ne 1 ]]; then
-  read -r -p "Install CLA Home on $ANDROID_SERIAL and make it HOME? [y/N] " answer
-  [[ "$answer" == "y" || "$answer" == "Y" ]] || exit 1
+if [[ $DRY_RUN -eq 1 ]]; then info "DRY RUN: nothing on the device will change"; fi
+confirm "Install CLA Home on $ANDROID_SERIAL and make it the default HOME? [y/N]"
+
+# ---------------------------------------------------------------------------------------------------------
+step "2/7 Backing up the current state"
+BACKUP="$(new_backup_dir install)"
+info "Backup folder: $BACKUP"
+backup_put "$BACKUP" serial "$ANDROID_SERIAL"
+backup_put "$BACKUP" fingerprint "$(q getprop ro.build.fingerprint)"
+backup_put "$BACKUP" home "$(current_home)"
+backup_put "$BACKUP" freeform "$(q settings get global enable_freeform_support)"
+backup_put "$BACKUP" screen_off_timeout "$(q settings get system screen_off_timeout)"
+backup_put "$BACKUP" stay_on_while_plugged_in "$(q settings get global stay_on_while_plugged_in)"
+backup_put "$BACKUP" notification_listeners "$(q settings get secure enabled_notification_listeners)"
+backup_put "$BACKUP" zlink_hidden "$(q dumpsys package "$ZLINK_PKG" | grep -m1 -o 'hidden=[a-z]*' | cut -d= -f2)"
+backup_put "$BACKUP" multidisplay_feature "$(q pm list features | grep -c 'android.software.activities_on_secondary_displays' || true)"
+backup_put "$BACKUP" stock_launcher_apk_sha1 "$(q "sha1sum /system/app/BenzLauncher/*.apk" | awk '{print $1}' | head -n 1)"
+if [[ $DRY_RUN -eq 0 ]]; then
+  q pm list packages -d > "$BACKUP/disabled-packages.txt"
+  q pm list packages -u > "$BACKUP/all-packages.txt"
+  q dumpsys package "$OUR_PKG" > "$BACKUP/clahome-package.txt" || true
+fi
+backup_file "$BACKUP" "$PRIVAPP_APK"
+backup_file "$BACKUP" "$PRIVAPP_XML_DEVICE"
+backup_file "$BACKUP" "$MULTIDISPLAY_XML_DEVICE"
+
+# ---------------------------------------------------------------------------------------------------------
+step "3/7 Pushing the APK and the privapp whitelist to /system"
+need_reboot=0
+if [[ "$(device_sha1 "$PRIVAPP_APK")" == "$APK_SHA1" ]]; then
+  info "APK already up to date"
+else
+  remount_system
+  mut "mkdir -p $PRIVAPP_DIR"
+  run adb push "$APK" "$PRIVAPP_APK"
+  need_reboot=1
+fi
+if [[ "$(device_sha1 "$PRIVAPP_XML_DEVICE")" == "$(host_sha1 "$PRIVAPP_XML")" ]]; then
+  info "privapp whitelist already up to date"
+else
+  remount_system
+  run adb push "$PRIVAPP_XML" "$PRIVAPP_XML_DEVICE"
+  need_reboot=1
+fi
+if [[ $MULTIDISPLAY -eq 1 ]]; then
+  if q pm list features | grep -q 'android.software.activities_on_secondary_displays'; then
+    info "Multi-display feature already declared by the ROM; nothing to add"
+  else
+    remount_system
+    run adb push "$MULTIDISPLAY_XML" "$MULTIDISPLAY_XML_DEVICE"
+    mut "chown root:root $MULTIDISPLAY_XML_DEVICE && chmod 644 $MULTIDISPLAY_XML_DEVICE"
+    need_reboot=1
+  fi
+elif ! q pm list features | grep -q 'android.software.activities_on_secondary_displays'; then
+  warn "This ROM lacks android.software.activities_on_secondary_displays: the embedded Waze panel will fall back."
+  warn "Re-run with --multidisplay to add it (or --freeform for the window fallback)."
+fi
+if [[ $need_reboot -eq 1 ]]; then
+  mut "chown -R root:root $PRIVAPP_DIR $PRIVAPP_XML_DEVICE && chmod 755 $PRIVAPP_DIR && chmod 644 $PRIVAPP_APK $PRIVAPP_XML_DEVICE"
+  mut "restorecon -R $PRIVAPP_DIR $PRIVAPP_XML_DEVICE 2>/dev/null || true"
 fi
 
-step "Backing up the current state"
-BACKUP="deploy/backups/$(date +%Y%m%d-%H%M%S)"
-mkdir -p "$BACKUP"
-sh_ cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME > "$BACKUP/home-activity.txt" || true
-sh_ pm list packages -d > "$BACKUP/disabled-packages.txt" || true
-sh_ settings get global enable_freeform_support > "$BACKUP/freeform.txt" || true
-if sh_ ls /system/priv-app/ClaHome/ClaHome.apk >/dev/null 2>&1; then
-  adb pull /system/priv-app/ClaHome/ClaHome.apk "$BACKUP/ClaHome-previous.apk"
-fi
-if sh_ ls /system/etc/permissions/privapp-permissions-clahome.xml >/dev/null 2>&1; then
-  adb pull /system/etc/permissions/privapp-permissions-clahome.xml "$BACKUP/"
-fi
-echo "Backup in $BACKUP"
-
-step "Remounting /system read-write"
-adb root
-adb wait-for-device
-adb remount
-
-step "Pushing the APK and the privapp whitelist"
-sh_ mkdir -p /system/priv-app/ClaHome
-adb push "$APK" /system/priv-app/ClaHome/ClaHome.apk
-adb push "$PRIVAPP_XML" /system/etc/permissions/privapp-permissions-clahome.xml
-sh_ chown -R root:root /system/priv-app/ClaHome /system/etc/permissions/privapp-permissions-clahome.xml
-sh_ chmod 755 /system/priv-app/ClaHome
-sh_ chmod 644 /system/priv-app/ClaHome/ClaHome.apk /system/etc/permissions/privapp-permissions-clahome.xml
-
-if [[ $FREEFORM -eq 1 ]]; then
-  step "Enabling freeform windows (Waze panel fallback)"
-  sh_ settings put global enable_freeform_support 1
-fi
+# ---------------------------------------------------------------------------------------------------------
+step "4/7 ZLink and window settings"
 if [[ $UNHIDE_ZLINK -eq 1 ]]; then
-  step "Unhiding ZLink (CarPlay)"
-  sh_ pm unhide com.zjinnova.zlink
+  if q pm list packages -u | grep -qx "package:$ZLINK_PKG"; then
+    mut "pm unhide $ZLINK_PKG"
+  else
+    warn "$ZLINK_PKG is not installed; CarPlay stays unavailable"
+  fi
+fi
+if [[ $FREEFORM -eq 1 && "$(q settings get global enable_freeform_support)" != "1" ]]; then
+  mut "settings put global enable_freeform_support 1"
+  need_reboot=1
 fi
 
-step "Rebooting so the package manager scans the new system app"
-adb reboot
-adb wait-for-device
-until [[ "$(sh_ getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == "1" ]]; do sleep 2; done
+# Keep the stock services: CLA Home depends on the stock launcher's MainService.
+if q pm list packages -d | grep -qx "package:$STOCK_PKG"; then
+  die "$STOCK_PKG is DISABLED. Re-enable it first (pm enable $STOCK_PKG); CLA Home needs its MainService."
+fi
+info "Stock launcher present and enabled (left untouched)"
 
-step "Granting runtime permissions and notification access"
-for p in RECORD_AUDIO READ_PHONE_STATE ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION; do
-  sh_ pm grant app.clahome "android.permission.$p"
+# ---------------------------------------------------------------------------------------------------------
+step "5/7 Reboot"
+if [[ $need_reboot -eq 1 && $REBOOT -eq 1 ]]; then
+  run adb reboot
+  wait_boot
+elif [[ $need_reboot -eq 1 ]]; then
+  info "--no-reboot: reboot the unit and run this script again to finish"
+  exit 0
+else
+  info "Nothing new on /system; no reboot needed"
+fi
+
+if [[ $DRY_RUN -eq 0 ]]; then
+  q pm path "$OUR_PKG" | grep -q "$PRIVAPP_DIR" || die "$OUR_PKG is not installed from $PRIVAPP_DIR after the reboot (check logcat for PackageManager)"
+  q dumpsys package "$OUR_PKG" | grep -q 'PRIVILEGED' || warn "$OUR_PKG is not flagged PRIVILEGED; privileged permissions will be missing"
+fi
+
+# ---------------------------------------------------------------------------------------------------------
+step "6/7 Permissions, notification access, HOME"
+for p in "${RUNTIME_PERMISSIONS[@]}"; do
+  mut "pm grant $OUR_PKG android.permission.$p"
 done
-sh_ cmd notification allow_listener app.clahome/app.clahome.system.WazeNotificationListener
+# SIM data usage (H9) normally comes from READ_NETWORK_USAGE_HISTORY via the privapp whitelist. If the platform
+# didn't grant it, the usage-stats app-op is the documented fallback for NetworkStatsManager device summaries.
+if [[ $DRY_RUN -eq 0 ]] && ! q dumpsys package "$OUR_PKG" | grep -q 'android.permission.READ_NETWORK_USAGE_HISTORY: granted=true'; then
+  warn "READ_NETWORK_USAGE_HISTORY not granted; allowing the GET_USAGE_STATS app-op instead"
+  mut "appops set $OUR_PKG GET_USAGE_STATS allow"
+fi
+mut "cmd notification allow_listener $LISTENER"
+if [[ "$(current_home)" == "$OUR_HOME" ]]; then
+  info "CLA Home is already the default HOME"
+else
+  mut "cmd package set-home-activity $OUR_HOME"
+fi
+mut "am start -a android.intent.action.MAIN -c android.intent.category.HOME"
 
-step "Making CLA Home the default HOME"
-sh_ cmd package set-home-activity app.clahome/.HomeActivity
-sh_ am start -a android.intent.action.MAIN -c android.intent.category.HOME
-
-step "Done"
-echo "Check: Apps > Settings > About and diagnostics shows 'Car data (logcat) ok'."
-echo "Undo with deploy/rollback.sh"
+# ---------------------------------------------------------------------------------------------------------
+step "7/7 Verify"
+if [[ $DRY_RUN -eq 0 ]]; then
+  [[ "$(current_home)" == "$OUR_HOME" ]] || die "HOME is '$(current_home)', expected $OUR_HOME"
+  q settings get secure enabled_notification_listeners | grep -q "$OUR_PKG" || warn "Notification listener not enabled (next-turn chip off)"
+  [[ "$(q "sha1sum /system/app/BenzLauncher/*.apk" | awk '{print $1}' | head -n 1)" == "$(backup_get "$BACKUP" stock_launcher_apk_sha1)" ]] ||
+    warn "The stock launcher APK hash changed (this script never touches it; investigate)"
+fi
+info "Done. Backup: $BACKUP"
+info "Check Apps > Settings > About and diagnostics: 'Car data (logcat) ok', a CAN box version, the Waze strategy."
+info "Undo: ANDROID_SERIAL=$ANDROID_SERIAL deploy/rollback.sh --backup $BACKUP"

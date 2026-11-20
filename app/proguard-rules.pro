@@ -19,3 +19,15 @@
 # Keep source file and line numbers for readable crash logs (no secrets are in stack traces).
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
+
+# I4: no debug/verbose logging in release builds (nothing PII-bearing may reach logcat from a release APK).
+# Info/warn/error lines stay; they carry fixed strings and enum names only.
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+}
+
+# Reflection audit (J4): app.clahome.system.waze.Hidden reflects only into framework classes
+# (android.app.ActivityView, android.app.ActivityOptions), which are not in the APK, so they need no keep rules.
+# None of our own classes are looked up by name; the ntfy and Open-Meteo JSON models use kotlinx.serialization
+# (generated serializers, kept by the rules above), not reflection.

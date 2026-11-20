@@ -2,18 +2,20 @@ package app.clahome.system
 
 import app.clahome.core.AppServices
 import app.clahome.core.ConnectivityProvider
+import app.clahome.core.DataUsageProvider
 import app.clahome.core.HomeActivityDelegate
 import app.clahome.core.NextTurnSource
-import app.clahome.core.RelayStatus
 import app.clahome.core.SendToCarRelay
-import app.clahome.core.SharedRoute
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
+import app.clahome.core.SystemControls
 import app.clahome.core.WazeHost
 import app.clahome.core.WeatherProvider
+import app.clahome.system.sendtocar.NtfySendToCarRelay
 import app.clahome.system.waze.WazeHostImpl
 
-/** System area factory: connectivity, weather, the Waze host, next turn, the HomeActivity delegate. */
+/**
+ * System area factory: connectivity, weather, the Waze host, next turn, the Send-to-CLA relay, system controls,
+ * SIM data usage and the HomeActivity delegate.
+ */
 object SystemModule {
 
     fun connectivityProvider(graph: AppServices): ConnectivityProvider = ConnectivityProviderImpl(graph)
@@ -24,8 +26,14 @@ object SystemModule {
 
     fun nextTurnSource(graph: AppServices): NextTurnSource = WazeNextTurnSource(graph)
 
-    /** Waze "Send to CLA" relay (REQUIREMENTS C6). Placeholder until system/ implements it. */
-    fun sendToCarRelay(graph: AppServices): SendToCarRelay = DisabledSendToCarRelay
+    /** Waze "Send to CLA" over ntfy.sh (REQUIREMENTS C6). DISABLED when BuildConfig.NTFY_TOPIC is empty. */
+    fun sendToCarRelay(graph: AppServices): SendToCarRelay = NtfySendToCarRelay(graph)
+
+    /** Stock screens in front of our HOME, screen off, CarPlay (B12, B13, B14, B15). */
+    fun systemControls(graph: AppServices): SystemControls = SystemControlsImpl(graph)
+
+    /** SIM data used this month (H9). */
+    fun dataUsageProvider(graph: AppServices): DataUsageProvider = DataUsageProviderImpl(graph)
 
     /** A new delegate per HomeActivity instance. */
     fun homeActivityDelegate(graph: AppServices): HomeActivityDelegate = HomeActivityDelegateImpl(graph)
@@ -35,14 +43,9 @@ object SystemModule {
         (graph.weather as? WeatherProviderImpl)?.start()
         // Loads the Waze host's preferences here, off the main thread, before Home's first composition needs them.
         (graph.waze as? WazeHostImpl)?.warmUp()
+        (graph.systemControls as? SystemControlsImpl)?.start()
+        (graph.sendToCar as? NtfySendToCarRelay)?.start()
         // Keeps the pipeline and the handoff triggers alive when Home is not in front.
         CarCoreService.start(graph.env.context)
     }
-}
-
-/** Relay placeholder: always DISABLED. Replaced by the real ntfy.sh implementation in system/. */
-internal object DisabledSendToCarRelay : SendToCarRelay {
-    override val status: StateFlow<RelayStatus> = MutableStateFlow(RelayStatus())
-    override val lastRoute: StateFlow<SharedRoute?> = MutableStateFlow(null)
-    override fun publishUrl(): String? = null
 }
