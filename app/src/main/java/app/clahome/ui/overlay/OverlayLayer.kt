@@ -21,20 +21,15 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import app.clahome.core.CallState
 import app.clahome.core.Climate
@@ -44,15 +39,22 @@ import app.clahome.core.SafetyIssue
 import app.clahome.core.SharedRoute
 import app.clahome.ui.Format
 import app.clahome.ui.KnobFocus
+import app.clahome.ui.components.CallStatus
+import app.clahome.ui.components.CallerInitials
+import app.clahome.ui.components.Figures
+import app.clahome.ui.components.IconTile
 import app.clahome.ui.components.focusRing
 import app.clahome.ui.components.tap
 import app.clahome.ui.theme.Icon
 import app.clahome.ui.theme.Icons
 import app.clahome.ui.theme.LocalInk
+import app.clahome.ui.theme.Radius
 import app.clahome.ui.theme.Tokens
+import app.clahome.ui.theme.bigStyle
+import app.clahome.ui.theme.bodyStyle
 import app.clahome.ui.theme.px
-import app.clahome.ui.theme.sub
-import app.clahome.ui.theme.text
+import app.clahome.ui.theme.secondaryStyle
+import app.clahome.ui.theme.titleStyle
 
 internal class OverlayActions(val answer: () -> Unit, val hangUp: () -> Unit, val dismiss: (String) -> Unit)
 
@@ -179,25 +181,25 @@ private fun CallCard(call: CallState, nowMs: State<Long>, a: OverlayActions, foc
         is CallState.Active -> call.name to call.number
         CallState.Idle -> return
     }
+    val shape = RoundedCornerShape(Radius.PANEL.px)
     Column(
         Modifier
             .offset(OverlayGeometry.CALL_X.px, OverlayGeometry.CALL_TOP.px)
             .width(OverlayGeometry.CALL_W.px)
-            .background(Color(0xF718181C), RoundedCornerShape(32.px))
-            .border(1.px, Tokens.CardBorder, RoundedCornerShape(32.px))
+            .background(Color(0xF718181C), shape)
+            .border(1.px, Tokens.CardBorder, shape)
             .padding(40.px),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(Modifier.size(112.px).background(ink.metal, CircleShape), contentAlignment = Alignment.Center) {
-            BasicText(Format.initials(name ?: number), style = text(44, FontWeight.Bold, color = Tokens.OnMetal))
-        }
+        CallerInitials(name ?: number, 112)
         Spacer(Modifier.height(24.px))
-        CallLabel(call, nowMs)
-        Spacer(Modifier.height(8.px))
-        BasicText(name ?: number ?: "Unknown caller", style = text(48, FontWeight.Bold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        CallStatus(call, nowMs)
+        Spacer(Modifier.height(10.px))
+        // The one value the driver must read at a glance: the big role (v2 had 48 px; the nearest step is 54).
+        BasicText(name ?: number ?: "Unknown caller", style = bigStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (name != null && number != null) {
-            Spacer(Modifier.height(6.px))
-            BasicText(number, style = sub(24))
+            Spacer(Modifier.height(8.px))
+            BasicText(number, style = secondaryStyle())
         }
         Spacer(Modifier.height(36.px))
         Row(horizontalArrangement = Arrangement.spacedBy(24.px)) {
@@ -220,7 +222,7 @@ private fun CallCard(call: CallState, nowMs: State<Long>, a: OverlayActions, foc
 @Composable
 private fun ActiveCallBanner(call: CallState.Active, nowMs: State<Long>, a: OverlayActions) {
     val ink = LocalInk.current
-    val shape = RoundedCornerShape(28.px)
+    val shape = RoundedCornerShape(Radius.PANEL.px)
     Row(
         Modifier
             .offset(OverlayGeometry.BANNER_X.px, OverlayGeometry.BANNER_TOP.px)
@@ -230,53 +232,36 @@ private fun ActiveCallBanner(call: CallState.Active, nowMs: State<Long>, a: Over
             .padding(start = 20.px, end = 12.px),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(72.px).background(ink.metal, CircleShape), contentAlignment = Alignment.Center) {
-            BasicText(Format.initials(call.name ?: call.number), style = text(30, FontWeight.Bold, color = Tokens.OnMetal))
-        }
+        CallerInitials(call.name ?: call.number, 72)
         Spacer(Modifier.width(20.px))
         Column(Modifier.weight(1f)) {
-            BasicText(call.name ?: call.number ?: "Unknown caller", style = text(34, FontWeight.Bold), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            CallLabel(call, nowMs)
+            BasicText(call.name ?: call.number ?: "Unknown caller", style = titleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(4.px))
+            CallStatus(call, nowMs)
         }
         Row(
-            Modifier.height(88.px).width(220.px).background(Tokens.Critical, RoundedCornerShape(24.px)).tap(onClick = a.hangUp),
+            Modifier.height(88.px).width(220.px).background(Tokens.Critical, RoundedCornerShape(Radius.CONTROL.px)).tap(onClick = a.hangUp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(Icons.Close, 34, ink.primary)
             Spacer(Modifier.width(12.px))
-            BasicText("Hang up", style = text(26, FontWeight.Bold, color = ink.primary))
+            BasicText("Hang up", style = bodyStyle(bold = true, color = ink.primary))
         }
     }
-}
-
-/** "Incoming call · Mobile" / "On call · 1:35": the timer recomposes once a second, not on every tick. */
-@Composable
-private fun CallLabel(call: CallState, nowMs: State<Long>) {
-    val label by remember(call) {
-        derivedStateOf {
-            when (call) {
-                is CallState.Ringing -> "Incoming call · Mobile"
-                is CallState.Dialing -> "Calling · Mobile"
-                is CallState.Active -> "On call · ${Format.duration(nowMs.value - call.sinceMs)}"
-                CallState.Idle -> ""
-            }
-        }
-    }
-    BasicText(label, style = sub(22))
 }
 
 @Composable
 internal fun CallAction(label: String, color: Color, icon: ImageVector, modifier: Modifier, focused: Boolean, onClick: () -> Unit) {
     val ink = LocalInk.current
     Row(
-        modifier.focusRing(focused, 28).height(110.px).background(color, RoundedCornerShape(28.px)).tap(onClick = onClick),
+        modifier.focusRing(focused, Radius.CONTROL).height(110.px).background(color, RoundedCornerShape(Radius.CONTROL.px)).tap(onClick = onClick),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, 40, ink.primary)
         Spacer(Modifier.width(14.px))
-        BasicText(label, style = text(30, FontWeight.Bold, color = ink.primary))
+        BasicText(label, style = bodyStyle(bold = true, color = ink.primary))
     }
 }
 
@@ -306,7 +291,7 @@ private fun SafetyBanner(e: OverlayEvent.SafetyAlert) {
 @Composable
 internal fun SafetyBannerBody(e: OverlayEvent.SafetyAlert, modifier: Modifier = Modifier) {
     val ink = LocalInk.current
-    val shape = RoundedCornerShape(28.px)
+    val shape = RoundedCornerShape(Radius.PANEL.px)
     Row(
         modifier
             .size(OverlayGeometry.BANNER_W.px, OverlayGeometry.BANNER_H.px)
@@ -320,15 +305,16 @@ internal fun SafetyBannerBody(e: OverlayEvent.SafetyAlert, modifier: Modifier = 
         Icon(Icons.Alert, 56, Tokens.Critical)
         Spacer(Modifier.width(24.px))
         Column {
-            BasicText(issueText(e.issues), style = text(40, FontWeight.Bold, color = ink.primary), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            BasicText("You're moving at ${e.speedKmh} km/h", style = text(24, color = safetySubline(ink.primary)))
+            BasicText(issueText(e.issues), style = titleStyle(color = ink.primary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(4.px))
+            BasicText("You're moving at ${e.speedKmh} km/h", style = secondaryStyle(color = safetySubline(ink.primary)))
         }
     }
 }
 
 @Composable
 private fun WarningBanner(e: OverlayEvent.Warning, focused: Boolean, onDismiss: () -> Unit) {
-    val shape = RoundedCornerShape(28.px)
+    val shape = RoundedCornerShape(Radius.PANEL.px)
     Row(
         Modifier
             .offset(OverlayGeometry.BANNER_X.px, OverlayGeometry.BANNER_TOP.px)
@@ -341,23 +327,25 @@ private fun WarningBanner(e: OverlayEvent.Warning, focused: Boolean, onDismiss: 
         Icon(Icons.Alert, 48, Tokens.Warning)
         Spacer(Modifier.width(24.px))
         Column(Modifier.weight(1f)) {
-            BasicText(e.title, style = text(34, FontWeight.Bold), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            e.detail?.let { BasicText(it, style = sub(24), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            BasicText(e.title, style = titleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            e.detail?.let {
+                Spacer(Modifier.height(4.px))
+                BasicText(it, style = secondaryStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
-        Box(
-            Modifier.focusRing(focused, 24).size(84.px).background(Tokens.Button, RoundedCornerShape(24.px)).tap(onClick = onDismiss),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(Icons.Close, 36, LocalInk.current.silver)
-        }
+        IconTile(Icons.Close, size = 84, iconSize = 36, background = Tokens.Button, focused = focused, contentDescription = "Dismiss", onClick = onDismiss)
     }
 }
 
-internal fun climateLine(c: Climate): String = if (!c.on) "Climate off" else listOf(
-    if (c.auto) "AUTO" else "Manual",
+/**
+ * The climate card's settings, one item per line (DESIGN-v3: separate items, never joined with dots), in sentence
+ * case and the driver's words.
+ */
+internal fun climateItems(c: Climate): List<String> = if (!c.on) listOf("Climate off") else listOf(
+    if (c.auto) "Auto" else "Manual",
     if (c.ac) "A/C on" else "A/C off",
-    if (c.recirc) "Recirc on" else "Recirc off",
-).joinToString(" · ")
+    if (c.recirc) "Recirculation on" else "Recirculation off",
+)
 
 /** 7 fan steps (0 = off) shown as 5 bars. */
 internal fun fanBars(fan: Int): Int = ((fan.coerceIn(0, 7) * 5 + 6) / 7).coerceIn(0, 5)
@@ -366,7 +354,7 @@ internal fun fanBars(fan: Int): Int = ((fan.coerceIn(0, 7) * 5 + 6) / 7).coerceI
 @Composable
 private fun ClimateCard(c: Climate) {
     val ink = LocalInk.current
-    val shape = RoundedCornerShape(28.px)
+    val shape = RoundedCornerShape(Radius.PANEL.px)
     Column(
         Modifier
             .offset(Tokens.CONTENT_X.px, Tokens.PAD.px)
@@ -376,13 +364,14 @@ private fun ClimateCard(c: Climate) {
             .padding(36.px),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        BasicText("Climate", style = text(26, FontWeight.SemiBold))
+        BasicText("Climate", style = titleStyle())
         Row(Modifier.fillMaxWidth()) {
             listOf("Left" to c.leftC, "Right" to c.rightC).forEach { (side, t) ->
                 Column(Modifier.weight(1f)) {
-                    BasicText(side, style = sub(22))
+                    BasicText(side, style = secondaryStyle())
+                    Spacer(Modifier.height(4.px))
                     // With the system off these are only set points: grey, not live white (B7).
-                    BasicText(Format.temp(t) ?: "—", style = text(64, color = if (c.on) ink.primary else Tokens.Sub))
+                    Figures(Format.temp(t) ?: "—", bigStyle(color = if (c.on) ink.primary else Tokens.Sub))
                 }
             }
         }
@@ -392,11 +381,13 @@ private fun ClimateCard(c: Climate) {
             val lit = fanBars(c.fan)
             Row(horizontalArrangement = Arrangement.spacedBy(8.px), verticalAlignment = Alignment.Bottom) {
                 repeat(5) { i ->
-                    Box(Modifier.size(14.px, (16 + i * 8).px).background(if (i < lit) ink.silver else Color(0x33FFFFFF), RoundedCornerShape(4.px)))
+                    Box(Modifier.size(14.px, (16 + i * 8).px).background(if (i < lit) ink.silver else Color(0x33FFFFFF), RoundedCornerShape(percent = 25)))
                 }
             }
         }
-        BasicText(climateLine(c), style = text(26, color = ink.silver))
+        Column(verticalArrangement = Arrangement.spacedBy(8.px)) {
+            climateItems(c).forEach { BasicText(it, style = bodyStyle(color = ink.silver)) }
+        }
     }
 }
 
@@ -411,7 +402,7 @@ private fun VolumePill(e: OverlayEvent.VolumeFeedback) {
 internal fun VolumePillBody(e: OverlayEvent.VolumeFeedback, modifier: Modifier = Modifier) {
     val ink = LocalInk.current
     val fraction = if (e.muted || e.max <= 0) 0f else e.level.toFloat() / e.max
-    val shape = RoundedCornerShape(52.px)
+    val shape = RoundedCornerShape(Radius.PANEL.px)
     Column(
         modifier
             .size(OverlayGeometry.VOLUME_W.px, OverlayGeometry.VOLUME_H.px)
@@ -420,10 +411,11 @@ internal fun VolumePillBody(e: OverlayEvent.VolumeFeedback, modifier: Modifier =
             .padding(vertical = 28.px),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        BasicText(if (e.muted) "0" else e.level.toString(), style = text(34, FontWeight.Bold))
+        Figures(if (e.muted) "0" else e.level.toString(), titleStyle())
         Spacer(Modifier.height(20.px))
-        Box(Modifier.width(16.px).weight(1f).clip(RoundedCornerShape(8.px)).background(Color(0x29FFFFFF)), contentAlignment = Alignment.BottomCenter) {
-            Box(Modifier.fillMaxWidth().fillMaxHeight(fraction.coerceIn(0f, 1f)).background(ink.metal))
+        // A silver level bar (DESIGN-v3: metal only on play and the active rail item), round-ended like the progress bar.
+        Box(Modifier.width(16.px).weight(1f).clip(RoundedCornerShape(percent = 50)).background(Color(0x29FFFFFF)), contentAlignment = Alignment.BottomCenter) {
+            Box(Modifier.fillMaxWidth().fillMaxHeight(fraction.coerceIn(0f, 1f)).background(ink.silver))
         }
         Spacer(Modifier.height(20.px))
         Icon(if (e.muted) Icons.VolumeMute else Icons.Volume, 36, ink.silver)
@@ -437,7 +429,7 @@ internal fun VolumePillBody(e: OverlayEvent.VolumeFeedback, modifier: Modifier =
 @Composable
 private fun RouteBanner(route: SharedRoute) {
     val ink = LocalInk.current
-    val shape = RoundedCornerShape(28.px)
+    val shape = RoundedCornerShape(Radius.PANEL.px)
     Row(
         Modifier
             .offset(OverlayGeometry.BANNER_X.px, OverlayGeometry.BANNER_TOP.px)
@@ -447,13 +439,14 @@ private fun RouteBanner(route: SharedRoute) {
             .padding(horizontal = 32.px),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(64.px).background(Tokens.Ok.copy(alpha = 0.12f), RoundedCornerShape(20.px)), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(64.px).background(Tokens.Ok.copy(alpha = 0.12f), RoundedCornerShape(Radius.CONTROL.px)), contentAlignment = Alignment.Center) {
             Icon(Icons.Navigation, 34, Tokens.Ok)
         }
         Spacer(Modifier.width(24.px))
         Column(Modifier.weight(1f)) {
-            BasicText("Route from iPhone", style = text(34, FontWeight.Bold, color = ink.primary))
-            BasicText(route.label, style = sub(24), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            BasicText("Route from iPhone", style = titleStyle(color = ink.primary))
+            Spacer(Modifier.height(4.px))
+            BasicText(route.label, style = secondaryStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

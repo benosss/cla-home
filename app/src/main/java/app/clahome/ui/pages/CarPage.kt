@@ -19,15 +19,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import app.clahome.core.CameraView
 import app.clahome.core.CarState
 import app.clahome.core.Gear
 import app.clahome.core.NextTurn
 import app.clahome.core.OverlayEvent
+import app.clahome.core.Tpms
 import app.clahome.ui.Attention
 import app.clahome.ui.BindKnobFocus
 import app.clahome.ui.Format
@@ -36,6 +35,8 @@ import app.clahome.ui.STALE_ALPHA
 import app.clahome.ui.climateValue
 import app.clahome.ui.components.CarOutline
 import app.clahome.ui.components.ClaCard
+import app.clahome.ui.components.ControlButton
+import app.clahome.ui.components.Figures
 import app.clahome.ui.components.NextTurnChip
 import app.clahome.ui.components.focusRing
 import app.clahome.ui.components.tap
@@ -44,10 +45,13 @@ import app.clahome.ui.statusLines
 import app.clahome.ui.theme.Icon
 import app.clahome.ui.theme.Icons
 import app.clahome.ui.theme.LocalInk
+import app.clahome.ui.theme.Radius
 import app.clahome.ui.theme.Tokens
+import app.clahome.ui.theme.bigStyle
+import app.clahome.ui.theme.bodyStyle
 import app.clahome.ui.theme.px
-import app.clahome.ui.theme.sub
-import app.clahome.ui.theme.text
+import app.clahome.ui.theme.secondaryStyle
+import app.clahome.ui.theme.titleStyle
 import java.util.Locale
 
 internal class CarActions(val openCamera: (CameraView) -> Unit, val openOriginal: () -> Unit)
@@ -84,7 +88,7 @@ internal fun CarPage(car: CarState, warnings: List<OverlayEvent.Warning>, nextTu
             Column(Modifier.fillMaxSize()) {
                 Row(Modifier.weight(1f)) {
                     Column(Modifier.width(220.px).fillMaxSize()) {
-                        BasicText("CLA 180", style = text(30, FontWeight.SemiBold))
+                        BasicText("CLA 180", style = titleStyle())
                         // The car with room around it for open doors and the parking-sensor arcs.
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             CarOutline(car.doors, 172.px, 360.px, radar = car.radar)
@@ -98,11 +102,11 @@ internal fun CarPage(car: CarState, warnings: List<OverlayEvent.Warning>, nextTu
                         }
                         statusLines(car, warnings).forEach { line ->
                             Row(Modifier.padding(vertical = 6.px), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(if (line.attention == Attention.OK) Icons.Check else Icons.Alert, 28, attentionColor(line.attention))
-                                Spacer(Modifier.width(12.px))
+                                Icon(if (line.attention == Attention.OK) Icons.Check else Icons.Alert, 30, attentionColor(line.attention))
+                                Spacer(Modifier.width(14.px))
                                 BasicText(
                                     line.text,
-                                    style = text(24, color = if (line.attention == Attention.NONE) Tokens.Sub else LocalInk.current.primary),
+                                    style = bodyStyle(color = if (line.attention == Attention.NONE) Tokens.Sub else LocalInk.current.primary),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -110,14 +114,20 @@ internal fun CarPage(car: CarState, warnings: List<OverlayEvent.Warning>, nextTu
                         }
                         val t = car.tpms
                         if (car.tpmsSupported && t != null) {
+                            // Shown only if TPMS ever reports real values (B4). Four separate wheel readings, in bar.
                             Spacer(Modifier.height(12.px))
-                            BasicText(
-                                String.format(Locale.UK, "Tyres  FL %.1f · FR %.1f · RL %.1f · RR %.1f bar", t.frontLeft / 100f, t.frontRight / 100f, t.rearLeft / 100f, t.rearRight / 100f),
-                                style = sub(22),
-                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(20.px)) {
+                                tyreReadings(t).forEach { (wheel, bar) ->
+                                    Row {
+                                        BasicText(wheel, style = secondaryStyle(), modifier = Modifier.alignByBaseline())
+                                        Spacer(Modifier.width(6.px))
+                                        Figures(bar, bodyStyle(bold = true), Modifier.alignByBaseline())
+                                    }
+                                }
+                            }
                         }
                         Spacer(Modifier.weight(1f))
-                        BasicText("Camera views", style = sub(22))
+                        BasicText("Camera views", style = secondaryStyle())
                         Spacer(Modifier.height(12.px))
                         Row(horizontalArrangement = Arrangement.spacedBy(12.px)) {
                             CAMERA_VIEWS.forEachIndexed { i, v -> SmallButton(cameraLabel(v), focus.isFocused(i)) { a.openCamera(v) } }
@@ -141,34 +151,33 @@ internal fun CarPage(car: CarState, warnings: List<OverlayEvent.Warning>, nextTu
 
 @Composable
 private fun BigButton(label: String, icon: ImageVector, modifier: Modifier, focused: Boolean, onClick: () -> Unit) {
-    Row(
-        modifier
-            .focusRing(focused, 24)
-            .height(84.px)
-            .background(Tokens.Button, RoundedCornerShape(24.px))
-            .tap(onClick = onClick),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, 34, LocalInk.current.silver)
-        Spacer(Modifier.width(14.px))
-        BasicText(label, style = text(26, FontWeight.SemiBold))
-    }
+    ControlButton(label, modifier, icon = icon, height = 84, focused = focused, onClick = onClick)
 }
 
 @Composable
 private fun SmallButton(label: String, focused: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
-            .focusRing(focused, 20)
+            .focusRing(focused, Radius.CONTROL)
             .size(92.px, 80.px)
-            .background(Tokens.Button, RoundedCornerShape(20.px))
+            .background(Tokens.Button, RoundedCornerShape(Radius.CONTROL.px))
             .tap(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        BasicText(label, style = text(22, FontWeight.SemiBold))
+        BasicText(label, style = bodyStyle(bold = true), maxLines = 1)
     }
 }
+
+/**
+ * The four wheels' pressures as ("FL", "2.4") pairs in bar, from the CAN box's raw units (260 = 2.6 bar). B4: only
+ * shown when TPMS is really fitted.
+ */
+internal fun tyreReadings(t: Tpms): List<Pair<String, String>> = listOf(
+    "FL" to t.frontLeft,
+    "FR" to t.frontRight,
+    "RL" to t.rearLeft,
+    "RR" to t.rearRight,
+).map { (wheel, raw) -> wheel to String.format(Locale.UK, "%.1f", raw / 100f) }
 
 /**
  * Trip card cells: label, value (null = not reported, shown as "—"), unit. B6. Average fuel only appears once a CAN
@@ -191,14 +200,15 @@ private fun TripCard(car: CarState, modifier: Modifier) {
             cells.chunked(3).forEach { row ->
                 Row(Modifier.fillMaxWidth()) {
                     row.forEach { (label, value, unit) ->
+                        // Read like the cluster: a big bright number with its small grey unit on the same baseline.
                         Column(Modifier.weight(1f)) {
-                            BasicText(label, style = sub(22))
-                            Spacer(Modifier.height(6.px))
-                            Row(verticalAlignment = Alignment.Bottom) {
-                                BasicText(value ?: "—", style = text(44, FontWeight.SemiBold))
+                            BasicText(label, style = secondaryStyle(), maxLines = 1)
+                            Spacer(Modifier.height(4.px))
+                            Row {
+                                Figures(value ?: "—", bigStyle(), Modifier.alignByBaseline())
                                 if (value != null) {
                                     Spacer(Modifier.width(8.px))
-                                    BasicText(unit, style = sub(20), modifier = Modifier.padding(bottom = 5.px))
+                                    BasicText(unit, style = secondaryStyle(), modifier = Modifier.alignByBaseline(), maxLines = 1)
                                 }
                             }
                         }
@@ -243,22 +253,23 @@ private fun StatusCard(car: CarState, modifier: Modifier) {
     val rows = statusRows(car)
     ClaCard(modifier) {
         if (rows.isEmpty()) {
-            BasicText("Waiting for car data", style = sub(24))
+            BasicText("Waiting for car data", style = bodyStyle(color = Tokens.Sub))
             return@ClaCard
         }
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceEvenly) {
             rows.chunked(3).forEach { chunk ->
                 Row(Modifier.fillMaxWidth()) {
                     chunk.forEach { r ->
+                        // Flat and read-only (A10): a bare icon, no tile behind it, so nothing here looks pressable.
                         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(52.px).background(Color(0x14FFFFFF), RoundedCornerShape(16.px)), contentAlignment = Alignment.Center) {
-                                Icon(r.icon, 28, if (r.alert) Tokens.Warning else ink.silver)
+                            Box(Modifier.size(40.px), contentAlignment = Alignment.Center) {
+                                Icon(r.icon, 32, if (r.alert) Tokens.Warning else ink.silver)
                             }
                             Spacer(Modifier.width(16.px))
                             Column {
-                                BasicText(r.label, style = sub(22))
+                                BasicText(r.label, style = secondaryStyle(), maxLines = 1)
                                 Spacer(Modifier.height(2.px))
-                                BasicText(r.value, style = text(28, FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                BasicText(r.value, style = titleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }

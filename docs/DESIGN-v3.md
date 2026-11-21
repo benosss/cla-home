@@ -121,3 +121,99 @@ Refined
 - The knob focus ring must stay clearly visible with the new radii.
 - Hit targets must stay at least 80 px.
 - Re-record all Roborazzi goldens and look at every one. Remove one accessory before calling it done.
+
+## Implementation notes (branch `design/v3`)
+
+Built as specified. Layout geometry, colours, the glow, the rail, the overlay rules and the lockouts are unchanged.
+The notes below cover decisions the plan left open and what was found while building.
+
+**Fonts.** The four D-DIN TTFs are bundled byte for byte under `app/src/main/res/font/` with the names above. The
+OFL text and the FONTLOG are in `app/src/main/assets/licenses/`, and `docs/THIRD_PARTY.md` records the source and
+the hashes. `FontAssetsTest` fails if a file changes. Plain `res/font` needed no build change. In the debug APK they
+add about 106 KB compressed (about 200 KB raw), plus 3 KB for the licence files.
+
+**Fixed-width figures.** D-DIN has **no `tnum` feature** and its digits are proportional: a "1" is two thirds as
+wide as a "0", and "15:42" is about 32 px wider than "11:11" at 90 px. So the UI does it in code.
+`tabularFigures()` in `ui/theme/Tokens.kt` gives each digit letter spacing up to the widest digit of its face,
+split before and after the glyph so each digit sits centred, and turns kerning off for the string. The digit widths
+are a table (`DinDigits`) that `FontAssetsTest` re-reads from the bundled TTFs. `RenderedTextRulesTest` measures
+real layouts: "11:11", "00:00", "20:08" and the others come out within 2 px of each other at 90 px. The colon
+never moves. `Figures(...)` is used for the Home and rail clocks, call and track timers, the next-turn distance,
+car and trip values, climate temperatures, the volume level, recent-call times and SIM data.
+
+**Type roles.** `TextRole` has CLOCK 90, BIG 54, TITLE 36, BODY 27 and SECONDARY 24, plus RAIL_CLOCK (27,
+Condensed Bold). `textStyle(role, …)` is the only place a `TextStyle` is built, and only as Regular or Bold. The
+old `text(size)` and `sub(size)` helpers are gone. Old sizes were mapped like this:
+
+| Old (px) | Role |
+| --- | --- |
+| 88 | CLOCK |
+| 64, 52, 48 | BIG (climate temperatures, Media title, the caller on the call card) |
+| 46, 44, 40, 36, 34, 30, 28 | TITLE, or BIG for the trip numbers and the next-turn distance |
+| 26, 24 (labels, buttons, rows) | BODY |
+| 26, 24, 22, 20 (sub) | SECONDARY |
+
+A few roles were picked case by case:
+- The car card header "CLA 180" is body bold, not title, so the status pill fits beside it in 400 px.
+- Diagnostics values use the secondary size, so the About card holds all its lines.
+- Call button labels are body bold.
+
+**Radii.** `Radius.PANEL` 28, `Radius.CONTROL` 20 and `Radius.PILL` (status chip only).
+- Changed to 20: rail items (were 26), album art (20/24), the call buttons and their focus rings (28), the Waze
+  expand button (24), Car and Settings buttons (24), the next-turn chip (24), queue thumbnails (12), lock badges (18).
+- Changed to 28: the call card (was 32) and the volume overlay (was a 52 px pill).
+- The transport row's buttons stay circles: the play button is a circle by design, and prev/next/shuffle/repeat
+  have no surface, only their focus ring.
+- Thin bars (progress, volume level, fan steps, signal bars) keep their own small rounding.
+
+The focus ring keeps its 4 px stroke, 6 px outside the element, with radius element + 6 (26 on controls, 34 on
+panels). It stays clearly visible: see `car_focus.png`, `apps_moving.png` and `phone_incoming_focus.png`.
+
+**Metal.** Only `MetalCircle` (play/pause) and `RailItem` (the active page) draw `Ink.metal`, and
+`UiSourceRulesTest` enforces it. These lost their metal:
+- the Media source tile: the playing source's row now gets the selected surface, rgba(255,255,255,0.16);
+- the heart: now an outline icon button, 2 px rgba(255,255,255,0.24) ring, filled white heart when liked;
+- shuffle and repeat when on: now the selected surface;
+- the call avatars: now a neutral disc with initials;
+- the volume fill: now silver;
+- Phone "Open phone", "Show setup code", the Spotify account's first button and the chosen Waze strategy: now plain
+  controls. The chosen strategy is a `SegmentButton` with the selected surface and a bold white label.
+
+**Boxes and labels removed.**
+- The clock and weather have no card. Their text is inset 32 px, so it lines up with the car card's text and the
+  status line sits level with the music card's source line. The divider went with the card.
+- The "Sources" heading is gone.
+- The Car status card's 52 px icon tiles are gone (flat rows, A10). So are the Settings rows' icon tiles and the
+  box around "Show setup code".
+- On Media, queue thumbnails show only when the app shares artwork. A column of empty squares said nothing.
+
+**Middle dots.** All gone from strings: the status line, call status ("On call" and its timer are now two items),
+the climate overlay (one setting per line), `climateValue` ("21.5° / 22°"), diagnostics (commas), the relay detail
+(two lines), the Connect picker, the Waze tile and the TPMS line. `UiSourceRulesTest` scans every string literal in
+`ui/` and `RenderedTextRulesTest` scans every drawn text. Both fail on "·".
+
+**Words.**
+
+| Where | Was | Now |
+| --- | --- | --- |
+| Car radio source | "Audio 20 screen" | "Opens the car's radio" |
+| Idle Spotify / YT Music source | "Open" | "Not playing" |
+| Idle Bluetooth source | "Phone audio" | "Audio from your phone" |
+| Settings row subtitles | named where they live in the system | "Bass, treble, balance and fader", "Screen brightness", "The car's original settings", and the Spotify row says what signing in does |
+| Spotify account buttons | "Sign in", "Continue from phone now" | "Sign in to Spotify", "Continue from iPhone now" |
+| Relay disabled | "Not set up in this build", "Add the ntfy topic file and rebuild…" | "Not set up", "To turn it on, save the ntfy topic on the Mac and run deploy/install.sh" (matches docs/SEND-TO-CAR.md and C6) |
+| Climate overlay | "AUTO", "Recirc" | "Auto", "Recirculation" |
+| Empty states | | Say what to do, e.g. "Choose a source on the left", "Spotify doesn't share its queue" |
+
+**Fits at 1920×720.** Two new goldens check long text: `home_long_text` and `media_long_text`.
+- Long titles, artists, phone names, weather labels and streets end in an ellipsis inside their column.
+- The car card's stat columns are sized for "1024 km" and "108 km/h".
+- On Media, a two-line title drops the album line so the heart keeps its room.
+
+**Tests added.**
+- `RenderedTextRulesTest` renders every page and overlay (parked, moving, night, empty, stale, doors open, on a
+  call). It fails if any drawn text is below 22 px, is not Regular or Bold, is not D-DIN, is off the five-step
+  scale, or contains a middle dot. It also checks the fixed-width figures.
+- `UiSourceRulesTest` checks the sources: no middle-dot strings, no raw sizes, weights or families outside
+  Tokens.kt, metal in the two allowed places only, radii only from the tokens, no all-caps words, no "→".
+- `FontAssetsTest` checks the font hashes, the licence and the digit table.

@@ -36,7 +36,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import app.clahome.core.CarState
 import app.clahome.core.ConnectionKind
@@ -54,11 +53,12 @@ import app.clahome.ui.carStatus
 import app.clahome.ui.lowTyre
 import app.clahome.ui.components.CarOutline
 import app.clahome.ui.components.ClaCard
-import app.clahome.ui.components.Divider
+import app.clahome.ui.components.Figures
 import app.clahome.ui.components.IconTile
 import app.clahome.ui.components.MetalCircle
 import app.clahome.ui.components.ProgressBar
 import app.clahome.ui.components.SignalBars
+import app.clahome.ui.components.StatusPill
 import app.clahome.ui.components.VisualizerBars
 import app.clahome.ui.components.visualizerEnergy
 import app.clahome.ui.components.tap
@@ -66,10 +66,13 @@ import app.clahome.ui.is24Hour
 import app.clahome.ui.theme.Icon
 import app.clahome.ui.theme.Icons
 import app.clahome.ui.theme.LocalInk
+import app.clahome.ui.theme.Radius
 import app.clahome.ui.theme.Tokens
+import app.clahome.ui.theme.bodyStyle
+import app.clahome.ui.theme.clockStyle
 import app.clahome.ui.theme.px
-import app.clahome.ui.theme.sub
-import app.clahome.ui.theme.text
+import app.clahome.ui.theme.secondaryStyle
+import app.clahome.ui.theme.titleStyle
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -99,19 +102,19 @@ internal class HomeActions(
     val expandWaze: () -> Unit,
 )
 
-/** Home: info column (time/weather + car), music card, and the expand button over the Waze panel. */
+/** Home: info column (time and weather on the background, then the car card), music card, and the Waze expand button. */
 @Composable
 internal fun HomePage(m: HomeModel, a: HomeActions) {
     Box(Modifier.fillMaxSize()) {
-        TimeWeatherCard(m, Modifier.offset(Tokens.CONTENT_X.px, Tokens.PAD.px).size(Tokens.INFO_W.px, 324.px))
-        CarCard(m.car, m.status, Modifier.offset(Tokens.CONTENT_X.px, (Tokens.PAD + 324 + Tokens.GAP).px).size(Tokens.INFO_W.px, 324.px))
+        TimeAndWeather(m, Modifier.offset(Tokens.CONTENT_X.px, Tokens.PAD.px).size(Tokens.INFO_W.px, INFO_HALF_H.px))
+        CarCard(m.car, m.status, Modifier.offset(Tokens.CONTENT_X.px, (Tokens.PAD + INFO_HALF_H + Tokens.GAP).px).size(Tokens.INFO_W.px, INFO_HALF_H.px))
         MusicCard(m, a, Modifier.offset(Tokens.MUSIC_X.px, Tokens.PAD.px).size(Tokens.MUSIC_W.px, Tokens.USABLE_H.px))
         // The only thing we draw over Waze: expand to full screen (top-right, inset 24).
         Box(
             Modifier
                 .offset((Tokens.WAZE_X + Tokens.WAZE_W - 24 - 80).px, (Tokens.PAD + 24).px)
                 .size(80.px)
-                .background(Color(0xE00A0A0C), RoundedCornerShape(24.px))
+                .background(Color(0xE00A0A0C), RoundedCornerShape(Radius.CONTROL.px))
                 .semantics { contentDescription = "Waze full screen" }
                 .tap(onClick = a.expandWaze),
             contentAlignment = Alignment.Center,
@@ -121,40 +124,61 @@ internal fun HomePage(m: HomeModel, a: HomeActions) {
     }
 }
 
+/** Each half of the info column: (672 - 24) / 2. */
+private const val INFO_HALF_H = 324
+
+/** The panels' padding: text in the info column lines up with the car card's text below it. */
+private const val INFO_INSET = 32
+
+/**
+ * Connection, phone, clock, date and weather (A6, A9). No box (DESIGN-v3): it sits directly on the background and
+ * the drifting glow, left aligned with the car card's text. The clock is the one large thing here: D-DIN Condensed
+ * Bold with fixed-width figures, so the minutes never shift the hours.
+ */
 @Composable
-private fun TimeWeatherCard(m: HomeModel, modifier: Modifier) {
+private fun TimeAndWeather(m: HomeModel, modifier: Modifier) {
     val ink = LocalInk.current
-    ClaCard(modifier, paddingTop = 26) {
-        Column(Modifier.fillMaxSize()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                SignalBars(if (m.connectivity.kind == ConnectionKind.OFFLINE) 0 else m.connectivity.bars, Tokens.Sub)
-                Spacer(Modifier.width(10.px))
-                BasicText(connectionLabel(m.connectivity), style = sub(22))
-                m.connectivity.phoneName?.let { phone ->
-                    BasicText("  ·  $phone", style = sub(22), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-            Spacer(Modifier.height(10.px))
-            BasicText(Format.time(m.wallMs, is24Hour()), style = text(88, FontWeight.SemiBold, letterSpacing = -3f))
-            Spacer(Modifier.height(4.px))
-            BasicText(Format.date(m.wallMs), style = sub(24))
-            Spacer(Modifier.height(20.px))
-            Divider()
-            Spacer(Modifier.height(18.px))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(weatherIcon(m.weather), 46, ink.silver)
-                Spacer(Modifier.width(16.px))
-                // The car's own outside temperature wins over the forecast.
-                val temp = m.car.outsideTempC ?: m.weather?.tempC
-                BasicText(Format.temp(temp) ?: "—", style = text(46, FontWeight.SemiBold))
-                Spacer(Modifier.width(16.px))
-                BasicText(
-                    m.weather?.label ?: if (temp != null) "Outside" else "No weather",
-                    style = text(24),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+    // Two groups: the status line, clock and date at the top (the status line level with the music card's source
+    // line), the weather at the bottom of the half, one gap above the car card.
+    Column(modifier.padding(start = INFO_INSET.px, end = INFO_INSET.px, top = INFO_INSET.px, bottom = Tokens.GAP.px)) {
+        StatusItems(m.connectivity)
+        Spacer(Modifier.height(20.px))
+        Figures(Format.time(m.wallMs, is24Hour()), clockStyle())
+        Spacer(Modifier.height(12.px))
+        BasicText(Format.date(m.wallMs), style = secondaryStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.weight(1f))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(weatherIcon(m.weather), 46, ink.silver)
+            Spacer(Modifier.width(18.px))
+            // The car's own outside temperature wins over the forecast (A9: shown once).
+            val temp = m.car.outsideTempC ?: m.weather?.tempC
+            Figures(Format.temp(temp) ?: "—", titleStyle())
+            Spacer(Modifier.width(18.px))
+            BasicText(
+                m.weather?.label ?: if (temp != null) "Outside" else "No weather yet",
+                style = bodyStyle(color = ink.silver),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/**
+ * The status line as separate items (DESIGN-v3: no middle dots): the connection with its signal bars, then the
+ * connected phone with its own icon.
+ */
+@Composable
+private fun StatusItems(c: ConnectivityState) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        SignalBars(if (c.kind == ConnectionKind.OFFLINE) 0 else c.bars, Tokens.Sub)
+        Spacer(Modifier.width(10.px))
+        BasicText(connectionLabel(c), style = secondaryStyle(), maxLines = 1)
+        c.phoneName?.let { phone ->
+            Spacer(Modifier.width(28.px))
+            Icon(Icons.Smartphone, 24, Tokens.Sub)
+            Spacer(Modifier.width(8.px))
+            BasicText(phone, style = secondaryStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -178,17 +202,10 @@ internal fun weatherIcon(w: WeatherState?) = when (w?.condition) {
     WeatherCondition.UNKNOWN, null -> Icons.CloudSun
 }
 
-/** Status colour for an attention level (colour is used only for status, A2). */
-internal fun attentionColor(a: Attention): Color = when (a) {
-    Attention.CRITICAL -> Tokens.Critical
-    Attention.WARNING -> Tokens.Warning
-    Attention.OK -> Tokens.Ok
-    Attention.NONE -> Tokens.Sub
-}
-
 @Composable
 private fun CarCard(car: CarState, status: CarStatus, modifier: Modifier) {
-    // The whole card turns red or amber when something needs attention (A6), not just the pill.
+    // The whole card turns red or amber when something needs attention (A6), not just the pill: it keeps its box
+    // because it changes colour as one unit (DESIGN-v3).
     val (border, surface) = when (status.attention) {
         Attention.CRITICAL -> Tokens.Critical to Color(0xDB3A0D0D)
         Attention.WARNING -> Tokens.Warning to Color(0xDB281C06)
@@ -198,29 +215,31 @@ private fun CarCard(car: CarState, status: CarStatus, modifier: Modifier) {
     ClaCard(modifier, paddingTop = 28, border = border, borderWidth = if (alert) 2 else 1, surface = surface) {
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                BasicText("CLA 180", style = text(24, FontWeight.SemiBold))
+                BasicText("CLA 180", style = bodyStyle(bold = true))
                 Spacer(Modifier.weight(1f))
-                Pill(status.text, attentionColor(status.attention))
+                StatusPill(status.text, attentionColor(status.attention))
             }
-            Spacer(Modifier.height(24.px))
-            // Stale values (E6) stay readable but dimmed; the pill says "No signal".
-            Row(Modifier.then(if (car.stale) Modifier.alpha(STALE_ALPHA) else Modifier), verticalAlignment = Alignment.CenterVertically) {
-                CarOutline(car.doors, 62.px, 142.px)
-                Spacer(Modifier.width(32.px))
-                Column(verticalArrangement = Arrangement.spacedBy(20.px)) {
-                    Row {
-                        Stat("Range", car.rangeKm?.takeIf { it > 0 }?.toString(), "km", Modifier.width(132.px))
-                        // This car's CAN box has no fuel field (B6, docs/car-data.md): the slot shows the average
-                        // speed instead, unless a CAN box ever reports consumption.
-                        val fuel = car.fuelL100
-                        if (fuel != null) Stat("Fuel", String.format(java.util.Locale.UK, "%.1f", fuel), "L/100")
-                        else Stat("Avg speed", car.avgSpeedKmh?.toString(), "km/h")
-                    }
-                    Row {
-                        // The driver's side (right, RHD) set point, or "Off" (B7).
-                        Stat("Climate", car.climate?.let { if (it.on) Format.temp(it.rightC) else "Off" }, null, Modifier.width(132.px))
-                        if (car.tpmsSupported) Stat("Tyres", if (lowTyre(car)) "Low" else "OK", null)
-                        else Stat("Trip time", Format.hoursMinutes(car.tripTimeMin), null)
+            // The body sits centred in the room under the header. Stale values (E6) stay readable but dimmed; the
+            // pill says "No signal".
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.CenterStart) {
+                Row(Modifier.then(if (car.stale) Modifier.alpha(STALE_ALPHA) else Modifier), verticalAlignment = Alignment.CenterVertically) {
+                    CarOutline(car.doors, 62.px, 142.px)
+                    Spacer(Modifier.width(24.px))
+                    Column(verticalArrangement = Arrangement.spacedBy(16.px)) {
+                        Row {
+                            Stat("Range", car.rangeKm?.takeIf { it > 0 }?.toString(), "km", Modifier.width(STAT_COLUMN_W.px))
+                            // This car's CAN box has no fuel field (B6, docs/car-data.md): the slot shows the average
+                            // speed instead, unless a CAN box ever reports consumption.
+                            val fuel = car.fuelL100
+                            if (fuel != null) Stat("Fuel", String.format(java.util.Locale.UK, "%.1f", fuel), "L/100")
+                            else Stat("Avg speed", car.avgSpeedKmh?.toString(), "km/h")
+                        }
+                        Row {
+                            // The driver's side (right, RHD) set point, or "Off" (B7).
+                            Stat("Climate", car.climate?.let { if (it.on) Format.temp(it.rightC) else "Off" }, null, Modifier.width(STAT_COLUMN_W.px))
+                            if (car.tpmsSupported) Stat("Tyres", if (lowTyre(car)) "Low" else "OK", null)
+                            else Stat("Trip time", Format.hoursMinutes(car.tripTimeMin), null)
+                        }
                     }
                 }
             }
@@ -228,27 +247,31 @@ private fun CarCard(car: CarState, status: CarStatus, modifier: Modifier) {
     }
 }
 
-@Composable
-internal fun Pill(label: String, color: Color) {
-    Box(
-        Modifier
-            .background(color.copy(alpha = 0.12f), RoundedCornerShape(999.px))
-            .padding(horizontal = 14.px, vertical = 6.px),
-    ) {
-        BasicText(label, style = text(20, FontWeight.SemiBold, color = color), maxLines = 1)
-    }
+/**
+ * The car card's first stat column ("1024 km" fits); the second gets the rest of the 400 px column, 124 px, which
+ * holds "108 km/h" (fixed-width figures).
+ */
+private const val STAT_COLUMN_W = 126
+
+/** Status colour for an attention level (colour is used only for status, A2). */
+internal fun attentionColor(a: Attention): Color = when (a) {
+    Attention.CRITICAL -> Tokens.Critical
+    Attention.WARNING -> Tokens.Warning
+    Attention.OK -> Tokens.Ok
+    Attention.NONE -> Tokens.Sub
 }
 
+/** A car stat read like the instrument cluster: a bright number with its small grey unit on the same baseline. */
 @Composable
 private fun Stat(label: String, value: String?, unit: String?, modifier: Modifier = Modifier) {
     Column(modifier) {
-        BasicText(label, style = sub(22))
-        Spacer(Modifier.height(4.px))
-        Row(verticalAlignment = Alignment.Bottom) {
-            BasicText(value ?: "—", style = text(30, FontWeight.SemiBold))
+        BasicText(label, style = secondaryStyle(), maxLines = 1)
+        Spacer(Modifier.height(2.px))
+        Row {
+            Figures(value ?: "—", titleStyle(), Modifier.alignByBaseline())
             if (unit != null && value != null) {
                 Spacer(Modifier.width(6.px))
-                BasicText(unit, style = sub(20), modifier = Modifier.padding(bottom = 3.px))
+                BasicText(unit, style = secondaryStyle(), modifier = Modifier.alignByBaseline(), maxLines = 1)
             }
         }
     }
@@ -288,10 +311,10 @@ private fun MusicCard(m: HomeModel, a: HomeActions, modifier: Modifier) {
     val colors = media?.colors ?: MediaColors.Neutral
     val c1 = animateColorAsState(colors.c1, tween(1_500), label = "card-c1")
     val c2 = animateColorAsState(colors.c2, tween(1_500), label = "card-c2")
-    val shape = RoundedCornerShape(28.px)
+    val shape = RoundedCornerShape(Radius.PANEL.px)
     Box(
         modifier
-            .then(if (media != null) Modifier.songTint(c1, c2, 28f) else Modifier.background(Color(0xE6141418), shape))
+            .then(if (media != null) Modifier.songTint(c1, c2, Radius.PANEL.toFloat()) else Modifier.background(Color(0xE6141418), shape))
             .border(1.px, Color(0x1AFFFFFF), shape)
             .padding(32.px),
     ) {
@@ -308,10 +331,10 @@ private fun NowPlaying(m: HomeModel, media: MediaState, a: HomeActions, c1: Stat
             val handoff by remember(media) { derivedStateOf { media.showsHandoffNotice(m.nowMs.value) } }
             Box(Modifier.size(10.px).background(appColor(media.appPackage), CircleShape))
             Spacer(Modifier.width(10.px))
-            BasicText(if (handoff) "Continued from iPhone" else media.appLabel, style = sub(22))
+            BasicText(if (handoff) "Continued from iPhone" else media.appLabel, style = secondaryStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.height(18.px))
-        val artShape = RoundedCornerShape(20.px)
+        val artShape = RoundedCornerShape(Radius.CONTROL.px)
         Box(
             Modifier
                 .fillMaxWidth()
@@ -344,14 +367,9 @@ private fun NowPlaying(m: HomeModel, media: MediaState, a: HomeActions, c1: Stat
         val energy = remember { derivedStateOf { visualizerEnergy(m.speedKmh.value) } }
         VisualizerBars(m.levels, bars = 40, barWidth = 8, maxHeight = 44, energy = energy, c1 = c1, c2 = c2)
         Spacer(Modifier.height(20.px))
-        BasicText(
-            media.title,
-            style = text(40, FontWeight.SemiBold, letterSpacing = -0.5f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(6.px))
-        BasicText(media.artist.orEmpty(), style = sub(26), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        BasicText(media.title, style = titleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.height(8.px))
+        BasicText(media.artist.orEmpty(), style = secondaryStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.height(22.px))
         val now = m.nowMs
         ProgressBar(
@@ -360,9 +378,9 @@ private fun NowPlaying(m: HomeModel, media: MediaState, a: HomeActions, c1: Stat
         )
         Spacer(Modifier.weight(1f))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(56.px, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
-            IconTile(Icons.SkipBack, size = 88, iconSize = 48, radius = 44, tint = ink.silver, onClick = a.prev)
+            IconTile(Icons.SkipBack, size = 88, iconSize = 48, round = true, tint = ink.silver, contentDescription = "Previous", onClick = a.prev)
             MetalCircle(92, if (media.isPlaying) Icons.Pause else Icons.Play, 38, onClick = a.playPause)
-            IconTile(Icons.SkipForward, size = 88, iconSize = 48, radius = 44, tint = ink.silver, onClick = a.next)
+            IconTile(Icons.SkipForward, size = 88, iconSize = 48, round = true, tint = ink.silver, contentDescription = "Next", onClick = a.next)
         }
     }
 }
@@ -373,9 +391,9 @@ private fun EmptyMusic(a: HomeActions, moving: Boolean) {
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         Icon(Icons.Music, 72, ink.silver.copy(alpha = 0.5f))
         Spacer(Modifier.height(24.px))
-        BasicText("Nothing playing", style = text(40, FontWeight.SemiBold))
-        Spacer(Modifier.height(10.px))
-        BasicText(if (moving) "Apps open when you're parked" else "Start music on the unit or your phone", style = sub(24))
+        BasicText("Nothing playing", style = titleStyle())
+        Spacer(Modifier.height(12.px))
+        BasicText(if (moving) "Music apps open when you're parked" else "Play music here or on your phone", style = secondaryStyle())
         Spacer(Modifier.height(40.px))
         Row(horizontalArrangement = Arrangement.spacedBy(20.px)) {
             // These open the apps full screen: only when parked (A12).
@@ -392,14 +410,14 @@ private fun AppButton(label: String, dot: Color, locked: Boolean, onClick: () ->
         Modifier
             .height(88.px)
             // Locked (moving): no button surface, so it doesn't invite a tap that does nothing (A12).
-            .then(if (locked) Modifier.alpha(0.45f) else Modifier.background(Tokens.Button, RoundedCornerShape(24.px)))
+            .then(if (locked) Modifier.alpha(0.45f) else Modifier.background(Tokens.Button, RoundedCornerShape(Radius.CONTROL.px)))
             .tap(enabled = !locked, onClick = onClick)
             .padding(horizontal = 28.px),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (locked) Icon(Icons.Lock, 24, ink.silver.copy(alpha = 0.6f)) else Box(Modifier.size(12.px).background(dot, CircleShape))
         Spacer(Modifier.width(12.px))
-        BasicText(label, style = text(26, FontWeight.SemiBold, color = if (locked) Tokens.Sub else ink.primary))
+        BasicText(label, style = bodyStyle(bold = true, color = if (locked) Tokens.Sub else ink.primary))
     }
 }
 

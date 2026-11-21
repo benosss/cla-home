@@ -15,24 +15,25 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import app.clahome.core.Maneuver
 import app.clahome.core.NextTurn
 import app.clahome.ui.theme.Icon
 import app.clahome.ui.theme.Icons
 import app.clahome.ui.theme.LocalInk
+import app.clahome.ui.theme.Radius
 import app.clahome.ui.theme.Tokens
+import app.clahome.ui.theme.bigStyle
 import app.clahome.ui.theme.px
-import app.clahome.ui.theme.sub
-import app.clahome.ui.theme.text
+import app.clahome.ui.theme.secondaryStyle
 
 /** What a tap on the next-turn chip does: back to Home, where the map is (provided by the UI root). */
 val LocalNextTurnClick = staticCompositionLocalOf<(() -> Unit)?> { null }
 
 /**
- * Waze's next turn on the pages other than Home (REQUIREMENTS C3; DESIGN "Up next"): 88 tall, turn icon 40,
- * distance 36/700, street 22. Waze itself keeps navigating in the background; a tap goes back to the map on Home.
+ * Waze's next turn on the pages other than Home (REQUIREMENTS C3; DESIGN "Up next"): 88 tall, turn icon 40, the
+ * distance as a big value (54 px bold, fixed-width figures, so it doesn't jitter as it counts down) and the street
+ * as secondary text. Waze itself keeps navigating in the background; a tap goes back to the map on Home.
  */
 @Composable
 fun NextTurnChip(turn: NextTurn, modifier: Modifier = Modifier, maxWidth: Int = 520) {
@@ -42,17 +43,17 @@ fun NextTurnChip(turn: NextTurn, modifier: Modifier = Modifier, maxWidth: Int = 
         modifier
             .widthIn(max = maxWidth.px)
             .height(88.px)
-            .background(Tokens.Button, RoundedCornerShape(24.px))
+            .background(Tokens.Button, RoundedCornerShape(Radius.CONTROL.px))
             .then(if (onClick != null) Modifier.semantics { contentDescription = "Show the map" }.tap(onClick = onClick) else Modifier)
             .padding(horizontal = 20.px),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(maneuverIcon(turn.maneuver), 40, ink.silver)
         Spacer(Modifier.width(18.px))
-        BasicText(turn.distanceLabel, style = text(36, FontWeight.Bold), maxLines = 1)
+        Figures(turn.distanceLabel, bigStyle())
         turn.street?.takeIf { it.isNotBlank() }?.let { street ->
             Spacer(Modifier.width(16.px))
-            BasicText(street, style = sub(22), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            BasicText(street, style = secondaryStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

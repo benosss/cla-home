@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -51,7 +50,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -76,8 +74,9 @@ import app.clahome.core.StockHooks
 import app.clahome.core.UiAction
 import app.clahome.ui.components.BlobBackground
 import app.clahome.ui.components.ClaCard
-import app.clahome.ui.components.IconTile
+import app.clahome.ui.components.Figures
 import app.clahome.ui.components.LocalNextTurnClick
+import app.clahome.ui.components.RailItem
 import app.clahome.ui.home.HomeActions
 import app.clahome.ui.home.HomeModel
 import app.clahome.ui.home.HomePage
@@ -110,9 +109,10 @@ import app.clahome.ui.theme.Icons
 import app.clahome.ui.theme.Ink
 import app.clahome.ui.theme.LocalAnimate
 import app.clahome.ui.theme.LocalInk
+import app.clahome.ui.theme.Radius
 import app.clahome.ui.theme.Tokens
 import app.clahome.ui.theme.px
-import app.clahome.ui.theme.text
+import app.clahome.ui.theme.railClockStyle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -324,13 +324,15 @@ private fun PageContent(graph: AppServices, page: Page, now: State<Long>, drivin
             val publishUrl = remember(relay.state) { graph.sendToCar.publishUrl() }
             // Collected only while Settings is on screen: the provider reads the stats every 5 min while collected.
             val dataUsage by graph.dataUsage.state.collectAsStateWithLifecycle()
+            val spotifySignedIn by graph.spotify.isSignedIn.collectAsStateWithLifecycle()
             // The stock settings open full screen with long lists and Wi-Fi/Bluetooth keyboards: parked only (A12).
+            // Subtitles say what's there in the driver's words (DESIGN-v3 "Words"), not where it lives in the system.
             val rows = listOf(
-                SettingsRow("Sound", "Bass, treble and balance (Mercedes settings)", Icons.Sliders, lockedWhileMoving = true, onClick = stock::openSettings),
-                SettingsRow("Brightness", "Screen brightness (Mercedes settings)", Icons.Brightness, lockedWhileMoving = true, onClick = stock::openSettings),
+                SettingsRow("Sound", "Bass, treble, balance and fader", Icons.Sliders, lockedWhileMoving = true, onClick = stock::openSettings),
+                SettingsRow("Brightness", "Screen brightness", Icons.Brightness, lockedWhileMoving = true, onClick = stock::openSettings),
                 SettingsRow("Screen off", "Tap the screen to wake it", Icons.Power, onClick = stock::closeScreen),
-                SettingsRow("Spotify account", if (graph.spotify.isConfigured) "Sign in for handoff" else "Not set up", Icons.Spotify) { graph.navigator.navigate(Page.SPOTIFY_SIGN_IN) },
-                SettingsRow("Mercedes system settings", "The stock settings", Icons.Car, lockedWhileMoving = true, onClick = stock::openSettings),
+                SettingsRow("Spotify account", spotifyRowSubtitle(graph.spotify.isConfigured, spotifySignedIn), Icons.Spotify) { graph.navigator.navigate(Page.SPOTIFY_SIGN_IN) },
+                SettingsRow("Mercedes system settings", "The car's original settings", Icons.Car, lockedWhileMoving = true, onClick = stock::openSettings),
             )
             val stockProblem by ((stock as? StockHooks)?.stockServiceProblem ?: NO_PROBLEM).collectAsStateWithLifecycle()
             SettingsPage(
@@ -391,6 +393,13 @@ private fun PageContent(graph: AppServices, page: Page, now: State<Long>, drivin
     }
 }
 
+/** The Spotify account row's second line: what signing in does, or that it's done. */
+internal fun spotifyRowSubtitle(configured: Boolean, signedIn: Boolean): String = when {
+    !configured -> "Not set up in this build"
+    signedIn -> "Signed in"
+    else -> "Sign in to continue from iPhone"
+}
+
 /** Active and dismissed warnings, for the car card and the Car page (G1.4). */
 @Composable
 private fun rememberWarnings(graph: AppServices): State<List<OverlayEvent.Warning>> =
@@ -449,7 +458,6 @@ private fun startSafely(context: Context, intent: Intent) {
  */
 @Composable
 private fun Rail(page: Page, onSelect: (Page) -> Unit, onHomeLongPress: () -> Unit) {
-    val ink = LocalInk.current
     val railPage = NavigatorImpl.railPageOf(page)
     ClaCard(Modifier.offset(Tokens.PAD.px, Tokens.PAD.px).size(Tokens.RAIL_W.px, Tokens.USABLE_H.px), padding = 16, paddingTop = 36) {
         Column(
@@ -460,16 +468,12 @@ private fun Rail(page: Page, onSelect: (Page) -> Unit, onHomeLongPress: () -> Un
         ) {
             if (page != Page.HOME) {
                 val wall by rememberWallTime()
-                BasicText(Format.time(wall, is24Hour()), style = text(26, FontWeight.SemiBold))
+                Figures(Format.time(wall, is24Hour()), railClockStyle())
             }
             Page.rail.forEach { p ->
-                IconTile(
+                RailItem(
                     icon = railIcon(p),
-                    size = 80,
-                    iconSize = 34,
-                    radius = 26,
                     active = p == railPage,
-                    tint = ink.silver,
                     contentDescription = railLabel(p),
                     onLongClick = if (p == Page.HOME) onHomeLongPress else null,
                     onClick = { onSelect(p) },
@@ -511,7 +515,7 @@ private fun WazePanel(graph: AppServices, onHome: Boolean, night: Boolean) {
     LaunchedEffect(shown, bounds) { graph.waze.setPanelBounds(if (shown) bounds else null) }
     LaunchedEffect(night) { graph.waze.setNightMode(night) }
     DisposableEffect(Unit) { onDispose { graph.waze.setPanelBounds(null) } }
-    val shape = RoundedCornerShape(28.px)
+    val shape = RoundedCornerShape(Radius.PANEL.px)
     Box(
         Modifier
             .offset(Tokens.WAZE_X.px, Tokens.PAD.px)
@@ -535,7 +539,7 @@ private fun WazePanel(graph: AppServices, onHome: Boolean, night: Boolean) {
         if (onHome) {
             Box(
                 Modifier.fillMaxSize().drawBehind {
-                    val r = 28f // physical px, like the rest of the layout
+                    val r = Radius.PANEL.toFloat() // physical px, like the rest of the layout
                     val outside = Path().apply {
                         fillType = PathFillType.EvenOdd
                         addRect(androidx.compose.ui.geometry.Rect(Offset.Zero, size))

@@ -33,7 +33,7 @@ import app.clahome.ui.components.visualizerEnergy
 import app.clahome.ui.home.connectionLabel
 import app.clahome.ui.home.isBluetoothSource
 import app.clahome.ui.overlay.OverlayButton
-import app.clahome.ui.overlay.climateLine
+import app.clahome.ui.overlay.climateItems
 import app.clahome.ui.overlay.fanBars
 import app.clahome.ui.overlay.issueText
 import app.clahome.ui.overlay.overlayButtons
@@ -54,7 +54,12 @@ import app.clahome.ui.pages.reasonText
 import app.clahome.ui.pages.appTileHeight
 import app.clahome.ui.pages.callButtons
 import app.clahome.ui.pages.mediaSources
+import app.clahome.ui.pages.SendToCarModel
+import app.clahome.ui.pages.deviceDetail
 import app.clahome.ui.pages.redactTopic
+import app.clahome.ui.pages.sendToCarDetail
+import app.clahome.ui.pages.tyreReadings
+import app.clahome.ui.components.callStatusLabel
 import app.clahome.ui.pages.relayText
 import app.clahome.ui.pages.statusRows
 import app.clahome.ui.pages.transportControls
@@ -197,7 +202,12 @@ class UiRulesTest {
     fun overlayTexts() {
         assertEquals("Rear left door open", issueText(listOf(SafetyIssue.DOOR_REAR_LEFT)))
         assertEquals("Boot open + 1 more", issueText(listOf(SafetyIssue.BOOT, SafetyIssue.SEATBELT)))
-        assertEquals("AUTO · A/C on · Recirc off", climateLine(Climate(21f, 21f, 3, auto = true, ac = true, recirc = false, defrost = false)))
+        // Separate items in sentence case, never joined with middle dots (DESIGN-v3).
+        assertEquals(listOf("Auto", "A/C on", "Recirculation off"), climateItems(Climate(21f, 21f, 3, auto = true, ac = true, recirc = false, defrost = false)))
+        assertEquals(listOf("Manual", "A/C off", "Recirculation on"), climateItems(Climate(21f, 21f, 3, auto = false, ac = false, recirc = true, defrost = false)))
+        assertEquals("Incoming call", callStatusLabel(Samples.incomingCall))
+        assertEquals("Calling…", callStatusLabel(CallState.Dialing("A", null)))
+        assertEquals("On call", callStatusLabel(CallState.Active("A", null, 0)))
         assertEquals(0, fanBars(0))
         assertEquals(5, fanBars(7))
         assertEquals(5, fanBars(99))
@@ -324,14 +334,15 @@ class UiRulesTest {
         val a = MediaActions({}, {}, {}, {}, {}, {}, {}, {}, {}, {})
         val parked = mediaSources(Samples.media, moving = false, a)
         assertEquals(listOf(false, false, false, false), parked.map { it.locked })
-        assertEquals("Playing", parked[0].subtitle)
+        // DESIGN-v3 "Words": what each row is or does, never a system name ("Audio 20 screen", "Open").
+        assertEquals(listOf("Playing", "Not playing", "Opens the car's radio", "Audio from your phone"), parked.map { it.subtitle })
         val moving = mediaSources(Samples.media, moving = true, a)
         // Spotify is the playing source, so it stays usable; YT Music would open its app full screen.
         assertEquals(listOf(false, true, false, false), moving.map { it.locked })
         assertEquals("When parked", moving[1].subtitle)
         val bt = mediaSources(Samples.media.copy(appPackage = Packages.STOCK_LAUNCHER, appLabel = "Bluetooth"), moving = false, a)
         assertTrue(bt[3].active)
-        assertEquals("Playing from phone", bt[3].subtitle)
+        assertEquals("Playing", bt[3].subtitle)
         assertTrue(isBluetoothSource("com.android.bluetooth"))
         assertFalse(isBluetoothSource(Packages.SPOTIFY))
     }
@@ -359,6 +370,14 @@ class UiRulesTest {
         assertEquals("just now", ago(100_000, 95_000))
         assertEquals("5 min ago", ago(400_000, 100_000))
         assertEquals("2 h ago", ago(7_300_000, 0))
+        // The detail lines under the relay state: one item per line, never joined with a middle dot.
+        val route = app.clahome.core.SharedRoute("Borough Market, London", 100_000)
+        assertEquals(
+            listOf("Last route 5 min ago", "Borough Market, London"),
+            sendToCarDetail(SendToCarModel(app.clahome.core.RelayStatus(RelayState.LISTENING), url, route), 400_000),
+        )
+        assertEquals(listOf("connect to … failed"), sendToCarDetail(SendToCarModel(app.clahome.core.RelayStatus(RelayState.OFFLINE, lastError = "connect to $url failed"), url), 0))
+        assertTrue(sendToCarDetail(SendToCarModel(), 0).single().contains("deploy/install.sh"))
     }
 
     @Test
@@ -419,14 +438,14 @@ class UiRulesTest {
     fun diagnosticsShowTheCarDataFrameRate() {
         val now = 100_000L
         assertEquals(
-            "logcat ok · 3.0 frames/s · last frame just now",
+            "logcat ok, 3.0 frames/s, last frame just now",
             carDataText(SourceHealth("logcat", SourceHealth.Status.OK, lastFrameAtMs = now - 1_000, framesPerSecond = 3.04f), now),
         )
         assertEquals(
-            "logcat stale · last frame 2 min ago · 2 restarts",
+            "logcat stale, last frame 2 min ago, 2 restarts",
             carDataText(SourceHealth("logcat", SourceHealth.Status.STALE, lastFrameAtMs = now - 120_000, restarts = 2), now),
         )
-        assertEquals("none stopped · last frame never", carDataText(SourceHealth(), now))
+        assertEquals("none stopped, last frame never", carDataText(SourceHealth(), now))
     }
 
     @Test
@@ -443,8 +462,9 @@ class UiRulesTest {
     fun climateOffShowsOff() {
         val off = Climate(21.5f, 22f, fan = 0, auto = true, ac = false, recirc = false, defrost = false, on = false)
         assertEquals("Off", climateValue(off))
-        assertEquals("Climate off", climateLine(off))
-        assertEquals("21.5° · 22° Auto", climateValue(off.copy(on = true)))
+        assertEquals(listOf("Climate off"), climateItems(off))
+        assertEquals("21.5° / 22° Auto", climateValue(off.copy(on = true)))
+        assertEquals("21.5° / 22°", climateValue(off.copy(on = true, auto = false)))
         val row = statusRows(Samples.carParked.copy(climate = off)).single { it.label == "Climate" }
         assertEquals("Off", row.value)
     }
@@ -465,6 +485,22 @@ class UiRulesTest {
         val automatic = pinnedLocally(devices, null)
         assertTrue(automatic.none { it.isPinned })
         assertEquals(listOf("car"), automatic.filter { it.isThisUnit }.map { it.id })
+        assertEquals("Finds this car by its name", deviceDetail(null))
+        assertEquals("This car", deviceDetail(dev("car", thisUnit = true)))
+        assertEquals("Playing now", deviceDetail(dev("p", active = true)))
+        assertEquals("Speaker", deviceDetail(dev("s")))
+    }
+
+    @Test
+    fun tyreReadingsAreSeparateItemsInBar() {
+        assertEquals(listOf("FL" to "2.6", "FR" to "2.5", "RL" to "1.8", "RR" to "2.6"), tyreReadings(Tpms(260, 250, 180, 260)))
+    }
+
+    @Test
+    fun spotifyRowSaysWhatSigningInDoes() {
+        assertEquals("Not set up in this build", spotifyRowSubtitle(configured = false, signedIn = false))
+        assertEquals("Sign in to continue from iPhone", spotifyRowSubtitle(configured = true, signedIn = false))
+        assertEquals("Signed in", spotifyRowSubtitle(configured = true, signedIn = true))
     }
 
     @Test

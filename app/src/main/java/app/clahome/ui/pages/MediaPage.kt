@@ -19,13 +19,16 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,7 +36,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import app.clahome.core.MediaColors
 import app.clahome.core.MediaState
@@ -44,8 +46,10 @@ import app.clahome.ui.BindKnobFocus
 import app.clahome.ui.Format
 import app.clahome.ui.LocalKnobFocus
 import app.clahome.ui.components.ClaCard
+import app.clahome.ui.components.Figures
 import app.clahome.ui.components.IconTile
 import app.clahome.ui.components.MetalCircle
+import app.clahome.ui.components.OutlineIconButton
 import app.clahome.ui.components.ProgressBar
 import app.clahome.ui.components.NextTurnChip
 import app.clahome.ui.components.VisualizerBars
@@ -58,10 +62,13 @@ import app.clahome.ui.home.songTint
 import app.clahome.ui.theme.Icon
 import app.clahome.ui.theme.Icons
 import app.clahome.ui.theme.LocalInk
+import app.clahome.ui.theme.Radius
 import app.clahome.ui.theme.Tokens
+import app.clahome.ui.theme.bigStyle
+import app.clahome.ui.theme.bodyStyle
 import app.clahome.ui.theme.px
-import app.clahome.ui.theme.sub
-import app.clahome.ui.theme.text
+import app.clahome.ui.theme.secondaryStyle
+import app.clahome.ui.theme.titleStyle
 
 internal class MediaModel(
     val media: MediaState?,
@@ -103,10 +110,9 @@ internal fun MediaPage(m: MediaModel, a: MediaActions) {
     }
 
     Box(Modifier.fillMaxSize()) {
+        // No "Sources" heading (DESIGN-v3): the list explains itself.
         ClaCard(Modifier.offset(Tokens.CONTENT_X.px, Tokens.PAD.px).size(SOURCES_W.px, Tokens.USABLE_H.px), padding = 24) {
-            Column {
-                BasicText("Sources", style = sub(22), modifier = Modifier.padding(start = 8.px, top = 8.px))
-                Spacer(Modifier.height(16.px))
+            Column(verticalArrangement = Arrangement.spacedBy(8.px)) {
                 sources.forEachIndexed { i, s -> SourceRow(s, focus.isFocused(i)) }
             }
         }
@@ -129,6 +135,7 @@ internal class Source(
  * The Media page sources (D6, B1, B10). Spotify and YT Music open their own full-screen apps, so they lock
  * while moving unless they are already the playing source (then a tap does nothing new). Car radio opens the
  * car's own Audio 20 screen and Bluetooth the stock BT music screen: both are the car's driving UIs.
+ * The subtitles say what the row is or does in the driver's words (DESIGN-v3 "Words"), never a system name.
  */
 internal fun mediaSources(media: MediaState?, moving: Boolean, a: MediaActions): List<Source> {
     val bt = isBluetoothSource(media?.appPackage)
@@ -139,15 +146,26 @@ internal fun mediaSources(media: MediaState?, moving: Boolean, a: MediaActions):
             locked -> "When parked"
             active && media?.isPlaying == true -> "Playing"
             active -> "Paused"
-            else -> "Open"
+            else -> "Not playing"
         }
         return Source(label, subtitle, icon, active, locked) { if (!active || !moving) a.openApp(pkg) }
     }
     return listOf(
         app("Spotify", Packages.SPOTIFY, Icons.Spotify),
         app("YT Music", Packages.YT_MUSIC, Icons.Youtube),
-        Source("Car radio", "Audio 20 screen", Icons.Radio, active = false, locked = false, onClick = a.openRadio),
-        Source("Bluetooth", if (bt) (if (media?.isPlaying == true) "Playing from phone" else "Paused") else "Phone audio", Icons.Bluetooth, active = bt, locked = false, onClick = a.openBtMusic),
+        Source("Car radio", "Opens the car's radio", Icons.Radio, active = false, locked = false, onClick = a.openRadio),
+        Source(
+            "Bluetooth",
+            when {
+                !bt -> "Audio from your phone"
+                media?.isPlaying == true -> "Playing"
+                else -> "Paused"
+            },
+            Icons.Bluetooth,
+            active = bt,
+            locked = false,
+            onClick = a.openBtMusic,
+        ),
     )
 }
 
@@ -176,24 +194,29 @@ internal fun transportControls(media: MediaState?, a: MediaActions): List<Transp
     }
 }
 
+/**
+ * One source: a bare icon and two lines. The playing source's row is selected (the brighter control surface), never
+ * metal: metal is for the play button and the active rail item only (DESIGN-v3).
+ */
 @Composable
 private fun SourceRow(s: Source, focused: Boolean) {
     val ink = LocalInk.current
     Row(
         Modifier
-            .focusRing(focused, 20)
+            .focusRing(focused, Radius.CONTROL)
             .fillMaxWidth()
             .height(100.px)
+            .then(if (s.active) Modifier.background(Tokens.Selected, RoundedCornerShape(Radius.CONTROL.px)) else Modifier)
             .tap(enabled = !s.locked, onClick = s.onClick)
-            .padding(horizontal = 8.px),
+            .padding(horizontal = 14.px),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconTile(s.icon, size = 60, iconSize = 30, radius = 18, active = s.active, background = Tokens.Button, tint = ink.silver, enabled = !s.locked)
-        Spacer(Modifier.width(20.px))
+        Icon(s.icon, 34, if (s.locked) ink.silver.copy(alpha = 0.4f) else if (s.active) ink.primary else ink.silver)
+        Spacer(Modifier.width(16.px))
         Column(Modifier.weight(1f)) {
-            BasicText(s.label, style = text(24, FontWeight.SemiBold, color = if (s.locked) Tokens.Sub else ink.primary))
+            BasicText(s.label, style = bodyStyle(bold = true, color = if (s.locked) Tokens.Sub else ink.primary), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(4.px))
-            BasicText(s.subtitle, style = sub(20))
+            BasicText(s.subtitle, style = secondaryStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (s.locked) Icon(Icons.Lock, 26, ink.silver.copy(alpha = 0.6f))
     }
@@ -211,21 +234,21 @@ private fun NowPlayingCard(m: MediaModel, a: MediaActions, transport: List<Trans
     val colors = media?.colors ?: MediaColors.Neutral
     val c1 = animateColorAsState(colors.c1, tween(1_500), label = "np-c1")
     val c2 = animateColorAsState(colors.c2, tween(1_500), label = "np-c2")
-    val shape = RoundedCornerShape(28.px)
-    Box(modifier.songTint(c1, c2, 28f).border(1.px, Color(0x1AFFFFFF), shape).padding(32.px)) {
+    val shape = RoundedCornerShape(Radius.PANEL.px)
+    Box(modifier.songTint(c1, c2, Radius.PANEL.toFloat()).border(1.px, Color(0x1AFFFFFF), shape).padding(32.px)) {
         if (media == null) {
             Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                 Icon(Icons.Music, 72, ink.silver.copy(alpha = 0.5f))
                 Spacer(Modifier.height(24.px))
-                BasicText("Nothing playing", style = text(44, FontWeight.SemiBold))
-                Spacer(Modifier.height(10.px))
-                BasicText("Pick a source on the left", style = sub(24))
+                BasicText("Nothing playing", style = titleStyle())
+                Spacer(Modifier.height(12.px))
+                BasicText("Choose a source on the left", style = secondaryStyle())
             }
             return@Box
         }
         Column(Modifier.fillMaxSize()) {
             Row {
-                val artShape = RoundedCornerShape(24.px)
+                val artShape = RoundedCornerShape(Radius.CONTROL.px)
                 Box(Modifier.size(300.px).clip(artShape).background(Color(0xFF1A1A1F)), contentAlignment = Alignment.Center) {
                     val art = media.art
                     if (art != null) {
@@ -237,26 +260,38 @@ private fun NowPlayingCard(m: MediaModel, a: MediaActions, transport: List<Trans
                 Spacer(Modifier.width(36.px))
                 Column(Modifier.weight(1f).height(300.px)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(10.px).background(appColor(media.appPackage), RoundedCornerShape(5.px)))
+                        Box(Modifier.size(10.px).background(appColor(media.appPackage), CircleShape))
                         Spacer(Modifier.width(10.px))
                         val handoff by remember(media) { derivedStateOf { media.showsHandoffNotice(m.nowMs.value) } }
-                        BasicText(if (handoff) "Continued from iPhone" else media.appLabel, style = sub(22))
+                        BasicText(if (handoff) "Continued from iPhone" else media.appLabel, style = secondaryStyle(), maxLines = 1)
                     }
-                    Spacer(Modifier.height(24.px))
-                    BasicText(media.title, style = text(52, FontWeight.Bold), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(16.px))
+                    // A title that needs two lines takes the album's room, so the heart keeps its space (fit at 1920x720).
+                    var titleLines by remember(media.title) { mutableIntStateOf(1) }
+                    BasicText(
+                        media.title,
+                        style = bigStyle(),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        onTextLayout = { titleLines = it.lineCount },
+                    )
                     Spacer(Modifier.height(10.px))
-                    BasicText(media.artist.orEmpty(), style = sub(26), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Spacer(Modifier.height(6.px))
-                    BasicText(media.album.orEmpty(), style = sub(20), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    BasicText(media.artist.orEmpty(), style = secondaryStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (titleLines < 2) {
+                        Spacer(Modifier.height(4.px))
+                        BasicText(media.album.orEmpty(), style = secondaryStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                     Spacer(Modifier.weight(1f))
                     if (media.liked != null) {
-                        // Liked = a filled heart in white; not liked = an outline in silver. The tile stays a plain
-                        // button, so it never competes with the metal play button (A2).
+                        // An outline icon button (DESIGN-v3): liked = a filled white heart, not liked = a silver outline.
+                        // No fill and no metal, so it never competes with the play button (A2).
                         val liked = media.liked == true
-                        IconTile(
-                            if (liked) Icons.HeartFilled else Icons.Heart, size = 80, iconSize = 36, radius = 24, background = Tokens.Button,
-                            tint = if (liked) ink.primary else ink.silver, focused = focused(TransportControl.Kind.LIKE),
-                            contentDescription = if (liked) "Liked" else "Like", onClick = a.like,
+                        OutlineIconButton(
+                            if (liked) Icons.HeartFilled else Icons.Heart, size = 80, iconSize = 36,
+                            tint = if (liked) ink.primary else ink.silver,
+                            contentDescription = if (liked) "Liked" else "Like",
+                            focused = focused(TransportControl.Kind.LIKE),
+                            onClick = a.like,
                         )
                     }
                 }
@@ -294,9 +329,9 @@ private fun NowPlayingCard(m: MediaModel, a: MediaActions, transport: List<Trans
             if (media.appPackage != Packages.BT_AUDIO) {
                 Row(Modifier.fillMaxWidth()) {
                     val pos by remember(media) { derivedStateOf { media.positionAt(now.value) / 1000 } }
-                    BasicText(Format.duration(pos * 1000), style = sub(22))
+                    Figures(Format.duration(pos * 1000), secondaryStyle())
                     Spacer(Modifier.weight(1f))
-                    BasicText(if (media.durationMs > 0) Format.duration(media.durationMs) else "Live", style = sub(22))
+                    Figures(if (media.durationMs > 0) Format.duration(media.durationMs) else "Live", secondaryStyle())
                 }
             } else {
                 Spacer(Modifier.height(30.px))
@@ -307,11 +342,12 @@ private fun NowPlayingCard(m: MediaModel, a: MediaActions, transport: List<Trans
                 horizontalArrangement = Arrangement.spacedBy(64.px, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconTile(Icons.Shuffle, size = 80, iconSize = 30, radius = 40, tint = ink.silver, enabled = media.shuffle != null, active = media.shuffle == true, focused = focused(TransportControl.Kind.SHUFFLE), onClick = a.shuffle)
-                IconTile(Icons.SkipBack, size = 88, iconSize = 42, radius = 44, tint = ink.silver, focused = focused(TransportControl.Kind.PREV), onClick = a.prev)
+                // Shuffle and repeat on: the selected surface, not metal (DESIGN-v3: metal only on play).
+                IconTile(Icons.Shuffle, size = 80, iconSize = 30, round = true, tint = ink.silver, enabled = media.shuffle != null, selected = media.shuffle == true, focused = focused(TransportControl.Kind.SHUFFLE), contentDescription = "Shuffle", onClick = a.shuffle)
+                IconTile(Icons.SkipBack, size = 88, iconSize = 42, round = true, tint = ink.silver, focused = focused(TransportControl.Kind.PREV), contentDescription = "Previous", onClick = a.prev)
                 MetalCircle(96, if (media.isPlaying) Icons.Pause else Icons.Play, 40, focused = focused(TransportControl.Kind.PLAY_PAUSE), onClick = a.playPause)
-                IconTile(Icons.SkipForward, size = 88, iconSize = 42, radius = 44, tint = ink.silver, focused = focused(TransportControl.Kind.NEXT), onClick = a.next)
-                IconTile(Icons.Repeat, size = 80, iconSize = 30, radius = 40, tint = ink.silver, enabled = media.repeat != null, active = media.repeat == RepeatMode.ALL || media.repeat == RepeatMode.ONE, focused = focused(TransportControl.Kind.REPEAT), onClick = a.repeat)
+                IconTile(Icons.SkipForward, size = 88, iconSize = 42, round = true, tint = ink.silver, focused = focused(TransportControl.Kind.NEXT), contentDescription = "Next", onClick = a.next)
+                IconTile(Icons.Repeat, size = 80, iconSize = 30, round = true, tint = ink.silver, enabled = media.repeat != null, selected = media.repeat == RepeatMode.ALL || media.repeat == RepeatMode.ONE, focused = focused(TransportControl.Kind.REPEAT), contentDescription = "Repeat", onClick = a.repeat)
             }
         }
     }
@@ -326,24 +362,29 @@ private fun UpNextCard(m: MediaModel, modifier: Modifier) {
                 NextTurnChip(turn, Modifier.fillMaxWidth(), maxWidth = NEXT_W)
                 Spacer(Modifier.height(28.px))
             }
-            BasicText("Up next", style = sub(22))
-            Spacer(Modifier.height(16.px))
-            val queue = m.media?.queue.orEmpty().take(4)
+            BasicText("Up next", style = secondaryStyle())
+            Spacer(Modifier.height(12.px))
+            val media = m.media
+            val queue = media?.queue.orEmpty().take(4)
             if (queue.isEmpty()) {
-                BasicText(if (m.media == null) "Nothing queued" else "The app doesn't share its queue", style = sub(22))
+                BasicText(if (media == null) "Nothing queued" else "${media.appLabel} doesn't share its queue", style = bodyStyle(color = LocalInk.current.silver), maxLines = 2)
             }
+            // Thumbnails only when the app shares artwork: a column of empty placeholder squares says nothing.
+            val showArt = queue.any { it.art != null }
             queue.forEach { item ->
-                Row(Modifier.fillMaxWidth().height(84.px), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(64.px).clip(RoundedCornerShape(12.px)).background(Color(0xFF1A1A1F)), contentAlignment = Alignment.Center) {
-                        val art = item.art
-                        if (art != null) Image(art, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                        else Icon(Icons.Music, 28, ink.silver.copy(alpha = 0.35f))
+                Row(Modifier.fillMaxWidth().height(88.px), verticalAlignment = Alignment.CenterVertically) {
+                    if (showArt) {
+                        Box(Modifier.size(64.px).clip(RoundedCornerShape(Radius.CONTROL.px)).background(Color(0xFF1A1A1F)), contentAlignment = Alignment.Center) {
+                            val art = item.art
+                            if (art != null) Image(art, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                            else Icon(Icons.Music, 28, ink.silver.copy(alpha = 0.35f))
+                        }
+                        Spacer(Modifier.width(18.px))
                     }
-                    Spacer(Modifier.width(18.px))
                     Column {
-                        BasicText(item.title, style = text(22, FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        BasicText(item.title, style = bodyStyle(bold = true), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Spacer(Modifier.height(4.px))
-                        BasicText(item.artist.orEmpty(), style = sub(20), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        BasicText(item.artist.orEmpty(), style = secondaryStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }

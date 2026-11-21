@@ -5,15 +5,20 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
@@ -32,16 +37,24 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
 import app.clahome.core.MediaMotion
 import app.clahome.ui.theme.Icon
 import app.clahome.ui.theme.LocalInk
+import app.clahome.ui.theme.Radius
 import app.clahome.ui.theme.Tokens
+import app.clahome.ui.theme.bodyStyle
 import app.clahome.ui.theme.px
+import app.clahome.ui.theme.secondaryStyle
+import app.clahome.ui.theme.tabularFigures
 
 /**
- * The standard card: rgba(17,17,21,0.86), 1 px border, radius 28, padding 32 (px).
- * [border]/[borderWidth]/[surface] let a card turn red or amber when it needs attention (REQUIREMENTS A6).
+ * A panel: console rgba(17,17,21,0.86), 1 px border, radius [Radius.PANEL], padding 32 (px). DESIGN-v3: a box only
+ * for things that belong together. [border]/[borderWidth]/[surface] let a panel turn red or amber as one unit when
+ * it needs attention (REQUIREMENTS A6).
  */
 @Composable
 fun ClaCard(
@@ -53,7 +66,7 @@ fun ClaCard(
     surface: Color = Tokens.Card,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val shape = RoundedCornerShape(28.px)
+    val shape = RoundedCornerShape(Radius.PANEL.px)
     Box(
         modifier
             .background(surface, shape)
@@ -61,11 +74,6 @@ fun ClaCard(
             .padding(PaddingValues(start = padding.px, end = padding.px, top = paddingTop.px, bottom = padding.px)),
         content = content,
     )
-}
-
-@Composable
-fun Divider(modifier: Modifier = Modifier) {
-    Box(modifier.fillMaxWidth().height(1.px).background(Color(0x1AFFFFFF)))
 }
 
 /**
@@ -86,7 +94,8 @@ fun Modifier.tap(enabled: Boolean = true, onLongClick: (() -> Unit)? = null, onC
 
 /**
  * Knob focus (REQUIREMENTS F4): a 4 px silver ring 6 px outside the element plus a faint white wash over it, so the
- * selection reads at a glance from arm's length.
+ * selection reads at a glance from arm's length. [radius] is the element's own corner radius in px (the ring follows
+ * it, 6 px larger); for a circle pass half its size.
  */
 @Composable
 fun Modifier.focusRing(focused: Boolean, radius: Int): Modifier {
@@ -95,50 +104,84 @@ fun Modifier.focusRing(focused: Boolean, radius: Int): Modifier {
     return drawWithContent {
         drawContent()
         drawRoundRect(color = Color.White.copy(alpha = 0.09f), cornerRadius = CornerRadius(radius.toFloat()))
-        val inset = -6f
         drawRoundRect(
             color = color,
-            topLeft = Offset(inset, inset),
-            size = Size(size.width - 2 * inset, size.height - 2 * inset),
-            cornerRadius = CornerRadius((radius + 6).toFloat()),
-            style = Stroke(width = 4f),
+            topLeft = Offset(-FOCUS_GAP, -FOCUS_GAP),
+            size = Size(size.width + 2 * FOCUS_GAP, size.height + 2 * FOCUS_GAP),
+            cornerRadius = CornerRadius(radius + FOCUS_GAP),
+            style = Stroke(width = FOCUS_STROKE),
         )
     }
 }
 
-/** A square icon button; metal when [active]. */
+/** The focus ring sits this many px outside the element... */
+internal const val FOCUS_GAP = 6f
+
+/** ...and is this many px wide. */
+internal const val FOCUS_STROKE = 4f
+
+/**
+ * A square icon button inside a panel with [Radius.CONTROL] corners, or a circle ([round]) in the transport row.
+ * [selected] (shuffle or repeat on) brightens the surface and the icon; it is never metal (DESIGN-v3: metal only on
+ * play and the active rail item).
+ */
 @Composable
 fun IconTile(
     icon: ImageVector,
     size: Int,
     iconSize: Int,
-    radius: Int,
-    active: Boolean = false,
+    round: Boolean = false,
+    selected: Boolean = false,
     background: Color = Color.Transparent,
     tint: Color = LocalInk.current.silver,
     focused: Boolean = false,
     enabled: Boolean = true,
     modifier: Modifier = Modifier,
     contentDescription: String? = null,
-    onLongClick: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
 ) {
-    val shape = RoundedCornerShape(radius.px)
+    val shape = if (round) CircleShape else RoundedCornerShape(Radius.CONTROL.px)
     val ink = LocalInk.current
     Box(
         modifier
             .then(if (contentDescription != null) Modifier.semantics { this.contentDescription = contentDescription } else Modifier)
-            .focusRing(focused, radius)
+            .focusRing(focused, if (round) size / 2 else Radius.CONTROL)
             .size(size.px)
-            .then(if (active) Modifier.background(ink.metal, shape) else Modifier.background(background, shape))
-            .then(if (onClick != null) Modifier.tap(enabled, onLongClick, onClick) else Modifier),
+            .background(if (selected) Tokens.Selected else background, shape)
+            .then(if (onClick != null) Modifier.tap(enabled, onClick = onClick) else Modifier),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, iconSize, if (active) Tokens.OnMetal else tint.copy(alpha = if (enabled) 1f else 0.4f))
+        Icon(icon, iconSize, (if (selected) ink.primary else tint).copy(alpha = if (enabled) 1f else 0.4f))
     }
 }
 
-/** The metal play/pause circle. */
+/**
+ * A rail item: 80x80, icon 34. The active one is the metal pill with a dark icon, one of the only two metal things
+ * on screen (DESIGN-v3 "Metal means press here").
+ */
+@Composable
+fun RailItem(
+    icon: ImageVector,
+    active: Boolean,
+    contentDescription: String,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    val ink = LocalInk.current
+    val shape = RoundedCornerShape(Radius.CONTROL.px)
+    Box(
+        Modifier
+            .semantics { this.contentDescription = contentDescription }
+            .size(80.px)
+            .then(if (active) Modifier.background(ink.metal, shape) else Modifier)
+            .tap(onLongClick = onLongClick, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, 34, if (active) Tokens.OnMetal else ink.silver)
+    }
+}
+
+/** The metal play/pause circle: the music card's one bold control (DESIGN-v3 principle 1). */
 @Composable
 fun MetalCircle(size: Int, icon: ImageVector, iconSize: Int, focused: Boolean = false, onClick: () -> Unit) {
     Box(
@@ -151,6 +194,128 @@ fun MetalCircle(size: Int, icon: ImageVector, iconSize: Int, focused: Boolean = 
     ) {
         Icon(icon, iconSize, Tokens.OnMetal)
     }
+}
+
+/**
+ * An outline icon button: no fill, a 2 px ring, [Radius.CONTROL]. For a secondary action that sits next to content
+ * (the heart on Media), so it reads as pressable without competing with the metal play button.
+ */
+@Composable
+fun OutlineIconButton(
+    icon: ImageVector,
+    size: Int,
+    iconSize: Int,
+    tint: Color,
+    contentDescription: String,
+    focused: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(Radius.CONTROL.px)
+    Box(
+        Modifier
+            .semantics { this.contentDescription = contentDescription }
+            .focusRing(focused, Radius.CONTROL)
+            .size(size.px)
+            .border(2.px, Tokens.Outline, shape)
+            .tap(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, iconSize, tint)
+    }
+}
+
+/**
+ * A text button inside a panel: the control surface, [Radius.CONTROL], at least 80 px tall (A8), an optional icon
+ * and a body-bold label. Disabled (a lockout) greys the icon and the label.
+ */
+@Composable
+fun ControlButton(
+    label: String,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    height: Int = 80,
+    focused: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val ink = LocalInk.current
+    Row(
+        modifier
+            .focusRing(focused, Radius.CONTROL)
+            .height(height.px)
+            .background(Tokens.Button, RoundedCornerShape(Radius.CONTROL.px))
+            .tap(enabled, onClick = onClick)
+            .padding(horizontal = 24.px),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) {
+            Icon(icon, 30, if (enabled) ink.silver else ink.silver.copy(alpha = 0.4f))
+            Spacer(Modifier.width(12.px))
+        }
+        BasicText(label, style = bodyStyle(bold = true, color = if (enabled) ink.primary else Tokens.Sub), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/**
+ * One option of a set (a segmented control): the chosen one has the brighter surface and a bold white label, the
+ * others the plain surface and a regular silver label. Two cues, neither of them hue and none of them metal.
+ */
+@Composable
+fun SegmentButton(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    focused: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val ink = LocalInk.current
+    Box(
+        modifier
+            .focusRing(focused, Radius.CONTROL)
+            .height(80.px)
+            .background(if (selected) Tokens.Selected else Tokens.Button, RoundedCornerShape(Radius.CONTROL.px))
+            .semantics { this.selected = selected }
+            .tap(enabled, onClick = onClick)
+            .padding(horizontal = 16.px),
+        contentAlignment = Alignment.Center,
+    ) {
+        val color = when {
+            !enabled -> Tokens.Sub
+            selected -> ink.primary
+            else -> ink.silver
+        }
+        BasicText(label, style = bodyStyle(bold = selected, color = color), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** A status chip (the car card's state): the only full pill in the UI ([Radius.PILL]). */
+@Composable
+fun StatusPill(label: String, color: Color) {
+    Box(
+        Modifier
+            .background(color.copy(alpha = 0.12f), RoundedCornerShape(Radius.PILL.px))
+            .padding(horizontal = 16.px, vertical = 6.px),
+    ) {
+        BasicText(label, style = secondaryStyle(color = color, bold = true), maxLines = 1)
+    }
+}
+
+/**
+ * Text whose digits keep one width ([tabularFigures]), for values that change while you look: clocks, timers,
+ * speeds, distances, trip values. Reads exactly like [BasicText] to tests and accessibility.
+ */
+@Composable
+fun Figures(
+    text: String,
+    style: TextStyle,
+    modifier: Modifier = Modifier,
+    maxLines: Int = 1,
+    overflow: TextOverflow = TextOverflow.Clip,
+) {
+    val figures = remember(text, style) { tabularFigures(text, style) }
+    BasicText(figures, modifier, style, maxLines = maxLines, overflow = overflow)
 }
 
 private val BAR_HEIGHTS = floatArrayOf(6f, 10f, 14f, 18f)

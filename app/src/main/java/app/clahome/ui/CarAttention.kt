@@ -77,10 +77,13 @@ internal fun lowTyre(car: CarState): Boolean {
 /** Opacity of car values that are no longer live (E6). */
 internal const val STALE_ALPHA = 0.45f
 
-/** Climate as one short value: "Off" when the system is off (the temperatures are then only set points, B7). */
+/**
+ * Climate as one short value: "Off" when the system is off (the temperatures are then only set points, B7), else the
+ * set point, or left / right when they differ, then "Auto" when it is.
+ */
 internal fun climateValue(c: Climate): String {
     if (!c.on) return "Off"
-    val temps = if (c.leftC == c.rightC) Format.temp(c.leftC) else "${Format.temp(c.leftC)} · ${Format.temp(c.rightC)}"
+    val temps = if (c.leftC == c.rightC) Format.temp(c.leftC) else "${Format.temp(c.leftC)} / ${Format.temp(c.rightC)}"
     return if (c.auto) "$temps Auto" else "$temps"
 }
 

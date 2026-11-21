@@ -13,20 +13,14 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import app.clahome.core.CallLogEntry
 import app.clahome.core.CallState
@@ -34,7 +28,11 @@ import app.clahome.core.NextTurn
 import app.clahome.ui.BindKnobFocus
 import app.clahome.ui.Format
 import app.clahome.ui.LocalKnobFocus
+import app.clahome.ui.components.CallStatus
+import app.clahome.ui.components.CallerInitials
 import app.clahome.ui.components.ClaCard
+import app.clahome.ui.components.ControlButton
+import app.clahome.ui.components.Figures
 import app.clahome.ui.components.NextTurnChip
 import app.clahome.ui.components.focusRing
 import app.clahome.ui.components.tap
@@ -42,10 +40,12 @@ import app.clahome.ui.is24Hour
 import app.clahome.ui.theme.Icon
 import app.clahome.ui.theme.Icons
 import app.clahome.ui.theme.LocalInk
+import app.clahome.ui.theme.Radius
 import app.clahome.ui.theme.Tokens
+import app.clahome.ui.theme.bodyStyle
 import app.clahome.ui.theme.px
-import app.clahome.ui.theme.sub
-import app.clahome.ui.theme.text
+import app.clahome.ui.theme.secondaryStyle
+import app.clahome.ui.theme.titleStyle
 
 internal class PhoneModel(
     val call: CallState,
@@ -101,43 +101,33 @@ internal fun PhonePage(m: PhoneModel, a: PhoneActions) {
             Column(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxWidth().height(88.px), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        BasicText("Phone", style = text(30, FontWeight.SemiBold))
+                        BasicText("Phone", style = titleStyle())
                         Spacer(Modifier.height(10.px))
-                        BasicText(m.phoneName?.let { "Connected: $it" } ?: "No phone connected", style = sub(24), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        BasicText(m.phoneName?.let { "$it connected" } ?: "No phone connected", style = secondaryStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     m.nextTurn?.let { NextTurnChip(it, maxWidth = 400) }
                 }
                 Spacer(Modifier.weight(1f))
                 if (m.call.isActive) ActiveCall(m, a, buttons) else Spacer(Modifier.height(1.px))
                 Spacer(Modifier.weight(1f))
-                Row(
-                    Modifier
-                        .focusRing(focus.isFocused(openIndex), 28)
-                        .fillMaxWidth()
-                        .height(120.px)
-                        .background(if (canOpen) LocalInk.current.metal else SolidColor(Tokens.Button), RoundedCornerShape(28.px))
-                        .tap(enabled = canOpen, onClick = a.openPhone),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (canOpen) {
-                        Icon(Icons.Phone, 40, Tokens.OnMetal)
-                        Spacer(Modifier.width(18.px))
-                        BasicText("Open phone", style = text(34, FontWeight.SemiBold, color = Tokens.OnMetal))
-                    } else {
-                        Icon(Icons.Lock, 34, LocalInk.current.silver)
-                        Spacer(Modifier.width(18.px))
-                        BasicText("Open phone when parked", style = text(30, FontWeight.SemiBold, color = Tokens.Sub))
-                    }
-                }
+                // A plain control, not metal (DESIGN-v3: metal only on play and the active rail item).
+                ControlButton(
+                    if (canOpen) "Open phone" else "Open phone when parked",
+                    Modifier.fillMaxWidth(),
+                    icon = if (canOpen) Icons.Phone else Icons.Lock,
+                    height = 120,
+                    focused = focus.isFocused(openIndex),
+                    enabled = canOpen,
+                    onClick = a.openPhone,
+                )
             }
         }
         val recentX = Tokens.CONTENT_X + LEFT_W + Tokens.GAP
         ClaCard(Modifier.offset(recentX.px, Tokens.PAD.px).size((Tokens.SCREEN_W - Tokens.PAD - recentX).px, Tokens.USABLE_H.px)) {
             Column(Modifier.fillMaxSize()) {
-                BasicText("Recent calls", style = sub(22))
-                Spacer(Modifier.height(16.px))
-                if (calls.isEmpty()) BasicText("No calls since the car started", style = sub(24))
+                BasicText("Recent calls", style = secondaryStyle())
+                Spacer(Modifier.height(12.px))
+                if (calls.isEmpty()) BasicText("No calls since the car started", style = bodyStyle(color = LocalInk.current.silver))
                 calls.forEachIndexed { i, c -> CallRow(c, focus.isFocused(openIndex + 1 + i), canOpen, a.openPhone) }
             }
         }
@@ -154,25 +144,13 @@ private fun ActiveCall(m: PhoneModel, a: PhoneActions, buttons: List<String>) {
         is CallState.Active -> call.name to call.number
         CallState.Idle -> return
     }
-    // The timer recomposes this label once a second, not on every 500 ms tick.
-    val label by remember(call) {
-        derivedStateOf {
-            when (call) {
-                is CallState.Ringing -> "Incoming call"
-                is CallState.Dialing -> "Calling…"
-                is CallState.Active -> "On call · ${Format.duration(m.nowMs.value - call.sinceMs)}"
-                CallState.Idle -> ""
-            }
-        }
-    }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(96.px).background(LocalInk.current.metal, CircleShape), contentAlignment = Alignment.Center) {
-            BasicText(Format.initials(name ?: number), style = text(36, FontWeight.Bold, color = Tokens.OnMetal))
-        }
+        CallerInitials(name ?: number, 96)
         Spacer(Modifier.width(24.px))
         Column(Modifier.weight(1f)) {
-            BasicText(label, style = sub(22))
-            BasicText(name ?: number ?: "Unknown", style = text(40, FontWeight.Bold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            CallStatus(call, m.nowMs)
+            Spacer(Modifier.height(4.px))
+            BasicText(name ?: number ?: "Unknown caller", style = titleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         buttons.forEachIndexed { i, b ->
             if (i > 0) Spacer(Modifier.width(16.px))
@@ -188,13 +166,13 @@ private fun ActiveCall(m: PhoneModel, a: PhoneActions, buttons: List<String>) {
 @Composable
 private fun CallButton(label: String, icon: ImageVector, color: Color, focused: Boolean, onClick: () -> Unit) {
     Column(
-        Modifier.focusRing(focused, 28).size(110.px).background(color, RoundedCornerShape(28.px)).tap(onClick = onClick),
+        Modifier.focusRing(focused, Radius.CONTROL).size(110.px).background(color, RoundedCornerShape(Radius.CONTROL.px)).tap(onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
         Icon(icon, 40, LocalInk.current.primary)
-        Spacer(Modifier.height(4.px))
-        BasicText(label, style = text(20, FontWeight.Bold, color = LocalInk.current.primary), maxLines = 1)
+        Spacer(Modifier.height(6.px))
+        BasicText(label, style = secondaryStyle(color = LocalInk.current.primary, bold = true), maxLines = 1)
     }
 }
 
@@ -207,12 +185,14 @@ private fun CallRow(c: CallLogEntry, focused: Boolean, enabled: Boolean, onClick
         CallLogEntry.Direction.MISSED -> Icons.PhoneMissed to Tokens.Critical
     }
     Row(
-        Modifier.focusRing(focused, 20).fillMaxWidth().height(88.px).tap(enabled = enabled, onClick = onClick).padding(horizontal = 8.px),
+        Modifier.focusRing(focused, Radius.CONTROL).fillMaxWidth().height(88.px).tap(enabled = enabled, onClick = onClick).padding(horizontal = 8.px),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, 32, color)
         Spacer(Modifier.width(20.px))
-        BasicText(c.name ?: c.number ?: "Unknown", style = text(26, FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        BasicText(Format.time(c.atWallMs, is24Hour()), style = sub(22))
+        BasicText(c.name ?: c.number ?: "Unknown caller", style = bodyStyle(bold = true), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Spacer(Modifier.width(16.px))
+        Figures(Format.time(c.atWallMs, is24Hour()), secondaryStyle())
     }
 }
+

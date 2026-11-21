@@ -209,14 +209,16 @@ class UiInteractionTest {
         fake.call.value = Samples.incomingCall
         fake.overlays.post(OverlayEvent.Call(Samples.incomingCall))
         show(Page.PHONE)
-        compose.onAllNodesWithText("Incoming call · Mobile").assertCountEquals(0)
-        compose.onNodeWithText("Incoming call").assertExists()
+        // Only the page's own call, not the card on top of it (the card also shows the number).
+        compose.onAllNodesWithText("Incoming call").assertCountEquals(1)
+        compose.onAllNodesWithText("+44 7700 900123").assertCountEquals(0)
         knob(UiAction.FocusNext, UiAction.FocusNext, UiAction.Activate)
         assertEquals(1, fake.answered)
         // On another page the card is back.
         compose.runOnIdle { fake.navigator.navigate(Page.CAR) }
         compose.waitForIdle()
-        compose.onNodeWithText("Incoming call · Mobile").assertExists()
+        compose.onNodeWithText("Incoming call").assertExists()
+        compose.onNodeWithText("+44 7700 900123").assertExists()
     }
 
     @Test
@@ -283,7 +285,8 @@ class UiInteractionTest {
     fun sendToCarIsOffWithoutATopic() {
         fake.publishUrl = null
         show(Page.SETTINGS)
-        compose.onNodeWithText("Not set up in this build").assertExists()
+        compose.onNodeWithText("Not set up").assertExists()
+        compose.onNodeWithText("deploy/install.sh", substring = true).assertExists()
         compose.onAllNodesWithText("Show setup code").assertCountEquals(0)
     }
 
@@ -326,7 +329,9 @@ class UiInteractionTest {
     fun activeCallTimerOnThePhonePage() {
         fake.call.value = CallState.Active("Alex Morgan", null, sinceMs = fake.now - 95_000)
         show(Page.PHONE)
-        compose.onNodeWithText("On call · 1:35").assertExists()
+        // The status and its timer are separate items (DESIGN-v3: no middle dot).
+        compose.onNodeWithText("On call").assertExists()
+        compose.onNodeWithText("1:35").assertExists()
         // Labelled, never colour alone (the page shows the call itself instead of the banner).
         compose.onNodeWithText("Hang up").assertExists()
         knob(UiAction.FocusNext, UiAction.Activate)
@@ -391,11 +396,15 @@ class UiInteractionTest {
         show(Page.SPOTIFY_SIGN_IN)
         compose.onNodeWithText("This car in Spotify Connect").assertExists()
         compose.onNodeWithText("Automatic").assertExists()
-        compose.onNodeWithText("Automobile · this car").assertExists()
+        compose.onNodeWithText("This car").assertExists() // the unit's own device, "CLA 180"
+        compose.onAllNodesWithText("Automobile").assertCountEquals(0)
         compose.onNodeWithText("MacBook Air").performClick()
         compose.waitForIdle()
         assertEquals(listOf<String?>("dev-mac"), fake.pinnedDevices)
-        compose.onNodeWithText("Computer · this car").assertExists() // shown at once, before the next refresh
+        // Shown at once, before the next refresh: the Mac is now this car and the unit's device shows its type again.
+        compose.onAllNodesWithText("This car").assertCountEquals(1)
+        compose.onNodeWithText("Automobile").assertExists()
+        compose.onAllNodesWithText("Computer").assertCountEquals(0)
         compose.onNodeWithText("Automatic").performClick()
         compose.waitForIdle()
         assertEquals(listOf<String?>("dev-mac", null), fake.pinnedDevices)

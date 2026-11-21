@@ -15,15 +15,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import app.clahome.core.ConnectDevice
 import app.clahome.core.DataUsage
@@ -41,18 +38,23 @@ import app.clahome.core.WazeStrategy
 import app.clahome.ui.BindKnobFocus
 import app.clahome.ui.LocalKnobFocus
 import app.clahome.ui.components.ClaCard
+import app.clahome.ui.components.ControlButton
+import app.clahome.ui.components.Figures
 import app.clahome.ui.components.NextTurnChip
 import app.clahome.ui.components.ProgressBar
 import app.clahome.ui.components.QrCode
+import app.clahome.ui.components.SegmentButton
 import app.clahome.ui.components.focusRing
 import app.clahome.ui.components.tap
 import app.clahome.ui.theme.Icon
 import app.clahome.ui.theme.Icons
 import app.clahome.ui.theme.LocalInk
+import app.clahome.ui.theme.Radius
 import app.clahome.ui.theme.Tokens
+import app.clahome.ui.theme.bodyStyle
 import app.clahome.ui.theme.px
-import app.clahome.ui.theme.sub
-import app.clahome.ui.theme.text
+import app.clahome.ui.theme.secondaryStyle
+import app.clahome.ui.theme.titleStyle
 
 internal class SettingsModel(
     val carHealth: SourceHealth,
@@ -116,7 +118,7 @@ private val ABOUT_W = Tokens.SCREEN_W - Tokens.PAD - ABOUT_X
 
 /** Relay state as the owner reads it, and its status colour. */
 internal fun relayText(s: RelayState): Pair<String, Color> = when (s) {
-    RelayState.DISABLED -> "Not set up in this build" to Tokens.Sub
+    RelayState.DISABLED -> "Not set up" to Tokens.Sub
     RelayState.CONNECTING -> "Connecting…" to Tokens.Warning
     RelayState.LISTENING -> "Listening for routes" to Tokens.Ok
     RelayState.OFFLINE -> "Offline, retrying" to Tokens.Warning
@@ -156,13 +158,16 @@ internal fun dataUsageText(u: DataUsage?): Pair<String, Color> {
     return text to color
 }
 
-/** The car data source line for diagnostics (E6): status, frame rate, age of the last frame, restarts. */
+/**
+ * The car data source line for diagnostics (E6): status, frame rate, age of the last frame, restarts, as a plain
+ * comma-separated phrase (DESIGN-v3: no middle dots).
+ */
 internal fun carDataText(h: SourceHealth, nowMs: Long): String = buildList {
     add("${h.source} ${h.status.name.lowercase()}")
     h.framesPerSecond?.let { add("%.1f frames/s".format(java.util.Locale.UK, it)) }
     add("last frame " + (h.lastFrameAtMs?.let { ago(nowMs, it) } ?: "never"))
     if (h.restarts > 0) add(if (h.restarts == 1) "1 restart" else "${h.restarts} restarts")
-}.joinToString(" · ")
+}.joinToString(", ")
 
 /** "just now", "5 min ago", "2 h ago". */
 internal fun ago(nowMs: Long, atMs: Long): String {
@@ -207,53 +212,55 @@ internal fun SettingsPage(rows: List<SettingsRow>, m: SettingsModel, a: Settings
         }
     }
     Box(Modifier.fillMaxSize()) {
-        ClaCard(Modifier.offset(Tokens.CONTENT_X.px, Tokens.PAD.px).size(SETTINGS_W.px, Tokens.USABLE_H.px), padding = 24) {
+        // The title sits level with the other cards' titles (top padding 32); the next-turn chip, when shown, hangs
+        // beside it.
+        ClaCard(Modifier.offset(Tokens.CONTENT_X.px, Tokens.PAD.px).size(SETTINGS_W.px, Tokens.USABLE_H.px), padding = 24, paddingTop = 32) {
             Column {
-                Row(Modifier.fillMaxWidth().height(88.px).padding(start = 8.px), verticalAlignment = Alignment.CenterVertically) {
-                    BasicText("Settings", style = text(30, FontWeight.SemiBold), modifier = Modifier.weight(1f))
+                Row(Modifier.fillMaxWidth().padding(start = 8.px)) {
+                    BasicText("Settings", style = titleStyle(), modifier = Modifier.weight(1f))
                     m.nextTurn?.let { NextTurnChip(it, maxWidth = 380) }
                 }
-                Spacer(Modifier.height(8.px))
+                Spacer(Modifier.height(12.px))
                 rows.forEachIndexed { i, r -> RowItem(r, focus.isFocused(i), r.enabled(m.moving)) }
             }
         }
         SendToCarCard(send, m.nowMs, focus.isFocused(rows.size), a, Modifier.offset(SEND_X.px, Tokens.PAD.px).size(SEND_W.px, Tokens.USABLE_H.px))
         ClaCard(Modifier.offset(ABOUT_X.px, Tokens.PAD.px).size(ABOUT_W.px, Tokens.USABLE_H.px)) {
             Column(Modifier.fillMaxSize()) {
-                BasicText("About and diagnostics", style = text(30, FontWeight.SemiBold))
-                Spacer(Modifier.height(16.px))
+                BasicText("About and diagnostics", style = titleStyle())
+                Spacer(Modifier.height(12.px))
                 Diag("Car data", carDataText(m.carHealth, m.nowMs))
                 m.stockProblem?.let { Diag("Stock service", it) }
                 Diag("CAN box", m.canboxVersion ?: "unknown")
                 Diag("Speed from", speedSourceText(m.speedSource))
-                Diag("Waze panel", "${m.waze.active?.let(::strategyLabel) ?: "starting"} (preferred ${strategyLabel(m.waze.preferred)})" + (m.waze.lastError?.let { " · $it" } ?: ""))
-                Diag("Visualizer", m.visualizer.name.lowercase())
+                Diag("Waze panel", "${m.waze.active?.let(::strategyLabel) ?: "starting"} (preferred ${strategyLabel(m.waze.preferred)})")
+                m.waze.lastError?.let { Diag("Waze error", it) }
+                Diag("Visualiser", m.visualizer.name.lowercase())
                 Diag("Spotify handoff", handoffText(m.handoff))
                 Diag("Version", m.versionName)
                 Spacer(Modifier.weight(1f))
                 SimData(m.dataUsage, focus.isFocused(rows.size + revealSlot), m.moving, a)
-                Spacer(Modifier.height(20.px))
-                BasicText(if (m.moving) "Waze panel strategy · when parked" else "Waze panel strategy", style = sub(22))
+                Spacer(Modifier.height(18.px))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    BasicText("Waze panel strategy", style = secondaryStyle())
+                    if (m.moving) {
+                        Spacer(Modifier.width(16.px))
+                        Icon(Icons.Lock, 22, Tokens.Sub)
+                        Spacer(Modifier.width(8.px))
+                        BasicText("When parked", style = secondaryStyle())
+                    }
+                }
                 Spacer(Modifier.height(12.px))
                 Row(horizontalArrangement = Arrangement.spacedBy(16.px)) {
                     strategies.forEachIndexed { i, s ->
-                        val active = m.waze.preferred == s
-                        Box(
-                            Modifier
-                                .focusRing(focus.isFocused(strategyBase + i), 24)
-                                .height(80.px)
-                                .weight(1f)
-                                .background(if (active) LocalInk.current.metal else SolidColor(Tokens.Button), RoundedCornerShape(24.px))
-                                .tap(enabled = !m.moving) { a.onWazeStrategy(s) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            val color = when {
-                                active -> Tokens.OnMetal
-                                m.moving -> Tokens.Sub
-                                else -> LocalInk.current.primary
-                            }
-                            BasicText(strategyLabel(s), style = text(22, FontWeight.SemiBold, color = color))
-                        }
+                        // The chosen strategy: the selected surface, not metal (DESIGN-v3).
+                        SegmentButton(
+                            strategyLabel(s),
+                            selected = m.waze.preferred == s,
+                            modifier = Modifier.weight(1f),
+                            focused = focus.isFocused(strategyBase + i),
+                            enabled = !m.moving,
+                        ) { a.onWazeStrategy(s) }
                     }
                 }
             }
@@ -267,23 +274,13 @@ private fun SimData(u: DataUsage?, focused: Boolean, moving: Boolean, a: Setting
     val (text, color) = dataUsageText(u)
     Row(Modifier.fillMaxWidth().height(80.px), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            BasicText("SIM data this month", style = sub(22))
+            BasicText("SIM data this month", style = secondaryStyle())
             Spacer(Modifier.height(4.px))
-            BasicText(text, style = text(24, FontWeight.SemiBold, color = if (u == null) Tokens.Sub else color), maxLines = 1)
+            Figures(text, bodyStyle(bold = true, color = if (u == null) Tokens.Sub else color))
         }
         if (u != null) {
-            Box(
-                Modifier
-                    .focusRing(focused, 24)
-                    .height(80.px)
-                    .width(200.px)
-                    .background(Tokens.Button, RoundedCornerShape(24.px))
-                    .tap(enabled = !moving) { a.setDataLimit(nextDataLimit(u.limitBytes)) },
-                contentAlignment = Alignment.Center,
-            ) {
-                val label = u.limitBytes?.let { "Limit ${formatBytes(it)}" } ?: "No limit"
-                BasicText(label, style = text(22, FontWeight.SemiBold, color = if (moving) Tokens.Sub else LocalInk.current.primary))
-            }
+            val label = u.limitBytes?.let { "Limit ${formatBytes(it)}" } ?: "No limit"
+            ControlButton(label, Modifier.width(200.px), focused = focused, enabled = !moving) { a.setDataLimit(nextDataLimit(u.limitBytes)) }
         }
     }
     val fraction = u?.fraction
@@ -298,24 +295,20 @@ private fun SendToCarCard(m: SendToCarModel, nowMs: Long, focused: Boolean, a: S
     val ink = LocalInk.current
     ClaCard(modifier) {
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.Start) {
-            BasicText("Send to CLA", style = text(30, FontWeight.SemiBold))
+            BasicText("Send to CLA", style = titleStyle())
             Spacer(Modifier.height(16.px))
             val (label, color) = relayText(if (m.publishUrl == null) RelayState.DISABLED else m.status.state)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(12.px).background(color, CircleShape))
                 Spacer(Modifier.width(12.px))
-                BasicText(label, style = text(24), maxLines = 1)
-            }
-            Spacer(Modifier.height(8.px))
-            val detail = when {
-                m.publishUrl == null -> "Add the ntfy topic file and rebuild to turn it on (docs/SEND-TO-CAR.md)."
-                m.status.state == RelayState.OFFLINE && m.status.lastError != null -> redactTopic(m.status.lastError!!, m.publishUrl)
-                m.lastRoute != null -> "Last route ${ago(nowMs, m.lastRoute.receivedAtMs)} · ${m.lastRoute.label}"
-                m.status.lastMessageAtMs != null -> "Last message ${ago(nowMs, m.status.lastMessageAtMs!!)}"
-                else -> "Share a Waze link or a place on the iPhone"
+                BasicText(label, style = bodyStyle(), maxLines = 1)
             }
             // While the QR is up its setup steps need the room; the status line above stays.
-            if (!m.revealed || m.publishUrl == null) BasicText(detail, style = sub(22), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (!m.revealed || m.publishUrl == null) {
+                Spacer(Modifier.height(8.px))
+                val lines = sendToCarDetail(m, nowMs)
+                lines.forEach { BasicText(it, style = secondaryStyle(), maxLines = if (lines.size == 1) 3 else 1, overflow = TextOverflow.Ellipsis) }
+            }
             if (m.publishUrl == null) return@Column
             Spacer(Modifier.weight(1f))
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -326,53 +319,54 @@ private fun SendToCarCard(m: SendToCarModel, nowMs: Long, focused: Boolean, a: S
                         SmallPill("Hide", focused, a.hideSetupCode)
                     }
                 } else {
-                    Column(
-                        Modifier.size(280.px, 300.px).background(Tokens.Button, RoundedCornerShape(24.px)).padding(24.px),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
+                    // No box around it (DESIGN-v3): the code icon, the button and its hint, on the panel.
+                    Column(Modifier.width(300.px), horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(Icons.QrCode, 72, ink.silver.copy(alpha = if (m.moving) 0.4f else 0.8f))
                         Spacer(Modifier.height(24.px))
-                        Box(
-                            Modifier
-                                .focusRing(focused, 24)
-                                .fillMaxWidth()
-                                .height(80.px)
-                                .background(if (m.moving) SolidColor(Tokens.Button) else ink.metal, RoundedCornerShape(24.px))
-                                .tap(enabled = !m.moving, onClick = a.revealSetupCode),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            BasicText("Show setup code", style = text(24, FontWeight.SemiBold, color = if (m.moving) Tokens.Sub else Tokens.OnMetal))
-                        }
-                        Spacer(Modifier.height(16.px))
-                        BasicText(if (m.moving) "When parked" else "Hides after a minute", style = sub(20))
+                        ControlButton(
+                            "Show setup code",
+                            Modifier.fillMaxWidth(),
+                            icon = if (m.moving) Icons.Lock else null,
+                            focused = focused,
+                            enabled = !m.moving,
+                            onClick = a.revealSetupCode,
+                        )
+                        Spacer(Modifier.height(12.px))
+                        BasicText(if (m.moving) "When parked" else "Hides after a minute", style = secondaryStyle())
                     }
                 }
             }
-            Spacer(Modifier.height(16.px))
+            Spacer(Modifier.weight(1f))
             // The essential steps, so setup works without the guide. The URL itself is never shown as text.
-            SETUP_STEPS.forEach { BasicText(it, style = sub(20), maxLines = 2) }
-            Spacer(Modifier.height(6.px))
-            BasicText("Full guide: docs/SEND-TO-CAR.md", style = sub(20), maxLines = 1)
+            Column(verticalArrangement = Arrangement.spacedBy(6.px)) {
+                SETUP_STEPS.forEach { BasicText(it, style = secondaryStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            }
         }
     }
 }
 
-/** The iPhone Shortcut setup in three steps (docs/SEND-TO-CAR.md has the full guide). */
+/**
+ * The status detail under the relay state, one item per line (DESIGN-v3: no middle dots): what to do when it's off,
+ * the last error, or the last route and when it came.
+ */
+internal fun sendToCarDetail(m: SendToCarModel, nowMs: Long): List<String> = when {
+    m.publishUrl == null -> listOf("To turn it on, save the ntfy topic on the Mac and run deploy/install.sh. Steps: docs/SEND-TO-CAR.md")
+    m.status.state == RelayState.OFFLINE && m.status.lastError != null -> listOf(redactTopic(m.status.lastError, m.publishUrl))
+    m.lastRoute != null -> listOf("Last route ${ago(nowMs, m.lastRoute.receivedAtMs)}", m.lastRoute.label)
+    m.status.lastMessageAtMs != null -> listOf("Last message ${ago(nowMs, m.status.lastMessageAtMs)}")
+    else -> listOf("Share a Waze link or a place on the iPhone")
+}
+
+/** The iPhone Shortcut setup in three steps, one line each (docs/SEND-TO-CAR.md has the full guide). */
 internal val SETUP_STEPS = listOf(
-    "1. Scan, long-press the link, tap Copy.",
-    "2. Paste it in Get Contents of URL (POST).",
+    "1. Scan the code and copy the link.",
+    "2. Paste it in Get Contents of URL.",
     "3. Turn on Show in Share Sheet.",
 )
 
 @Composable
 private fun SmallPill(label: String, focused: Boolean, onClick: () -> Unit) {
-    Box(
-        Modifier.focusRing(focused, 24).height(80.px).width(160.px).background(Tokens.Button, RoundedCornerShape(24.px)).tap(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        BasicText(label, style = text(24, FontWeight.SemiBold))
-    }
+    ControlButton(label, Modifier.width(160.px), focused = focused, onClick = onClick)
 }
 
 internal fun strategyLabel(s: WazeStrategy) = when (s) {
@@ -403,29 +397,29 @@ internal fun reasonText(r: HandoffReason): String = when (r) {
     HandoffReason.SCREEN_ON -> "screen on"
 }
 
+/** One diagnostics line: a graphite label and its value, both secondary size, so the card holds them all. */
 @Composable
 private fun Diag(label: String, value: String) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 8.px)) {
-        BasicText(label, style = sub(22), modifier = Modifier.width(200.px))
-        BasicText(value, style = text(22), maxLines = 2, overflow = TextOverflow.Ellipsis)
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.px)) {
+        BasicText(label, style = secondaryStyle(), modifier = Modifier.width(196.px), maxLines = 1)
+        BasicText(value, style = secondaryStyle(color = LocalInk.current.primary), maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
+/** A settings row: a bare icon and two lines, like the Media sources (no tile behind the icon). */
 @Composable
 private fun RowItem(r: SettingsRow, focused: Boolean, enabled: Boolean) {
     val ink = LocalInk.current
     Row(
-        Modifier.focusRing(focused, 20).fillMaxWidth().height(96.px).tap(enabled = enabled, onClick = r.onClick).padding(horizontal = 8.px),
+        Modifier.focusRing(focused, Radius.CONTROL).fillMaxWidth().height(96.px).tap(enabled = enabled, onClick = r.onClick).padding(horizontal = 14.px),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(60.px).background(Tokens.Button, RoundedCornerShape(18.px)), contentAlignment = Alignment.Center) {
-            Icon(r.icon, 30, ink.silver.copy(alpha = if (enabled) 1f else 0.35f))
-        }
-        Spacer(Modifier.width(20.px))
+        Icon(r.icon, 34, ink.silver.copy(alpha = if (enabled) 1f else 0.4f))
+        Spacer(Modifier.width(16.px))
         Column(Modifier.weight(1f)) {
-            BasicText(r.label, style = text(24, FontWeight.SemiBold, color = if (enabled) ink.primary else Tokens.Sub))
+            BasicText(r.label, style = bodyStyle(bold = true, color = if (enabled) ink.primary else Tokens.Sub), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(4.px))
-            BasicText(if (enabled) r.subtitle else "When parked", style = sub(20), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            BasicText(if (enabled) r.subtitle else "When parked", style = secondaryStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (!enabled) Icon(Icons.Lock, 28, ink.silver)
     }
@@ -468,6 +462,14 @@ internal fun deviceRows(devices: List<ConnectDevice>): List<ConnectDevice?> {
     return listOf<ConnectDevice?>(null) + sorted.take(MAX_DEVICE_ROWS - 1)
 }
 
+/** A picker row's second line: what the device is, or that it's this car or the one playing. */
+internal fun deviceDetail(d: ConnectDevice?): String = when {
+    d == null -> "Finds this car by its name"
+    d.isThisUnit -> "This car"
+    d.isActive -> "Playing now"
+    else -> d.type
+}
+
 /** The list after the owner pins [id] (null = automatic), shown at once; the next refresh confirms it. */
 internal fun pinnedLocally(devices: List<ConnectDevice>, id: String?): List<ConnectDevice> =
     devices.map { d -> d.copy(isPinned = d.id == id, isThisUnit = if (id != null) d.id == id else d.isThisUnit) }
@@ -486,19 +488,19 @@ private fun ConnectPicker(m: SpotifyAccountModel, rows: List<ConnectDevice?>, fo
     ClaCard(modifier) {
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().height(80.px), verticalAlignment = Alignment.CenterVertically) {
-                BasicText("This car in Spotify Connect", style = text(26, FontWeight.SemiBold), modifier = Modifier.weight(1f), maxLines = 1)
+                BasicText("This car in Spotify Connect", style = titleStyle(), modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (!m.moving) SmallPill("Refresh", focusedAt(0), a.refreshDevices)
             }
             Spacer(Modifier.height(8.px))
             when {
-                m.moving -> BasicText("Choose when parked.", style = sub(22))
-                m.devices == null -> BasicText("Looking for devices…", style = sub(22))
+                m.moving -> BasicText("Choose when parked.", style = bodyStyle(color = Tokens.Sub))
+                m.devices == null -> BasicText("Looking for devices…", style = bodyStyle(color = Tokens.Sub))
                 else -> {
                     rows.forEachIndexed { i, d ->
                         val pinned = if (d == null) m.devices.none { it.isPinned } else d.isPinned
                         Row(
                             Modifier
-                                .focusRing(focusedAt(i + 1), 20)
+                                .focusRing(focusedAt(i + 1), Radius.CONTROL)
                                 .fillMaxWidth()
                                 .height(80.px)
                                 .tap { a.pinDevice(d?.id) }
@@ -510,20 +512,14 @@ private fun ConnectPicker(m: SpotifyAccountModel, rows: List<ConnectDevice?>, fo
                             }
                             Spacer(Modifier.width(12.px))
                             Column(Modifier.weight(1f)) {
-                                BasicText(d?.name ?: "Automatic", style = text(24, FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                val detail = when {
-                                    d == null -> "Find this unit by its name"
-                                    d.isThisUnit -> "${d.type} · this car"
-                                    d.isActive -> "${d.type} · playing"
-                                    else -> d.type
-                                }
-                                BasicText(detail, style = sub(20), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                BasicText(d?.name ?: "Automatic", style = bodyStyle(bold = true), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                BasicText(deviceDetail(d), style = secondaryStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
                     if (m.devices.isEmpty()) {
                         Spacer(Modifier.height(12.px))
-                        BasicText("No devices online. Open Spotify here or on the phone, then Refresh.", style = sub(22), maxLines = 2)
+                        BasicText("No devices online. Open Spotify here or on your iPhone, then tap Refresh.", style = secondaryStyle(), maxLines = 2)
                     }
                 }
             }
@@ -536,8 +532,8 @@ private fun ConnectPicker(m: SpotifyAccountModel, rows: List<ConnectDevice?>, fo
 internal fun SpotifyAccountPage(m: SpotifyAccountModel, a: SpotifyAccountActions) {
     val focus = LocalKnobFocus.current
     val buttons = buildList {
-        if (m.configured && !m.signedIn) add(Triple("Sign in", !m.moving, a.signIn))
-        if (m.signedIn) add(Triple("Continue from phone now", true, a.handoffNow))
+        if (m.configured && !m.signedIn) add(Triple("Sign in to Spotify", !m.moving, a.signIn))
+        if (m.signedIn) add(Triple("Continue from iPhone now", true, a.handoffNow))
         if (m.signedIn) add(Triple("Sign out", true, a.signOut))
     }
     // The device picker is for when parked (A12) and needs the account.
@@ -567,36 +563,26 @@ internal fun SpotifyAccountPage(m: SpotifyAccountModel, a: SpotifyAccountActions
                 Row(Modifier.fillMaxWidth().height(88.px), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Spotify, 56, Tokens.SpotifyGreen)
                     Spacer(Modifier.width(20.px))
-                    BasicText("Spotify account", style = text(34, FontWeight.SemiBold), modifier = Modifier.weight(1f))
+                    BasicText("Spotify account", style = titleStyle(), modifier = Modifier.weight(1f))
                     m.nextTurn?.let { NextTurnChip(it, maxWidth = 420) }
                 }
                 Spacer(Modifier.height(20.px))
                 val status = when {
-                    !m.configured -> "Spotify isn't set up in this build (no client id)."
+                    !m.configured -> "Spotify isn't set up in this build. Add the Spotify client ID on the Mac and rebuild."
                     !m.signedIn -> "Sign in once so music you play on your iPhone moves to the car when you get in."
                     else -> "Signed in. Handoff: ${handoffText(m.status)}"
                 }
-                BasicText(status, style = text(26), maxLines = 3)
+                BasicText(status, style = bodyStyle(), maxLines = 3)
                 if (m.moving && m.configured && !m.signedIn) {
                     Spacer(Modifier.height(12.px))
-                    BasicText("Sign in when parked (it needs the keyboard).", style = sub(22))
+                    BasicText("Sign in when parked: it needs the keyboard.", style = secondaryStyle())
                 }
                 Spacer(Modifier.weight(1f))
+                // Plain controls, none metal (DESIGN-v3: metal only on play and the active rail item).
                 Row(horizontalArrangement = Arrangement.spacedBy(24.px)) {
                     buttons.forEachIndexed { i, (label, enabled, onClick) ->
-                        val metal = i == 0 && enabled
-                        Box(
-                            Modifier
-                                .focusRing(focus.isFocused(i), 24)
-                                .height(88.px)
-                                .background(if (metal) LocalInk.current.metal else SolidColor(Tokens.Button), RoundedCornerShape(24.px))
-                                .tap(enabled, onClick = onClick)
-                                .padding(horizontal = 36.px),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            val color = if (metal) Tokens.OnMetal else if (enabled) LocalInk.current.primary else Tokens.Sub
-                            BasicText(label, style = text(26, FontWeight.SemiBold, color = color))
-                        }
+                        // Locked (sign-in while moving) shows the lock like the other locked primary actions.
+                        ControlButton(label, icon = if (enabled) null else Icons.Lock, height = 88, focused = focus.isFocused(i), enabled = enabled, onClick = onClick)
                     }
                 }
             }

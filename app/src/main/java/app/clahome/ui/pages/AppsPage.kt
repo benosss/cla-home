@@ -6,12 +6,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
@@ -24,7 +26,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import app.clahome.core.NextTurn
@@ -32,16 +33,18 @@ import app.clahome.ui.AppCatalog
 import app.clahome.ui.BindKnobFocus
 import app.clahome.ui.LocalKnobFocus
 import app.clahome.ui.components.ClaCard
+import app.clahome.ui.components.Figures
 import app.clahome.ui.components.focusRing
 import app.clahome.ui.components.maneuverIcon
 import app.clahome.ui.components.tap
 import app.clahome.ui.theme.Icon
 import app.clahome.ui.theme.Icons
 import app.clahome.ui.theme.LocalInk
+import app.clahome.ui.theme.Radius
 import app.clahome.ui.theme.Tokens
+import app.clahome.ui.theme.bodyStyle
 import app.clahome.ui.theme.px
-import app.clahome.ui.theme.sub
-import app.clahome.ui.theme.text
+import app.clahome.ui.theme.secondaryStyle
 
 internal class AppTile(
     val label: String,
@@ -134,7 +137,7 @@ internal fun AppsPage(all: List<AppTile>, moving: Boolean) {
 @Composable
 private fun Tile(t: AppTile, enabled: Boolean, locked: Boolean, focused: Boolean, modifier: Modifier) {
     val ink = LocalInk.current
-    Box(modifier.focusRing(focused, 28).tap(enabled, onClick = t.onClick)) {
+    Box(modifier.focusRing(focused, Radius.PANEL).tap(enabled, onClick = t.onClick)) {
         ClaCard(Modifier.fillMaxSize(), padding = 20) {
             Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                 val alpha = if (enabled) 1f else 0.35f
@@ -147,31 +150,37 @@ private fun Tile(t: AppTile, enabled: Boolean, locked: Boolean, focused: Boolean
                 }
                 Spacer(Modifier.height(16.px))
                 if (turn != null) {
-                    // Still labelled, so the driver finds Waze while it navigates (B17); the turn goes underneath.
-                    BasicText(t.label, style = text(24, FontWeight.SemiBold))
-                    Spacer(Modifier.height(4.px))
-                    val line = listOfNotNull(turn.distanceLabel, turn.street?.takeIf { it.isNotBlank() }).joinToString(" · ")
-                    BasicText(line, style = sub(22), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    // Still labelled, so the driver finds Waze while it navigates (B17); the turn goes underneath as
+                    // two items, the distance and the street, side by side.
+                    BasicText(t.label, style = bodyStyle(bold = true))
+                    Spacer(Modifier.height(6.px))
+                    Row {
+                        Figures(turn.distanceLabel, bodyStyle(bold = true), Modifier.alignByBaseline())
+                        turn.street?.takeIf { it.isNotBlank() }?.let { street ->
+                            Spacer(Modifier.width(12.px))
+                            BasicText(street, style = secondaryStyle(), modifier = Modifier.alignByBaseline(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                 } else {
                     BasicText(
                         t.label,
-                        style = text(24, FontWeight.SemiBold, color = if (enabled) ink.primary else Tokens.Sub).copy(textAlign = TextAlign.Center),
+                        style = bodyStyle(bold = true, color = if (enabled) ink.primary else Tokens.Sub, align = TextAlign.Center),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     val hint = when {
                         !t.available -> t.hint
-                        locked -> "Available when parked"
+                        locked -> "When parked"
                         else -> null
                     }
                     if (hint != null) {
                         Spacer(Modifier.height(6.px))
-                        BasicText(hint, style = sub(20), maxLines = 1)
+                        BasicText(hint, style = secondaryStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
             if (locked) {
-                Box(Modifier.align(Alignment.TopEnd).size(56.px).background(Tokens.Button, RoundedCornerShape(18.px)), contentAlignment = Alignment.Center) {
+                Box(Modifier.align(Alignment.TopEnd).size(56.px).background(Tokens.Button, RoundedCornerShape(Radius.CONTROL.px)), contentAlignment = Alignment.Center) {
                     Icon(Icons.Lock, 28, ink.silver)
                 }
             }

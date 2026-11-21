@@ -163,6 +163,19 @@ class ScreenshotTest {
         capture("home_warning_dismissed")
     }
 
+    @Test
+    fun homeLongText() {
+        // Fits at 1920x720 (DESIGN-v3 quality floor): long names end in an ellipsis inside their column.
+        fake.mediaState.value = fake.mediaState.value!!.copy(
+            title = "The Long and Winding Road (Remastered 2009 Version)",
+            artist = "Sir George Martin and the Abbey Road Session Orchestra",
+        )
+        (fake.connectivity.state as kotlinx.coroutines.flow.MutableStateFlow).value = Samples.connectivity.copy(phoneName = "Alexandra's iPhone 15 Pro Max")
+        (fake.weather.state as kotlinx.coroutines.flow.MutableStateFlow).value = Samples.weather.copy(label = "Thunderstorm with heavy hail")
+        fake.withCar(Samples.carParked.copy(outsideTempC = -12.5f, rangeKm = 1024, avgSpeedKmh = 108, tripTimeMin = 754, doors = Doors(rearRight = true)))
+        shoot("home_long_text")
+    }
+
     // ---- Pages ----
 
     @Test
@@ -170,6 +183,27 @@ class ScreenshotTest {
         fake.turn.value = turn
         fake.mediaState.value = fake.mediaState.value!!.copy(shuffle = false, repeat = RepeatMode.OFF, liked = true)
         shoot("media", Page.MEDIA)
+    }
+
+    @Test
+    fun mediaLongText() {
+        // A two-line title, long artist and album, long queue rows: everything ellipsises inside its card.
+        fake.turn.value = NextTurn(Maneuver.SLIGHT_LEFT, "1.2 km", "Upper Thames Street and Victoria Embankment", 0)
+        fake.mediaState.value = fake.mediaState.value!!.copy(
+            title = "The Long and Winding Road (Remastered 2009 Version)",
+            artist = "Sir George Martin and the Abbey Road Session Orchestra",
+            album = "Let It Be... Naked (Fly on the Wall Bonus Disc Edition)",
+            shuffle = true,
+            repeat = RepeatMode.ONE,
+            liked = false,
+            durationMs = 3_725_000L,
+            queue = listOf(
+                // One item with artwork: the thumbnail column shows, with a placeholder for the item without.
+                QueueItem("Strawberry Fields Forever (2015 Stereo Mix)", "The Beatles and George Martin", art = oceanArt()),
+                QueueItem("Northbound", "Tidewater"),
+            ),
+        )
+        shoot("media_long_text", Page.MEDIA)
     }
 
     @Test
