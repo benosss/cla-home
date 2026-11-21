@@ -9,8 +9,18 @@
 # - Answers the read-only queries like the head unit (Android 9, root, stock launcher present).
 # - Emulates CLA Home's device-protected `files/` dir in $FAKE_ADB_DIR/device/: the stdin of `cat > …` lands there,
 #   so a test can check what went through stdin.
-# Environment: FAKE_ADB_OWNER (default 10057:10057; empty = CLA Home not installed), FAKE_ADB_FEATURES (default
-# shell_v2,cmd,stat_v2).
+# Environment:
+#   FAKE_ADB_OWNER       uid:gid of CLA Home's data dir (default 10057:10057; empty = CLA Home not installed)
+#   FAKE_ADB_FEATURES    adbd features (default shell_v2,cmd,stat_v2)
+#   FAKE_ADB_INSTALL     CLA Home on the unit: none | system (default) | update (a /data update of the /system app)
+#   FAKE_ADB_SYSTEM_VC   versionCode of the /system copy (default 1010); FAKE_ADB_DATA_VC of the /data update (1020)
+#   FAKE_ADB_SETUP_CODE  what the service dump says about the setup QR: hidden (default) | possible | revealed
+#   FAKE_ADB_NO_DUMP=1   the service dump prints nothing (CarCoreService not running)
+#   FAKE_ADB_CRASHES     FATAL EXCEPTION blocks for app.clahome in the log (default 1)
+#   FAKE_ADB_PRIVAPP_XML=missing  the unit has no privapp whitelist for CLA Home
+#   FAKE_ADB_PERM_SOURCE where protection levels can be read: both (default) | pm (`dumpsys package permissions` prints
+#                        nothing) | none (`pm list permissions -f` also crashes, like on the unit)
+# Every answer is canned: the log, the dumps and the props hold FAKE data only.
 set -euo pipefail
 
 dir="${FAKE_ADB_DIR:?FAKE_ADB_DIR must be set}"
@@ -28,8 +38,144 @@ case "${1:-}" in
   get-state) echo device; exit 0 ;;
   features) echo "${FAKE_ADB_FEATURES-shell_v2,cmd,stat_v2}"; exit 0 ;;
   shell) shift ;;
-  *) exit 0 ;; # root, wait-for-device, remount, push, pull, reboot: nothing to do
+  exec-out)
+    # screencap -p: a few PNG-looking bytes.
+    if [[ "${2:-}" == "screencap" ]]; then printf '\x89PNG\r\n\x1a\nfake-screen'; fi
+    exit 0 ;;
+  pull)
+    # Backups: an empty placeholder where the real file would land.
+    if [[ -n "${3:-}" ]]; then : > "$3"; fi
+    exit 0 ;;
+  *) exit 0 ;; # root, wait-for-device, remount, push, install, reboot: nothing to do
 esac
+
+install_state="${FAKE_ADB_INSTALL:-system}"
+system_vc="${FAKE_ADB_SYSTEM_VC:-1010}"
+data_vc="${FAKE_ADB_DATA_VC:-1020}"
+deploy_dir="$(cd "$(dirname "$0")/.." && pwd)"
+
+# `dumpsys package app.clahome` as Android 9 prints it (trimmed to the parts the scripts read).
+package_dump() {
+  local perms=(READ_LOGS MEDIA_CONTENT_CONTROL ACTIVITY_EMBEDDING MANAGE_ACTIVITY_STACKS READ_NETWORK_USAGE_HISTORY)
+  echo "Activity Resolver Table:"
+  echo "  Non-Data Actions:"
+  echo "      android.intent.action.MAIN:"
+  echo "        2b1e0c3 app.clahome/.HomeActivity filter 5d0a1f2"
+  echo ""
+  [[ "$install_state" == "none" ]] && return 0
+  echo "Packages:"
+  echo "  Package [app.clahome] (8c1f2a4):"
+  echo "    userId=10057"
+  if [[ "$install_state" == "update" ]]; then
+    echo "    codePath=/data/app/app.clahome-Zm9vYmFyZmFrZQ=="
+    echo "    versionCode=$data_vc minSdk=28 targetSdk=28"
+    echo "    versionName=0.1.$((data_vc - 1000))-fake0000"
+    echo "    pkgFlags=[ SYSTEM HAS_CODE ALLOW_CLEAR_USER_DATA UPDATED_SYSTEM_APP ]"
+  else
+    echo "    codePath=/system/priv-app/ClaHome"
+    echo "    versionCode=$system_vc minSdk=28 targetSdk=28"
+    echo "    versionName=0.1.$((system_vc - 1000))-fake0000"
+    echo "    pkgFlags=[ SYSTEM HAS_CODE ALLOW_CLEAR_USER_DATA ]"
+  fi
+  echo "    privateFlags=[ PRIVATE_FLAG_ACTIVITIES_RESIZE_MODE_RESIZEABLE_VIA_SDK_VERSION PRIVILEGED ]"
+  echo "    requested permissions:"
+  for p in "${perms[@]}" INTERNET RECORD_AUDIO; do echo "      android.permission.$p"; done
+  echo "    install permissions:"
+  for p in "${perms[@]}" INTERNET; do echo "      android.permission.$p: granted=true"; done
+  echo "    User 0: ceDataInode=4242 installed=true hidden=false suspended=false stopped=false notLaunched=false enabled=0 instant=false virtual=false"
+  echo "      runtime permissions:"
+  echo "        android.permission.RECORD_AUDIO: granted=true"
+  if [[ "$install_state" == "update" ]]; then
+    echo ""
+    echo "Hidden system packages:"
+    echo "  Package [app.clahome] (1d2e3f4):"
+    echo "    userId=10057"
+    echo "    codePath=/system/priv-app/ClaHome"
+    echo "    versionCode=$system_vc minSdk=28 targetSdk=28"
+    echo "    pkgFlags=[ SYSTEM HAS_CODE ALLOW_CLEAR_USER_DATA ]"
+    echo "    privateFlags=[ PRIVATE_FLAG_ACTIVITIES_RESIZE_MODE_RESIZEABLE_VIA_SDK_VERSION PRIVILEGED ]"
+  fi
+  echo ""
+  echo "Dexopt state:"
+  echo "  [app.clahome]"
+  echo "    path: /system/priv-app/ClaHome/ClaHome.apk"
+  echo "      arm64: [status=speed] [reason=cmdline]"
+}
+
+# The service dump (system/diag/DiagnosticsDump.kt format), FAKE values.
+service_dump() {
+  [[ "${FAKE_ADB_NO_DUMP:-0}" == "1" ]] && return 0
+  cat <<DUMP
+CLA Home diagnostics v1 (no PII, no secrets)
+app.version: 0.1.20-fake0000 (1020)
+app.build: release
+app.install: system
+app.sdk: 28
+versions: waze=4.105.0.1 spotify=8.9.0 zlink=5.2.2 stock=2.0.5 webview=119.0.6045.193
+canbox.version: 2.31
+uptime.device: 0h 42m 00s
+uptime.process: 0h 40m 10s
+car.source: logcat ok
+car.fps: 3.1
+car.lastFrameAge: 0.4 s
+car.restarts: 0
+car.detail: CAN box 2.31 · 3.1 frames/s
+car.hasData: true
+car.stale: false
+car.frames: window 60 s, log covers 60 s, total 3.05/s, invalid 0, foreign 0
+car.frame.0x01: 0.45/s, last 1.1 s ago, n=27
+car.frame.0x35: 1.00/s, last 0.3 s ago, n=60
+car.frame.0x36: 0.40/s, last 2.0 s ago, n=24
+speed.source: CAN
+speed.kmh: 0
+speed.moving: false
+lockouts: off
+night: false
+power.standby: false
+home.visible: true
+home.page: HOME
+overlay.visible: -
+overlay.waiting: -
+overlay.suppressed: false
+waze.strategy: ACTIVITY_VIEW
+waze.preferred: ACTIVITY_VIEW
+waze.active: ACTIVITY_VIEW
+waze.lastError: -
+waze.event: ACTIVITY_VIEW is working
+nextTurn: none
+relay.state: LISTENING
+media.package: com.spotify.music
+media.playing: true
+visualizer: SYNTHETIC
+handoff: idle
+call: idle
+phone.connected: true
+connectivity: SIM internet=true
+crashGuard.count: 0
+crashGuard.safeMode: false
+stockService: ok
+setupCode: ${FAKE_ADB_SETUP_CODE:-hidden}
+DUMP
+}
+
+# logcat -d -v time -v uid: FAKE lines (no real names or numbers), including a crash of ours.
+log_dump() {
+  local i
+  echo "--------- beginning of main"
+  echo "11-21 09:29:10.000 D/driverlog_canbox( 1000: 2099): canboxParse:[2e360a3fff000000000000000081]"
+  echo "11-21 09:29:11.000 D/listenlogread( 1000: 2099): <<<onCarBaseInfo CarBaseInfo [iLeftFrontOpen=false]"
+  echo "11-21 09:29:12.000 I/WazeHost(10057: 4321): ACTIVITY_VIEW is working"
+  echo "11-21 09:29:13.000 I/ActivityManager( 1000: 900): Start proc 4321:app.clahome/u0a57 for activity app.clahome/.HomeActivity"
+  echo "11-21 09:29:14.000 I/ActivityManager( 1000: 900): Start proc 5555:com.example.other/u0a99 for service"
+  echo "11-21 09:29:15.000 D/SomeOtherApp(10099: 5555): unrelated line"
+  for ((i = 0; i < ${FAKE_ADB_CRASHES:-1}; i++)); do
+    echo "11-21 09:29:2$i.000 E/AndroidRuntime(10057: 4321): FATAL EXCEPTION: main"
+    echo "11-21 09:29:2$i.000 E/AndroidRuntime(10057: 4321): Process: app.clahome, PID: 4321"
+    echo "11-21 09:29:2$i.000 E/AndroidRuntime(10057: 4321): java.lang.IllegalStateException: fake"
+  done
+  echo "11-21 09:29:30.000 E/AndroidRuntime(10099: 5555): FATAL EXCEPTION: main"
+  echo "11-21 09:29:30.000 E/AndroidRuntime(10099: 5555): Process: com.example.other, PID: 5555"
+}
 
 cmd="$*"
 topic="$dev/ntfy_topic"
@@ -37,8 +183,66 @@ case "$cmd" in
   "getprop ro.build.version.sdk") echo 28 ;;
   "id -u") echo 0 ;;
   "pm path com.touchus.benchilauncher") echo "package:/system/app/BenzLauncher/BenzLauncher.apk" ;;
-  "pm path app.clahome") echo "package:/system/priv-app/ClaHome/ClaHome.apk" ;;
+  "pm path app.clahome")
+    case "$install_state" in
+      none) exit 1 ;;
+      update) echo "package:/data/app/app.clahome-Zm9vYmFyZmFrZQ==/base.apk" ;;
+      *) echo "package:/system/priv-app/ClaHome/ClaHome.apk" ;;
+    esac ;;
+  "getprop ro.board.platform" | "getprop ro.hardware") echo mt6771 ;;
+  "getprop ro.debuggable") echo 1 ;;
+  "getprop ro.build.fingerprint") echo "alps/full_k71v1_64_bsp/k71v1_64_bsp:9/PPR1.180610.011/1600000000:userdebug/test-keys" ;;
+  getprop)
+    echo "[persist.sys.timezone]: [Asia/Kuala_Lumpur]"
+    echo "[ro.build.fingerprint]: [alps/full_k71v1_64_bsp/k71v1_64_bsp:9/PPR1.180610.011/1600000000:userdebug/test-keys]"
+    echo "[ro.build.type]: [userdebug]"
+    echo "[ro.build.version.sdk]: [28]" ;;
   getprop*) echo fake ;;
+  "wm size") echo "Physical size: 1920x720" ;;
+  "date +%s") echo 1795200000 ;;
+  "date -d @"*) echo "11-21 09:20:00.000" ;;
+  uptime) echo " 09:30:00 up 0:42,  0 users,  load average: 1.00, 1.10, 1.20" ;;
+  "dumpsys package app.clahome") package_dump ;;
+  "[ -d /system/priv-app/ClaHome ] && echo yes")
+    if [[ "$install_state" == "none" ]]; then exit 1; else echo yes; fi ;;
+  "cat /system/etc/permissions/privapp-permissions-clahome.xml")
+    if [[ "${FAKE_ADB_PRIVAPP_XML:-}" == "missing" ]]; then exit 1; else cat "$deploy_dir/privapp-permissions-clahome.xml"; fi ;;
+  "dumpsys activity service app.clahome/.system.CarCoreService"*) service_dump ;;
+  "dumpsys activity services com.touchus.benchilauncher") echo "  * ServiceRecord{5a1b2c3 u0 com.touchus.benchilauncher/.MainService}" ;;
+  "dumpsys activity services app.clahome")
+    [[ "$install_state" == "none" ]] || echo "  * ServiceRecord{6b2c3d4 u0 app.clahome/.system.CarCoreService}" ;;
+  "dumpsys activity activities")
+    echo "Display #0 (activities from top to bottom):"
+    echo "  Stack #12: type=standard mode=fullscreen"
+    echo "    * TaskRecord{7c3d4e5 #12 A=app.clahome U=0 StackId=12 sz=1}"
+    echo "      Intent { act=android.intent.action.MAIN cat=[android.intent.category.HOME] flg=0x10000000 cmp=app.clahome/.HomeActivity }"
+    echo "  Stack #14: type=standard mode=fullscreen"
+    echo "    * TaskRecord{8d4e5f6 #14 A=com.waze U=0 StackId=14 sz=1}"
+    echo "      Intent { act=android.intent.action.VIEW dat=waze://?ll=1.2345,103.4567&navigate=yes flg=0x10000000 cmp=com.waze/.FreeMapAppActivity }"
+    echo "  mResumedActivity: ActivityRecord{9e5f6a7 u0 app.clahome/.HomeActivity t12}" ;;
+  "dumpsys window displays") echo "Display: mDisplayId=0"; echo "  init=1920x720 240dpi cur=1920x720 app=1808x720 rng=720x648-1808x1808" ;;
+  "df -k /system /data")
+    echo "Filesystem      1K-blocks    Used Available Use% Mounted on"
+    echo "/dev/block/dm-0   3030800 2900000    130800  96% /system"
+    echo "/dev/block/dm-2 112000000 9000000 103000000   9% /data" ;;
+  "dumpsys gfxinfo app.clahome"*)
+    echo "Applications Graphics Acceleration Info:"
+    echo "** Graphics info for pid 4321 [app.clahome] **"
+    echo "Stats since: 123456789ns"
+    echo "Total frames rendered: 300"
+    echo "Janky frames: 12 (4.00%)"
+    echo "50th percentile: 8ms"
+    echo "90th percentile: 14ms"
+    echo "95th percentile: 18ms"
+    echo "99th percentile: 32ms"
+    if [[ "$cmd" == *framestats* ]]; then echo "---PROFILEDATA---"; echo "Flags,IntendedVsync,Vsync"; echo "---PROFILEDATA---"; fi ;;
+  "dumpsys meminfo app.clahome") echo "** MEMINFO in pid 4321 [app.clahome] **"; echo "           TOTAL    85000" ;;
+  "top -b -n 1 -m 15") echo "  PID USER         PR  NI VIRT  RES  SHR S[%CPU] %MEM     TIME+ ARGS"; echo " 4321 u0_a57       10 -10 4.1G 180M 120M S  6.0   2.2   1:02.00 app.clahome" ;;
+  "dumpsys notification")
+    echo "  Live notification listeners (1):"
+    echo "    app.clahome/app.clahome.system.WazeNotificationListener (user 0): ManagedServiceInfo[component=app.clahome/app.clahome.system.WazeNotificationListener,userid=0,isSystem=false]" ;;
+  "settings get secure enabled_notification_listeners") echo "app.clahome/app.clahome.system.WazeNotificationListener" ;;
+  "logcat -d"*) log_dump ;;
   "stat -c %u:%g /data/user_de/0/app.clahome")
     owner="${FAKE_ADB_OWNER-10057:10057}"
     if [[ -n "$owner" ]]; then echo "$owner"; else exit 1; fi ;;
@@ -57,7 +261,19 @@ case "$cmd" in
     if [[ -e "$topic" ]]; then echo yes; else exit 1; fi ;;
   "ls -Zd /data/user_de/0/app.clahome/files/ntfy_topic") echo "u:object_r:app_data_file:s0:c512,c768 /data/user_de/0/app.clahome/files/ntfy_topic" ;;
   "cmd package resolve-activity"*) echo "app.clahome/.HomeActivity" ;;
+  "dumpsys package permissions")
+    if [[ "${FAKE_ADB_PERM_SOURCE:-both}" == "both" ]]; then
+      echo "Permissions:"
+      for p in READ_LOGS MEDIA_CONTENT_CONTROL ACTIVITY_EMBEDDING MANAGE_ACTIVITY_STACKS READ_NETWORK_USAGE_HISTORY; do
+        printf '  Permission [android.permission.%s] (3e1f0a2):\n    sourcePackage=android\n    uid=1000 gids=null type=0 prot=signature|privileged\n' "$p"
+      done
+      printf '  Permission [android.permission.INTERNET] (4f2a1b3):\n    sourcePackage=android\n    uid=1000 gids=null type=0 prot=normal\n'
+    fi ;;
   "pm list permissions -f")
+    if [[ "${FAKE_ADB_PERM_SOURCE:-both}" == "none" ]]; then
+      echo "Exception occurred while executing: java.lang.NullPointerException" >&2
+      exit 255
+    fi
     for p in READ_LOGS MEDIA_CONTENT_CONTROL ACTIVITY_EMBEDDING MANAGE_ACTIVITY_STACKS READ_NETWORK_USAGE_HISTORY; do
       printf '+ permission:android.permission.%s\n  protectionLevel:signature|privileged\n' "$p"
     done

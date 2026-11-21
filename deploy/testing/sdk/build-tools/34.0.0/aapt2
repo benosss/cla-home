@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# TEST DOUBLE for deploy/*.sh: a fake `aapt2 dump badging|permissions` (DeployScriptsTest and dry-run rehearsals set
+# ANDROID_HOME=deploy/testing/sdk). The requested permissions are the privapp whitelist plus two normal ones, so the
+# boot-loop guard passes; FAKE_APK_VERSION_CODE (default 1030) is the APK's versionCode, FAKE_APK_PACKAGE its name.
+set -euo pipefail
+deploy="$(cd "$(dirname "$0")/../../../.." && pwd)"
+[[ "${1:-}" == "dump" ]] || { echo "fake aapt2: only 'dump badging|permissions' is supported" >&2; exit 2; }
+apk="${3:-}"
+[[ -f "$apk" ]] || { echo "ERROR: $apk not found" >&2; exit 1; }
+vc="${FAKE_APK_VERSION_CODE:-1030}"
+pkg="${FAKE_APK_PACKAGE:-app.clahome}"
+case "${2:-}" in
+  badging)
+    echo "package: name='$pkg' versionCode='$vc' versionName='0.1.$((vc - 1000))-fake0000' platformBuildVersionName='9' compileSdkVersion='34'"
+    echo "sdkVersion:'28'"
+    echo "targetSdkVersion:'28'" ;;
+  permissions)
+    echo "package: $pkg"
+    sed -n 's/.*<permission name="\([^"]*\)".*/uses-permission: name='"'"'\1'"'"'/p' "$deploy/privapp-permissions-clahome.xml"
+    echo "uses-permission: name='android.permission.INTERNET'"
+    echo "uses-permission: name='android.permission.RECORD_AUDIO'" ;;
+  *) echo "fake aapt2: unsupported dump ${2:-}" >&2; exit 2 ;;
+esac

@@ -8,7 +8,7 @@ The system side of each item is implemented and tested on `audit/system`.
 - **Status:** done (audit/ui): Settings "Send to CLA" card (status, last route, QR only after "Show setup code", parked, 60 s). The double feedback is resolved at the merge: `NtfySendToCarRelay` shows its toast only while Home is not in front; with Home in front the UI banner shows.
 - **What:** in Apps → Settings add a "Send to CLA" row/panel that shows:
   - the QR code of `graph.sendToCar.publishUrl()` (zxing is already a dependency), only when it is non-null;
-    when null show "Not set up" (topic missing from the build);
+    when null show "Not set up" (no topic provisioned on the unit: `deploy/provision-ntfy.sh`);
   - the status from `graph.sendToCar.status` (`RelayState`: LISTENING "Listening", CONNECTING "Connecting",
     OFFLINE "Offline" (+ `lastError` if any), PAUSED "Paused", DISABLED "Not set up");
   - a one-line hint: "Scan with the iPhone camera, then follow docs/SEND-TO-CAR.md".

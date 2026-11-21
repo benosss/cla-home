@@ -18,13 +18,18 @@
 #   1. Checks: ANDROID_SERIAL set, the APK is signed with the AOSP test platform key (SHA-1 27196e38…), the device
 #      is the rooted Android 9 unit, and every permission the APK requests that the DEVICE marks privileged is in
 #      the privapp whitelist (a missing entry makes an enforcing system_server crash at every boot, and adb here
-#      runs over Wi-Fi, which lives in system_server). Over Wi-Fi adb it asks you to confirm a non-Wi-Fi recovery path.
+#      runs over Wi-Fi, which lives in system_server). Stops if the unit holds a /data update of CLA Home (from
+#      deploy/update.sh) whose versionCode is >= this APK's: Android would keep that update over the new /system copy
+#      (use deploy/update.sh, or deploy/update.sh --revert). Over Wi-Fi adb it asks you to confirm a non-Wi-Fi
+#      recovery path.
 #   2. Backs up to deploy/backups/<time>-install/: HOME, package states (disabled, ZLink hidden), every setting
 #      it changes, the notification listeners, any previous CLA Home files, the stock launcher APK hash.
 #   3. Pushes the APK to /system/priv-app/ClaHome/ and the privapp-permissions XML to /system/etc/permissions/, and
 #      verifies both on the device (SHA-1) before anything else changes or the unit reboots.
 #   4. Unhides ZLink; optionally enables freeform / multi-display.
-#   5. Reboots so the package manager scans the new privileged app.
+#   5. Reboots so the package manager scans the new privileged app, then AOT-compiles it
+#      (cmd package compile -m speed -f app.clahome; skipped when it is already compiled with speed), so the first
+#      animations aren't interpreted (docs/MOTION.md). Undo: cmd package compile --reset (rollback.sh runs it).
 #   6. Provisions the "Send to CLA" ntfy topic with deploy/provision-ntfy.sh: from ~/.config/cla-home/ntfy_topic into
 #      CLA Home's device-protected storage, through adb's stdin, never printed (REQUIREMENTS C6; the topic is not in
 #      the APK). No topic file: skipped with a warning (Send to CLA stays off). A malformed one stops the install at
@@ -46,7 +51,7 @@ MULTIDISPLAY=0
 UNHIDE_ZLINK=1
 REBOOT=1
 
-usage() { sed -n '2,36p' "$0"; exit "${1:-0}"; }
+usage() { sed -n '2,41p' "$0"; exit "${1:-0}"; }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -85,6 +90,9 @@ info "Signer OK (platform key)"
 [[ -x "$BUILD_TOOLS/aapt2" ]] || die "aapt2 not found in $BUILD_TOOLS (needed to check the privapp whitelist against the APK)"
 requested="$("$BUILD_TOOLS/aapt2" dump permissions "$APK" | sed -n "s/^uses-permission: name='\([^']*\)'.*/\1/p" | sort -u)"
 [[ -n "$requested" ]] || die "aapt2 found no permissions in $APK (unexpected; refusing to guess)"
+APK_VC="$(apk_badging "$APK" versionCode)"
+[[ "$APK_VC" =~ ^[0-9]+$ ]] || die "Could not read the APK's versionCode (aapt2 dump badging $APK)"
+info "APK versionCode $APK_VC ($(apk_badging "$APK" versionName))"
 whitelisted="$(sed -n 's/.*<permission name="\([^"]*\)".*/\1/p' "$PRIVAPP_XML" | sort -u)"
 # The harmless direction: a stale entry grants nothing.
 while IFS= read -r perm; do
@@ -101,18 +109,10 @@ check_device
 # this ROM marks privileged must be whitelisted, whatever ro.control_privapp_permissions says today.
 step "Privileged permissions (boot-loop guard)"
 info "ro.control_privapp_permissions=$(q getprop ro.control_privapp_permissions | sed 's/^$/<unset>/')"
-# Read the levels from `dumpsys package permissions` first. `pm list permissions -f` crashes on this unit's ROM partway
-# through its output (NullPointerException in PackageManagerShellCommand.getResources for a permission whose package
-# has no ApplicationInfo, com.autonavi.amapauto; seen on the car 2026-11-21), so it is only the fallback.
-device_privileged="$( { q dumpsys package permissions || true; } | awk '
-  /^  Permission \[/ { name = $2; gsub(/[][]/, "", name); next }
-  /^    .* prot=/ { if (name != "" && $0 ~ /prot=[^ ]*privileged/) print name; name = "" }' | sort -u)"
-if [[ -z "$device_privileged" ]]; then
-  device_privileged="$( { q pm list permissions -f || true; } | awk '
-    /^\+ permission:/ { name = substr($0, index($0, ":") + 1); next }
-    /protectionLevel:/ { if (name != "" && $0 ~ /privileged/) print name; name = "" }' | sort -u)"
-fi
-[[ -n "$device_privileged" ]] || die "Could not read protection levels from the device (pm list permissions -f); refusing to install blind"
+# From `dumpsys package permissions`, falling back to `pm list permissions -f` (common.sh: the latter crashes on this
+# unit's ROM).
+device_privileged="$(device_privileged_permissions)"
+[[ -n "$device_privileged" ]] || die "Could not read protection levels from the device (dumpsys package permissions, pm list permissions -f); refusing to install blind"
 missing_privileged=""
 while IFS= read -r perm; do
   [[ -z "$perm" ]] && continue
@@ -123,6 +123,24 @@ done <<<"$requested"
 [[ -z "$missing_privileged" ]] ||
   die "The APK requests privileged permission(s) not in $PRIVAPP_XML: ${missing_privileged}(an enforcing ROM would boot-loop). Whitelist them and rebuild."
 info "Every privileged permission the APK requests is whitelisted"
+
+# A /data update (deploy/update.sh) wins over the /system copy unless the /system copy has the higher versionCode.
+step "Installed CLA Home (stale-update guard)"
+INSTALLED_DUMP="$(our_package_dump || true)"
+INSTALLED_STATE="$(pkg_state "$INSTALLED_DUMP")"
+INSTALLED_VC="$(pkg_field "$(pkg_block "$INSTALLED_DUMP" "Packages:")" versionCode)"
+case "$INSTALLED_STATE" in
+  none) info "CLA Home is not installed yet" ;;
+  system) info "CLA Home on /system, versionCode ${INSTALLED_VC:-?}" ;;
+  *)
+    if [[ "$INSTALLED_VC" =~ ^[0-9]+$ ]] && ((INSTALLED_VC >= APK_VC)); then
+      warn "The unit holds a /data update of CLA Home (versionCode $INSTALLED_VC) that is >= this APK ($APK_VC)."
+      warn "Android keeps that update over a /system copy that isn't newer, so this install would leave the old build running."
+      die "Stopped before changing anything. Install this build with: ANDROID_SERIAL=$ANDROID_SERIAL deploy/update.sh --apk $APK (or go back first with deploy/update.sh --revert)."
+    fi
+    info "A /data update (versionCode ${INSTALLED_VC:-?}) older than this APK: Android drops it at the reboot and runs the new /system copy"
+    ;;
+esac
 
 if [[ "$ANDROID_SERIAL" == *:* && $DRY_RUN -eq 0 ]]; then
   warn "adb runs over Wi-Fi. If system_server ever fails to boot, Wi-Fi (and this adb) go with it."
@@ -235,6 +253,13 @@ fi
 if [[ $DRY_RUN -eq 0 ]]; then
   q pm path "$OUR_PKG" | grep -q "$PRIVAPP_DIR" || die "$OUR_PKG is not installed from $PRIVAPP_DIR after the reboot (check logcat for PackageManager)"
   q dumpsys package "$OUR_PKG" | grep -q 'PRIVILEGED' || warn "$OUR_PKG is not flagged PRIVILEGED; privileged permissions will be missing"
+fi
+# AOT compile once the package is scanned (a new APK, or one not compiled with speed yet).
+if [[ $need_reboot -eq 1 ]] || ! q dumpsys package "$OUR_PKG" | grep -qF 'status=speed]'; then
+  info "AOT compile: cmd package compile -m speed -f $OUR_PKG (takes up to a minute)"
+  aot_compile
+else
+  info "Already AOT-compiled (speed)"
 fi
 
 # ---------------------------------------------------------------------------------------------------------
