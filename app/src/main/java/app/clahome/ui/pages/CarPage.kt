@@ -125,10 +125,10 @@ internal fun CarPage(car: CarState, warnings: List<OverlayEvent.Warning>, nextTu
 private fun BigButton(label: String, icon: ImageVector, modifier: Modifier, focused: Boolean, onClick: () -> Unit) {
     Row(
         modifier
+            .tap(onClick = onClick)
             .focusRing(focused, 24)
             .height(84.px)
-            .background(Tokens.Button, RoundedCornerShape(24.px))
-            .tap(onClick = onClick),
+            .background(Tokens.Button, RoundedCornerShape(24.px)),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {

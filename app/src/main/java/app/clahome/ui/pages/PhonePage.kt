@@ -112,11 +112,11 @@ internal fun PhonePage(m: PhoneModel, a: PhoneActions) {
                 Spacer(Modifier.weight(1f))
                 Row(
                     Modifier
+                        .tap(enabled = canOpen, onClick = a.openPhone)
                         .focusRing(focus.isFocused(openIndex), 28)
                         .fillMaxWidth()
                         .height(120.px)
-                        .background(if (canOpen) LocalInk.current.metal else SolidColor(Tokens.Button), RoundedCornerShape(28.px))
-                        .tap(enabled = canOpen, onClick = a.openPhone),
+                        .background(if (canOpen) LocalInk.current.metal else SolidColor(Tokens.Button), RoundedCornerShape(28.px)),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -188,7 +188,7 @@ private fun ActiveCall(m: PhoneModel, a: PhoneActions, buttons: List<String>) {
 @Composable
 private fun CallButton(label: String, icon: ImageVector, color: Color, focused: Boolean, onClick: () -> Unit) {
     Column(
-        Modifier.focusRing(focused, 28).size(110.px).background(color, RoundedCornerShape(28.px)).tap(onClick = onClick),
+        Modifier.tap(onClick = onClick).focusRing(focused, 28).size(110.px).background(color, RoundedCornerShape(28.px)),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -207,7 +207,7 @@ private fun CallRow(c: CallLogEntry, focused: Boolean, enabled: Boolean, onClick
         CallLogEntry.Direction.MISSED -> Icons.PhoneMissed to Tokens.Critical
     }
     Row(
-        Modifier.focusRing(focused, 20).fillMaxWidth().height(88.px).tap(enabled = enabled, onClick = onClick).padding(horizontal = 8.px),
+        Modifier.tap(enabled = enabled, onClick = onClick).focusRing(focused, 20).fillMaxWidth().height(88.px).padding(horizontal = 8.px),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, 32, color)

@@ -1,8 +1,6 @@
 package app.clahome.ui.components
 
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -55,6 +53,9 @@ import app.clahome.core.QuickToggleKind
 import app.clahome.core.QuickToggleState
 import app.clahome.core.QuickToggles
 import app.clahome.ui.home.connectionLabel
+import app.clahome.ui.motion.LocalMotion
+import app.clahome.ui.motion.Springs
+import app.clahome.ui.motion.Thresholds
 import app.clahome.ui.theme.Icon
 import app.clahome.ui.theme.Icons
 import app.clahome.ui.theme.LocalAnimate
@@ -137,9 +138,10 @@ fun QuickControlsStatusLine(connectivity: ConnectivityState, cardInset: IntOffse
                 if (binding == null) {
                     Modifier
                 } else {
+                    // An invisible touch area over the line (it draws nothing), so there is nothing to scale.
                     Modifier
                         .semantics { contentDescription = "Quick controls" }
-                        .tap { open = !open }
+                        .tap(pressFeedback = false) { open = !open }
                 },
             )
             if (open && binding != null) {
@@ -226,9 +228,9 @@ fun QuickControlsPanel(state: QuickControlsState, onToggle: (QuickToggleKind) ->
             BasicText("Quick controls", style = text(26, FontWeight.SemiBold), modifier = Modifier.weight(1f).padding(start = 8.px))
             Box(
                 Modifier
-                    .size(80.px)
                     .semantics { contentDescription = "Close quick controls" }
-                    .tap(onClick = onClose),
+                    .tap(onClick = onClose)
+                    .size(80.px),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(Icons.Close, 30, ink.silver)
@@ -247,14 +249,14 @@ private fun ToggleRow(s: QuickToggleState, onToggle: (QuickToggleKind) -> Unit) 
     val lit = s.on == true && s.enabled
     Row(
         Modifier
-            .fillMaxWidth()
-            .height(QuickControlsSpec.ROW_H.px)
-            .background(Tokens.Button, RoundedCornerShape(22.px))
             .semantics {
                 contentDescription = label
                 stateDescription = s.detail
             }
             .tap(enabled = s.enabled && !s.busy) { onToggle(s.kind) }
+            .fillMaxWidth()
+            .height(QuickControlsSpec.ROW_H.px)
+            .background(Tokens.Button, RoundedCornerShape(22.px))
             .padding(horizontal = 20.px),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -292,10 +294,10 @@ private fun Switch(on: Boolean, busy: Boolean, enabled: Boolean) {
         on -> 1f
         else -> 0f
     }
-    // Critically damped (no overshoot, also while moving, L4) and interruptible.
+    // A small toggle: the snappy token (critically damped while moving, L4), interruptible; tests snap.
     val position by animateFloatAsState(
         targetValue = target,
-        animationSpec = if (LocalAnimate.current) spring(dampingRatio = 1f, stiffness = Spring.StiffnessMediumLow) else spring(stiffness = Spring.StiffnessHigh),
+        animationSpec = LocalMotion.current.move(Springs.Snappy, Thresholds.PROGRESS),
         label = "switch",
     )
     val trackW = 88

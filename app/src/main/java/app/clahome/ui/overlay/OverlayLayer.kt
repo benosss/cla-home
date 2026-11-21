@@ -2,10 +2,6 @@ package app.clahome.ui.overlay
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -49,6 +45,7 @@ import app.clahome.ui.Format
 import app.clahome.ui.KnobFocus
 import app.clahome.ui.components.focusRing
 import app.clahome.ui.components.tap
+import app.clahome.ui.motion.LocalMotion
 import app.clahome.ui.theme.Icon
 import app.clahome.ui.theme.Icons
 import app.clahome.ui.theme.LocalInk
@@ -165,10 +162,12 @@ internal fun OverlayLayer(
     wazeOnScreen: Boolean = true,
 ) {
     val bannerX = OverlayGeometry.bannerX(wazeOnScreen)
+    val motion = LocalMotion.current
     AnimatedContent(
         targetState = event,
         contentKey = { it?.key },
-        transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(150)) },
+        // Alerts are legible within 150 ms, moving or parked (docs/MOTION.md "Driving rules").
+        transitionSpec = { motion.alertFadeThrough() },
         label = "overlay",
         modifier = Modifier.fillMaxSize(),
     ) { e ->
@@ -188,7 +187,7 @@ internal fun OverlayLayer(
         }
     }
     // Lowest priority ("everything else", G1.6): only while no overlay is up, so it never hides an alert.
-    AnimatedVisibility(visible = route != null && event == null, enter = fadeIn(tween(150)), exit = fadeOut(tween(150))) {
+    AnimatedVisibility(visible = route != null && event == null, enter = motion.alertFadeIn(), exit = motion.fadeOut()) {
         route?.let { RouteBanner(it, bannerX) }
     }
 }
@@ -202,8 +201,8 @@ internal fun callDimRight(wazeOnScreen: Boolean): Int = if (wazeOnScreen) Overla
 @Composable
 private fun CallCard(call: CallState, nowMs: State<Long>, a: OverlayActions, focus: KnobFocus, dimRight: Int) {
     val ink = LocalInk.current
-    // Dim (and swallow touches on) everything but the Waze panel.
-    Box(Modifier.size(dimRight.px, Tokens.SCREEN_H.px).background(Color(0x80000000)).tap { })
+    // Dim (and swallow touches on) everything but the Waze panel. A backdrop: it never scales when pressed.
+    Box(Modifier.size(dimRight.px, Tokens.SCREEN_H.px).background(Color(0x80000000)).tap(pressFeedback = false) { })
     val (name, number) = when (call) {
         is CallState.Ringing -> call.name to call.number
         is CallState.Dialing -> call.name to call.number
@@ -270,7 +269,7 @@ private fun ActiveCallBanner(call: CallState.Active, nowMs: State<Long>, a: Over
             CallLabel(call, nowMs)
         }
         Row(
-            Modifier.height(88.px).width(220.px).background(Tokens.Critical, RoundedCornerShape(24.px)).tap(onClick = a.hangUp),
+            Modifier.tap(onClick = a.hangUp).height(88.px).width(220.px).background(Tokens.Critical, RoundedCornerShape(24.px)),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -301,7 +300,7 @@ private fun CallLabel(call: CallState, nowMs: State<Long>) {
 internal fun CallAction(label: String, color: Color, icon: ImageVector, modifier: Modifier, focused: Boolean, onClick: () -> Unit) {
     val ink = LocalInk.current
     Row(
-        modifier.focusRing(focused, 28).height(110.px).background(color, RoundedCornerShape(28.px)).tap(onClick = onClick),
+        modifier.tap(onClick = onClick).focusRing(focused, 28).height(110.px).background(color, RoundedCornerShape(28.px)),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -388,7 +387,7 @@ private fun WarningBanner(e: OverlayEvent.Warning, x: Int, focused: Boolean, onD
         Spacer(Modifier.width(18.px))
         TitleAndDetail(e.title, e.detail, text(30, FontWeight.Bold), sub(24), Modifier.weight(1f))
         // The whole 80 × 80 end of the pill is the dismiss target (A8); the visible button sits inside it.
-        Box(Modifier.size(OverlayGeometry.BANNER_H.px).tap(onClick = onDismiss), contentAlignment = Alignment.Center) {
+        Box(Modifier.tap(onClick = onDismiss).size(OverlayGeometry.BANNER_H.px), contentAlignment = Alignment.Center) {
             Box(
                 Modifier.focusRing(focused, 28).size(56.px).background(Tokens.Button, CircleShape),
                 contentAlignment = Alignment.Center,

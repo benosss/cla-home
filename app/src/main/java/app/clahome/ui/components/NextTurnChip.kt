@@ -40,10 +40,10 @@ fun NextTurnChip(turn: NextTurn, modifier: Modifier = Modifier, maxWidth: Int = 
     val onClick = LocalNextTurnClick.current
     Row(
         modifier
+            .then(if (onClick != null) Modifier.semantics { contentDescription = "Show the map" }.tap(onClick = onClick) else Modifier)
             .widthIn(max = maxWidth.px)
             .height(88.px)
             .background(Tokens.Button, RoundedCornerShape(24.px))
-            .then(if (onClick != null) Modifier.semantics { contentDescription = "Show the map" }.tap(onClick = onClick) else Modifier)
             .padding(horizontal = 20.px),
         verticalAlignment = Alignment.CenterVertically,
     ) {
