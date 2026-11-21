@@ -23,7 +23,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import app.clahome.core.CameraView
 import app.clahome.core.CarState
 import app.clahome.core.Gear
 import app.clahome.core.NextTurn
@@ -54,12 +53,7 @@ import java.util.Locale
  * What the Car page can open: the car's original Audio 20 screen. This car has no accessible cameras (owner decision
  * 2026-11-21, REQUIREMENTS B2): the page offers no camera views; reverse stays the MCU's hardware layer.
  */
-internal class CarActions(val openOriginal: () -> Unit) {
-    /** The call site from before the camera views were removed; the camera action is no longer offered anywhere. */
-    @Deprecated("No cameras on this car (REQUIREMENTS B2)", ReplaceWith("CarActions(openOriginal)"))
-    @Suppress("UNUSED_PARAMETER")
-    constructor(openCamera: (CameraView) -> Unit, openOriginal: () -> Unit) : this(openOriginal)
-}
+internal class CarActions(val openOriginal: () -> Unit)
 
 private const val LEFT_W = 720
 private val RIGHT_X = Tokens.CONTENT_X + LEFT_W + Tokens.GAP

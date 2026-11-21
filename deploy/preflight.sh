@@ -14,7 +14,7 @@
 #           is newer than the installed one); the secret files exist (printed as True/False only, never read out,
 #           except the ntfy topic's format check, which prints ok/missing/invalid); the newest backup folder.
 #   Unit:   answers; Android 9 (SDK 28); looks like this unit (MT6771, 1920x720, test-keys, same fingerprint as the
-#           last install backup); adbd is root; shell_v2 (topic provisioning); the stock launcher is present, enabled
+#           last install backup); adbd is root; shell_v2 (info only: provision-ntfy.sh falls back to adb push); the stock launcher is present, enabled
 #           and its MainService runs; the current HOME; CLA Home's install state (none / system / system + data
 #           update) with versionCodes; free space on /system and /data.
 set -euo pipefail
@@ -127,7 +127,7 @@ else
     uid="$(qq id -u)"
     if [[ "$uid" == "0" ]]; then ok "adbd root" "yes"; else fa "adbd root" "id -u = '$uid' (the deploy scripts need root adbd)"; fi
     features="$(adb features 2>/dev/null | tr -d '\r\n' || true)"
-    if [[ ",$features," == *",shell_v2,"* ]]; then ok "adb shell_v2" "yes"; else wa "adb shell_v2" "missing (provision-ntfy.sh can't send the topic)"; fi
+    if [[ ",$features," == *",shell_v2,"* ]]; then ok "adb shell_v2" "yes"; else ok "adb shell_v2" "no (provision-ntfy.sh uses adb push instead)"; fi
 
     if q pm path "$STOCK_PKG" | grep -q '^package:'; then
       if q pm list packages -d | grep -qx "package:$STOCK_PKG"; then

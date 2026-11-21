@@ -201,9 +201,8 @@ object UiModule {
 }
 
 /**
- * UI-only state that outlives a page: the Send-to-CLA setup code. (A 360 camera view opened from the Car page is
- * tracked by the car area: its key policy turns knob Back/star into close360 while the view covers our screen,
- * so those keys never reach [handleKnob] then.)
+ * UI-only state that outlives a page: the Send-to-CLA setup code. (The Car page opens no camera views:
+ * REQUIREMENTS B2, no cameras on this car.)
  */
 @Stable
 internal class UiState {
@@ -309,7 +308,7 @@ private fun PageContent(graph: AppServices, page: Page, now: State<Long>, drivin
                 car,
                 warnings,
                 turn,
-                CarActions(openCamera = stock::open360, openOriginal = stock::openOriginalScreen),
+                CarActions(openOriginal = stock::openOriginalScreen),
             )
         }
         Page.APPS -> {

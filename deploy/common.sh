@@ -8,7 +8,7 @@
 #   - Idempotent: re-running converges on the same state.
 #   - No secrets on screen or on a command line. Only ntfy_topic_check reads a secret (the Send-to-CLA topic in
 #     ~/.config/cla-home/ntfy_topic), and it prints a status word, never the value. The topic reaches the unit
-#     only through adb's stdin (deploy/provision-ntfy.sh).
+#     only through adb's stdin or a mode-600 adb push, never argv (deploy/provision-ntfy.sh).
 
 # shellcheck disable=SC2034  # variables are used by the sourcing scripts
 

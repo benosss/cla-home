@@ -34,7 +34,7 @@
 #      (cmd package compile -m speed -f app.clahome; skipped when it is already compiled with speed), so the first
 #      animations aren't interpreted (docs/MOTION.md). Undo: cmd package compile --reset (rollback.sh runs it).
 #   6. Provisions the "Send to CLA" ntfy topic with deploy/provision-ntfy.sh: from ~/.config/cla-home/ntfy_topic into
-#      CLA Home's device-protected storage, through adb's stdin, never printed (REQUIREMENTS C6; the topic is not in
+#      CLA Home's device-protected storage, through adb's stdin or a mode-600 adb push, never on argv or printed (REQUIREMENTS C6; the topic is not in
 #      the APK). No topic file: skipped with a warning (Send to CLA stays off). A malformed one stops the install at
 #      step 1, before anything changes.
 #   7. Grants the runtime permissions, notification access (next-turn chip), clears CLA Home's crash-loop safe mode

@@ -40,10 +40,10 @@ import kotlin.math.sin
  * so the media area's colour clamp and the UI use the same numbers.
  */
 object BlobMotion {
-    /** REQUIREMENTS A3: the glow is at most 39 % opacity (owner decision 2026-11-21). */
+    /** REQUIREMENTS A3: the glow is at most 47 % opacity (0.39 parked, 0.47 from 126 km/h; owner decision 2026-11-21). */
     const val GLOW_MAX = MediaMotion.MAX_GLOW
 
-    /** REQUIREMENTS A11 / DESIGN: at night (low beam) the glow is capped at 15 %. */
+    /** REQUIREMENTS A11 / DESIGN: at night (low beam) the glow is 0.75 × day, so at most 35 %. */
     const val NIGHT_GLOW_MAX = MediaMotion.NIGHT_GLOW
 
     /** dp/dt = 0.375 × (1 + v/30) per second (the mock's 0.045 per 120 ms). */
@@ -53,7 +53,7 @@ object BlobMotion {
 
     /**
      * Blob 1 opacity. DESIGN's curve `min(0.6, 0.42 + v/700)` keeps its shape (livelier with speed, A4) but is
-     * rescaled so its ceiling is REQUIREMENTS A3's 39 %: 0.273 parked, 0.39 from about 126 km/h. Night caps it at 15 %.
+     * rescaled to REQUIREMENTS A3: 0.39 parked, 0.47 from about 126 km/h. Night is 0.75 × day (at most 0.35).
      */
     fun glow(speedKmh: Int, night: Boolean): Float = MediaMotion.glowAlpha(speedKmh.toFloat(), night)
 

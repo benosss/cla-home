@@ -63,7 +63,6 @@ import app.clahome.ui.components.Divider
 import app.clahome.ui.components.IconTile
 import app.clahome.ui.components.MetalCircle
 import app.clahome.ui.components.ProgressBar
-import app.clahome.ui.components.SignalBars
 import app.clahome.ui.components.VisualizerBars
 import app.clahome.ui.components.visualizerEnergy
 import app.clahome.ui.components.tap
@@ -207,12 +206,12 @@ private fun CarCard(car: CarState, status: CarStatus, modifier: Modifier) {
             // Stale values (E6) stay readable but dimmed; the pill says "No signal".
             Row(Modifier.then(if (car.stale) Modifier.alpha(STALE_ALPHA) else Modifier), verticalAlignment = Alignment.CenterVertically) {
                 CarOutline(car.doors, 62.px, 142.px)
-                Spacer(Modifier.width(32.px))
+                Spacer(Modifier.width(24.px))
                 Column(verticalArrangement = Arrangement.spacedBy(20.px)) {
                     Row {
                         // The odometer, since this car never reports range; a nonzero range takes the slot back (B6).
                         val distance = app.clahome.ui.pages.distanceStat(car)
-                        Stat(distance.label, distance.value, distance.unit, Modifier.width(132.px))
+                        Stat(distance.label, distance.value, distance.unit, Modifier.width(STAT_COL_W.px))
                         // This car's CAN box has no fuel field (B6, docs/car-data.md): the slot shows the average
                         // speed instead, unless a CAN box ever reports consumption.
                         val fuel = car.fuelL100
@@ -225,7 +224,7 @@ private fun CarCard(car: CarState, status: CarStatus, modifier: Modifier) {
                     }
                     Row {
                         // The driver's side (right, RHD) set point, or "Off" (B7).
-                        Stat("Climate", car.climate?.let { if (it.on) Format.temp(it.rightC) else "Off" }, null, Modifier.width(132.px))
+                        Stat("Climate", car.climate?.let { if (it.on) Format.temp(it.rightC) else "Off" }, null, Modifier.width(STAT_COL_W.px))
                         if (car.tpmsSupported) Stat("Tyres", if (lowTyre(car)) "Low" else "OK", null)
                         else Stat("Trip time", Format.hoursMinutes(car.tripTimeMin), null)
                     }
@@ -539,3 +538,6 @@ internal fun isBluetoothSource(pkg: String?): Boolean =
         pkg == Packages.BT_AUDIO || pkg == Packages.STOCK_LAUNCHER || pkg == "com.android.bluetooth" ||
             pkg.contains("bluetooth", ignoreCase = true)
         )
+
+/** The car card's first stat column: fits "70,129 km" (the odometer) with a clear gap before the second column. */
+private const val STAT_COL_W = 146

@@ -123,7 +123,7 @@ If a source and this file disagree, this file wins. Each item has an ID and an o
   5. Feedback: the climate card (4 s) and the volume bar (1.5 s).
   6. Everything else.
 - **G2** One overlay shows at a time. The others queue and come back in order.
-- **G3** Nothing except reverse covers the Waze panel or dims the map; the only exception is the slim volume bar (B8). Alerts (safety, warnings, "Route from iPhone") and the climate card are one compact pill at the top, centred in the part of the screen without the map: on Home between the rail and the Waze panel, on the other pages across the whole screen, above the Home clock's digits (owner decision, 2026-11-21: "centered on the screen but not in the way of anything important"). The call card and the volume bar keep their places.
+- **G3** Nothing except reverse covers the Waze panel or dims the map; the only exceptions are the slim volume bar (B8) and the panel's own two buttons, expand and search (owner request 2026-11-21: search opens Waze full screen, where its "Where to?" has room). Alerts (safety, warnings, "Route from iPhone") and the climate card are one compact pill at the top, centred in the part of the screen without the map: on Home between the rail and the Waze panel, on the other pages across the whole screen, above the Home clock's digits (owner decision, 2026-11-21: "centered on the screen but not in the way of anything important"). The call card and the volume bar keep their places.
 - **G4** After reverse, you're back on the exact page you were on. Music ducks (stock behaviour).
 
 ## H. System and deploy [system]

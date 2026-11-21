@@ -85,7 +85,9 @@ internal class SystemControlsImpl(private val graph: AppServices) : SystemContro
                     e.status == "CONNECTED" -> zlinkConnectedAtMs = now
                     e.status == "DISCONNECT" -> zlinkConnectedAtMs = null
                     ControlRules.isZlinkShown(e.status) &&
-                        ControlRules.isUnrequestedZlink(now, zlinkConnectedAtMs, lastCarPlayTapAtMs) -> {
+                        ControlRules.isUnrequestedZlink(now, zlinkConnectedAtMs, lastCarPlayTapAtMs) &&
+                        // A CarPlay the driver started from its tile may take longer than the tap grace to connect.
+                        !graph.carPlay.isUserSession() -> {
                         zlinkConnectedAtMs = null // Only the first auto-launch after a connect is sent back.
                         if (ControlRules.maySendBack(now, zlinkSentBackAtMs)) {
                             Log.i(TAG, "CarPlay came up on its own after the phone connected; back to Home")

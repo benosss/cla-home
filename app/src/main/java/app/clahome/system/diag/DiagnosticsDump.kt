@@ -169,7 +169,7 @@ object DiagnosticsDump {
         line("setupCode", s.setupCode.name.lowercase(Locale.ROOT))
     }
 
-    private const val MAX_WAZE_EVENTS = 6
+    private const val MAX_WAZE_EVENTS = 10
     private const val MAX_FREE = 160
 
     private val URL = Regex("""[A-Za-z][A-Za-z0-9+.-]*://\S*""")

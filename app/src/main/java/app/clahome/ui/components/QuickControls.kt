@@ -82,7 +82,8 @@ val LocalQuickControls = staticCompositionLocalOf<QuickControlsBinding?> { null 
 internal object QuickControlsSpec {
     /** Over the info column, ending in the music card's padding: never over the album art or Waze. */
     const val PANEL_W = 448
-    const val ROW_H = 104
+    /** Three rows fill the info column's full height (672 px), so the panel covers both cards cleanly. */
+    const val ROW_H = 176
     const val TOUCH_H = 96
 
     /** The panel closes after this long without a tap. */
@@ -188,7 +189,7 @@ private fun QuickControlsPopup(binding: QuickControlsBinding, cardInset: IntOffs
 }
 
 /**
- * The panel: three big controls (104 px rows), each showing its real state, greyed out with the reason when it
+ * The panel: three big controls (176 px rows, the full info-column height), each showing its real state, greyed out with the reason when it
  * can't be used. Wi-Fi and mobile data switch in place; the phone's Bluetooth opens the stock phone screen.
  */
 @Composable
