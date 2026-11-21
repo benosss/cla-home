@@ -284,6 +284,7 @@ private fun PageContent(graph: AppServices, page: Page, now: State<Long>, drivin
                 shuffle = graph.media::toggleShuffle,
                 repeat = graph.media::cycleRepeat,
                 like = graph.media::toggleLike,
+                skipToQueueItem = graph.media::skipToQueueItem,
             ),
         )
         Page.PHONE -> {

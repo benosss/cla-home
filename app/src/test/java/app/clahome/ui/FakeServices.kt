@@ -41,6 +41,7 @@ import app.clahome.core.InputRouter
 import app.clahome.core.InputSource
 import app.clahome.core.MediaRepository
 import app.clahome.core.MediaState
+import app.clahome.core.QueueItem
 import app.clahome.core.NextTurn
 import app.clahome.core.NextTurnSource
 import app.clahome.core.OverlayQueue
@@ -161,6 +162,9 @@ internal class FakeServices(context: Context) : AppServices {
         }
         override fun openApp(packageName: String) {
             mediaCommands += "open:$packageName"
+        }
+        override fun skipToQueueItem(item: QueueItem) {
+            mediaCommands += "skipTo:${item.id}"
         }
     }
     // A plausible spectrum: strong lows, a mid bump, falling highs (the screenshot shows real-looking bars).

@@ -1,5 +1,6 @@
 package app.clahome.car.decode
 
+import app.clahome.core.CarAudioSource
 import app.clahome.core.CarState
 import app.clahome.core.Doors
 import app.clahome.core.Gear
@@ -14,6 +15,7 @@ import app.clahome.core.Tpms
  * CAN box's original-view flag (0x12 / `onOriginalCarView`, repeated every few seconds) only counts when
  * it changes, so a repeated stale "original" can never re-hide the overlays after the layer went back to
  * ANDROID. When unsure we prefer "Android visible": a wrong "covered" would hide safety alerts.
+ * The same frame/line carries the car's audio source ([CarState.audioSource]), applied on every report.
  */
 class CarStateReducer(private val rawPreferenceMs: Long = 5_000L) {
 
@@ -95,9 +97,13 @@ class CarStateReducer(private val rawPreferenceMs: Long = 5_000L) {
             )
             is CanUpdate.Air -> s = s.copy(climate = update.climate)
             is CanUpdate.RadarUpdate -> s = s.copy(radar = s.radar.withLevels(update.rear, update.levels))
-            is CanUpdate.OriginalView -> if (update.original != lastRawView) {
-                lastRawView = update.original
-                viewOriginal = update.original
+            is CanUpdate.OriginalView -> {
+                if (update.original != lastRawView) {
+                    lastRawView = update.original
+                    viewOriginal = update.original
+                }
+                // The audio source counts on every frame (it isn't a safety signal); an unknown code clears it.
+                s = s.copy(audioSource = CarAudioSource.fromCode(update.sourceCode))
             }
             is CanUpdate.Version -> s = s.copy(canboxVersion = update.model.ifEmpty { null } ?: s.canboxVersion)
             is CanUpdate.CarClock -> carClock = update
@@ -130,9 +136,15 @@ class CarStateReducer(private val rawPreferenceMs: Long = 5_000L) {
                 )
             }
             is StockLogEvent.AirInfo -> if (!fresh(CanUpdate.Category.AIR, nowMs)) s = s.copy(climate = event.climate)
-            is StockLogEvent.OriginalView -> if (event.original != lastLogView) {
-                lastLogView = event.original
-                if (!fresh(CanUpdate.Category.VIEW, nowMs)) viewOriginal = event.original
+            is StockLogEvent.OriginalView -> {
+                if (event.original != lastLogView) {
+                    lastLogView = event.original
+                    if (!fresh(CanUpdate.Category.VIEW, nowMs)) viewOriginal = event.original
+                }
+                // Raw 0x12 frames win; the line names the source the same way (`source--RADIO`).
+                if (event.source != null && !fresh(CanUpdate.Category.VIEW, nowMs)) {
+                    s = s.copy(audioSource = CarAudioSource.fromLogName(event.source))
+                }
             }
             is StockLogEvent.Layer -> applyLayer(event.name)
             is StockLogEvent.CanboxInfo -> s = s.copy(canboxVersion = s.canboxVersion ?: event.model)
