@@ -373,19 +373,24 @@ class CarTestKitScriptsTest {
     // ---------------------------------------------------------------------------------------------------------
     // install.sh and rollback.sh additions
 
+    /** This unit keeps a /data update over a newer /system copy: install.sh goes on and installs the APK as the update. */
     @Test
-    fun installStopsOnAStaleDataUpdateBeforeChangingAnything() {
-        val r = run("install.sh", "--dry-run", "--apk", apk.path, env = mapOf("FAKE_ADB_INSTALL" to "update", "FAKE_ADB_DATA_VC" to "1030"))
-        assertNotEquals(0, r.exit)
-        assertTrue(r.output, r.output.contains("/data update of CLA Home (versionCode 1030) that is >= this APK (1030)"))
-        assertTrue(r.output.contains("deploy/update.sh"))
-        assertTrue(r.output.contains("update.sh --revert"))
-        assertFalse(r.output.contains("Backing up"))
-        assertReadOnly(r)
-
-        val older = run("install.sh", "--dry-run", "--apk", apk.path, env = mapOf("FAKE_ADB_INSTALL" to "update", "FAKE_ADB_DATA_VC" to "1020"))
-        assertEquals(older.output, 0, older.exit)
-        assertTrue(older.output.contains("Android drops it at the reboot"))
+    fun installPlansTheSameApkAsTheUpdateWhenTheUnitHoldsADataUpdate() {
+        for (dataVc in listOf("1030", "1020", "1040")) {
+            val r = run("install.sh", "--dry-run", "--apk", apk.path, env = mapOf("FAKE_ADB_INSTALL" to "update", "FAKE_ADB_DATA_VC" to dataVc))
+            assertEquals(r.output, 0, r.exit)
+            assertReadOnly(r)
+            assertTrue(r.output, r.output.contains("The unit holds a /data copy of CLA Home (versionCode $dataVc; this APK is 1030)"))
+            val reboot = r.output.indexOf("[dry-run] adb reboot")
+            val install = r.output.indexOf("[dry-run] adb install -r -d ${apk.path}")
+            val compile = r.output.indexOf("[dry-run] adb shell cmd package compile -m speed -f app.clahome")
+            val home = r.output.indexOf("[dry-run] adb shell am start -a android.intent.action.MAIN -c android.intent.category.HOME")
+            assertTrue(r.output, reboot in 0 until install && install < compile && compile < home)
+            assertTrue(r.output.contains("SYSTEM, UPDATED_SYSTEM_APP and PRIVILEGED"))
+        }
+        val systemOnly = run("install.sh", "--dry-run", "--apk", apk.path)
+        assertEquals(systemOnly.output, 0, systemOnly.exit)
+        assertFalse(systemOnly.output.contains("adb install"))
     }
 
     @Test

@@ -114,4 +114,55 @@ class WazeHostImplTest {
         assertEquals(1920 to 720, host.screenSize())
         assertEquals(240, host.densityDpi())
     }
+
+    /** Waze with a MainActivity as the package manager reports it (exported or not, its launch mode). */
+    private fun installWazeWithMain(exported: Boolean, launchMode: Int) {
+        installWaze()
+        shadowOf(app.packageManager).addOrUpdateActivity(
+            ActivityInfo().apply {
+                packageName = Packages.WAZE
+                name = WazeEntry.MAIN_ACTIVITY
+                this.exported = exported
+                this.launchMode = launchMode
+                enabled = true
+                applicationInfo = ApplicationInfo().apply { packageName = Packages.WAZE; enabled = true }
+            },
+        )
+    }
+
+    @Test
+    fun startsGoStraightToAnExportedSingleTaskMainActivityWithoutTheSplash() {
+        installWazeWithMain(exported = true, launchMode = ActivityInfo.LAUNCH_SINGLE_TASK)
+        val host = host()
+        val intent = host.launchIntent()!!
+        assertEquals(WazeEntry.MAIN_ACTIVITY, intent.component?.className)
+        assertTrue(intent.flags and Intent.FLAG_ACTIVITY_NEW_TASK != 0)
+        assertTrue(host.isDirectEntry(intent))
+        host.noteEntry()
+        host.noteEntry()
+        assertEquals("logged once", 1, host.diagnostics.value.log.count { it.endsWith("Waze entry: MainActivity, no splash") })
+
+        // Refused at runtime (Permission Denial): the launcher activity from then on, logged as a warning.
+        host.directEntryRefused("SecurityException")
+        val fallback = host.launchIntent()!!
+        assertEquals("${Packages.WAZE}.Main", fallback.component?.className)
+        assertTrue(ShadowLog.getLogsForTag("WazeHost").any { it.type == Log.WARN && it.msg.contains("MainActivity refused") })
+    }
+
+    @Test
+    fun aMainActivityThatIsNotExportedMeansTheLauncherActivity() {
+        installWazeWithMain(exported = false, launchMode = ActivityInfo.LAUNCH_SINGLE_TASK)
+        val host = host()
+        val intent = host.launchIntent()!!
+        assertEquals("${Packages.WAZE}.Main", intent.component?.className)
+        host.noteEntry()
+        assertTrue(host.diagnostics.value.log.last().endsWith("Waze entry: launcher activity (MainActivity not exported)"))
+    }
+
+    @Test
+    fun withoutAMainActivityItIsTheLauncherActivity() {
+        installWaze()
+        val intent = host().launchIntent()!!
+        assertEquals("${Packages.WAZE}.Main", intent.component?.className)
+    }
 }

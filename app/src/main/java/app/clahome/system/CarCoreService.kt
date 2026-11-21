@@ -75,8 +75,6 @@ class CarCoreService : LifecycleService() {
         watchStockLauncher()
         registerHandoffTriggers()
         ParkedOnlyGuard(graph).start(lifecycleScope)
-        // The stock menu popping up over our HOME right after a climate change, unasked (StockFrontGuard).
-        StockFrontGuard(graph).start(lifecycleScope)
         // Safety alerts and the volume pill over Waze / CarPlay full screen (G1, B8).
         overlayWindow = OutsideOverlayWindow(this, graph).also { it.start(lifecycleScope) }
     }

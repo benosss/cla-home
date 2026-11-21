@@ -37,21 +37,11 @@ internal class HomeActivityDelegateImpl(private val graph: AppServices) : HomeAc
     /**
      * A HOME re-press goes to the Home page, except the KEYCODE_HOME the stock launcher injects itself when it
      * opens one of its screens or starts its MainService: then the page stays where it was (REQUIREMENTS G4).
-     * [EXTRA_KEEP_PAGE] (our own StockFrontGuard bringing HOME back over a stock pop-up) also keeps the page. Any
-     * app could send that extra; all it can do is leave the page as it is.
      */
     override fun onNewIntent(activity: ComponentActivity, intent: Intent) {
         if (!intent.hasCategory(Intent.CATEGORY_HOME)) return
         if ((graph.stockLauncher as? StockHooks)?.isInjectedHomeExpected() == true) return
-        if (keepsPage(intent)) return
         graph.navigator.navigate(Page.HOME)
-    }
-
-    /** A malformed extras bundle (untrusted sender) reads as "no". */
-    private fun keepsPage(intent: Intent): Boolean = try {
-        intent.getBooleanExtra(EXTRA_KEEP_PAGE, false)
-    } catch (e: RuntimeException) {
-        false
     }
 
     override fun dispatchKeyEvent(activity: ComponentActivity, event: KeyEvent): Boolean {
@@ -76,9 +66,6 @@ internal class HomeActivityDelegateImpl(private val graph: AppServices) : HomeAc
     }
 
     companion object {
-        /** Boolean extra on a HOME intent: come to the front without switching to the Home page. */
-        const val EXTRA_KEEP_PAGE = "app.clahome.extra.KEEP_PAGE"
-
         private val DUPLICATED_KEYS = setOf(
             KeyEvent.KEYCODE_DPAD_UP,
             KeyEvent.KEYCODE_DPAD_DOWN,

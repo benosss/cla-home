@@ -1,6 +1,10 @@
 package app.clahome.media
 
 import android.media.session.PlaybackState
+import app.clahome.core.MediaColors
+import app.clahome.core.MediaState
+import app.clahome.core.Packages
+import app.clahome.media.bt.BtAudioState
 
 /** What the picker needs to know about one media session, most recently active first (as the system lists them). */
 data class SessionSnapshot<K>(val key: K, val playbackState: Int?, val hasTrack: Boolean)
@@ -46,30 +50,72 @@ enum class MediaSourceKind { SESSION, BLUETOOTH, NONE }
 
 /**
  * Chooses between the picked Android session and Bluetooth audio (REQUIREMENTS D1/D5, B10). Pure, unit-tested.
- * Whatever is playing wins (the session first: it holds Android's audio focus, so it is what you hear). With
- * nothing playing, the one that played most recently stays; a source that never played this trip loses to one
- * that did, and the session wins a tie (it has art and controls).
+ *
+ * 1. A session that is playing wins: it holds Android's audio focus, so it is what you hear.
+ * 2. Otherwise Bluetooth that is playing, with or without track info. The phone's module doesn't always send the
+ *    track (seen on the car: an iPhone playing over the unit's phone Bluetooth, `MB` / `MU3` frames but never an `MI`
+ *    one), and a paused session on the unit must not keep the card from what the driver is hearing.
+ * 3. With nothing playing, the source that played most recently stays (pausing from the card never flips it to the
+ *    other source). Bluetooth counts while it is connected and has a track or played since the app started; a
+ *    source that never played loses to one that did, and the session wins a tie (it has art and controls).
  */
 object SourceArbiter {
     fun choose(
         sessionHasTrack: Boolean,
         sessionPlaying: Boolean,
         sessionLastPlayingAtMs: Long?,
+        btConnected: Boolean,
         btHasTrack: Boolean,
         btPlaying: Boolean,
         btLastPlayingAtMs: Long?,
     ): MediaSourceKind {
         if (sessionHasTrack && sessionPlaying) return MediaSourceKind.SESSION
-        if (btHasTrack && btPlaying) return MediaSourceKind.BLUETOOTH
-        if (sessionHasTrack && btHasTrack) {
+        if (btConnected && btPlaying) return MediaSourceKind.BLUETOOTH
+        val btShown = btConnected && (btHasTrack || btLastPlayingAtMs != null)
+        if (sessionHasTrack && btShown) {
             val s = sessionLastPlayingAtMs ?: Long.MIN_VALUE
             val b = btLastPlayingAtMs ?: Long.MIN_VALUE
             return if (b > s) MediaSourceKind.BLUETOOTH else MediaSourceKind.SESSION
         }
         return when {
             sessionHasTrack -> MediaSourceKind.SESSION
-            btHasTrack -> MediaSourceKind.BLUETOOTH
+            btShown -> MediaSourceKind.BLUETOOTH
             else -> MediaSourceKind.NONE
         }
     }
+
+    fun choose(sessionHasTrack: Boolean, sessionPlaying: Boolean, sessionLastPlayingAtMs: Long?, bt: BtAudioState): MediaSourceKind =
+        choose(sessionHasTrack, sessionPlaying, sessionLastPlayingAtMs, bt.connected, bt.hasTrack, bt.playing, bt.lastPlayingAtMs)
+}
+
+/**
+ * The phone's Bluetooth audio as the music card shows it: track and artist when the module sends them (`MI`), and
+ * until then "iPhone" over "Bluetooth audio · Playing" (or "Paused"), so the card and its play/pause/skip work from
+ * the first `MB`. No art and no position: the module reports neither.
+ */
+internal fun bluetoothMedia(b: BtAudioState, nowMs: Long): MediaState {
+    val title = b.title?.takeIf { it.isNotBlank() }
+    return MediaState(
+        appPackage = Packages.BT_AUDIO,
+        appLabel = BtCardText.LABEL,
+        title = title ?: BtCardText.DEVICE,
+        artist = if (title != null) b.artist else "${BtCardText.AUDIO} · ${if (b.playing) BtCardText.PLAYING else BtCardText.PAUSED}",
+        album = null,
+        art = null,
+        durationMs = 0L,
+        positionMs = 0L,
+        positionUpdatedAtMs = nowMs,
+        isPlaying = b.playing,
+        playbackSpeed = 0f,
+        colors = MediaColors.Neutral,
+    )
+}
+
+/** Fixed texts of the Bluetooth card (the module's device name is never shown: it can carry the owner's name). */
+internal object BtCardText {
+    const val LABEL = "Bluetooth"
+    const val DEVICE = "iPhone"
+    const val AUDIO = "Bluetooth audio"
+    const val PLAYING = "Playing"
+    const val PAUSED = "Paused"
 }

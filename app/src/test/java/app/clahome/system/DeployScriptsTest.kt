@@ -334,4 +334,94 @@ class DeployScriptsTest {
         // The rollback never copies the topic into its backup.
         assertFalse(dry.argv.any { it.firstOrNull() == "pull" && it.any { a -> a.contains("ntfy_topic") } })
     }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // install.sh over a /data update (seen on the car: the 1028 update stayed active over a 1039 /system copy).
+
+    /**
+     * A full (not dry) install.sh run against the fake adb, from a scratch copy of deploy/ so its backups never land in
+     * the repo. The fake emulates the pushes, the reboot's package scan and `adb install`.
+     */
+    private fun realInstall(vararg env: Pair<String, String>): Run {
+        val copy = File(tmp.root, "repo/deploy")
+        if (!copy.exists()) {
+            deploy.copyRecursively(copy)
+            copy.walk().filter { it.isFile && (it.parentFile.name == "testing" || it.parentFile.name == "34.0.0") }
+                .forEach { it.setExecutable(true) }
+        }
+        val apk = File(tmp.root, "ClaHome-release.apk").apply { if (!exists()) writeText("fake apk for tests") }
+        val pb = ProcessBuilder(listOf("bash", File(copy, "install.sh").path, "--yes", "--apk", apk.path)).redirectErrorStream(true)
+        pb.environment().apply {
+            put("HOME", home.path)
+            put("FAKE_ADB_DIR", adbDir.path)
+            put("ANDROID_HOME", File(copy, "testing/sdk").path)
+            put("PATH", File(copy, "testing").path + File.pathSeparator + (System.getenv("PATH") ?: "/usr/bin:/bin"))
+            put("ANDROID_SERIAL", "10.0.0.2:5555")
+            putAll(env)
+        }
+        val p = pb.start()
+        p.outputStream.close()
+        val output = p.inputStream.bufferedReader().readText()
+        assertTrue("install.sh timed out", p.waitFor(120, TimeUnit.SECONDS))
+        val log = File(adbDir, "argv.log")
+        val argv = if (log.isFile) log.readLines().map { it.split('\u001f').dropLast(1) } else emptyList()
+        return Run(p.exitValue(), output, argv)
+    }
+
+    private val installApkPath: String get() = File(tmp.root, "ClaHome-release.apk").path
+
+    @Test
+    fun installKeepsGoingOverAStaleDataUpdateAndInstallsTheSameApkAsTheUpdate() {
+        val r = realInstall("FAKE_ADB_INSTALL" to "update", "FAKE_ADB_DATA_VC" to "1028", "FAKE_APK_VERSION_CODE" to "1039")
+        assertEquals(r.output, 0, r.exit)
+        assertTrue(r.output, r.output.contains("The unit holds a /data copy of CLA Home (versionCode 1028; this APK is 1039)"))
+        assertTrue(r.output, r.output.contains("A /data update (versionCode 1028) is still the active CLA Home"))
+        assertTrue(r.output, r.output.contains("versionCode 1039, SYSTEM + UPDATED_SYSTEM_APP + PRIVILEGED, privileged permissions granted"))
+        // Order: pushed to /system, rebooted, then the same APK as the update, then compile, grants and HOME (steps 6-8).
+        val calls = r.argv.map { it.joinToString(" ") }
+        val push = calls.indexOf("push $installApkPath /system/priv-app/ClaHome/ClaHome.apk")
+        val reboot = calls.indexOf("reboot")
+        val install = calls.indexOf("install -r -d $installApkPath")
+        val compile = calls.indexOf("shell cmd package compile -m speed -f app.clahome")
+        val grant = calls.indexOfFirst { it.startsWith("shell pm grant app.clahome ") }
+        val home = calls.indexOf("shell am start -a android.intent.action.MAIN -c android.intent.category.HOME")
+        assertTrue(calls.joinToString("\n"), push in 0 until reboot && reboot < install && install < compile && compile < grant && grant < home)
+        assertTrue(r.output.contains("8/8 Verify"))
+        assertTrue(r.output.contains("Done. Backup: "))
+
+        // A second run: /system and the update already hold this APK; nothing is installed again.
+        File(adbDir, "argv.log").delete()
+        val again = realInstall("FAKE_ADB_INSTALL" to "update", "FAKE_ADB_DATA_VC" to "1028", "FAKE_APK_VERSION_CODE" to "1039")
+        assertEquals(again.output, 0, again.exit)
+        assertTrue(again.output, again.output.contains("Active: a /data update that is already this APK"))
+        assertFalse(again.argv.any { it.firstOrNull() == "install" || it.firstOrNull() == "reboot" })
+    }
+
+    @Test
+    fun installWithoutAStaleUpdateInstallsNoUpdate() {
+        // Stock Android 9 behaviour: the reboot drops the older update; the /system copy runs.
+        val dropped = realInstall(
+            "FAKE_ADB_INSTALL" to "update", "FAKE_ADB_DATA_VC" to "1028", "FAKE_APK_VERSION_CODE" to "1039",
+            "FAKE_ADB_DROPS_STALE_UPDATE" to "1",
+        )
+        assertEquals(dropped.output, 0, dropped.exit)
+        assertTrue(dropped.output, dropped.output.contains("Active: the /system copy (/system/priv-app/ClaHome/ClaHome.apk)"))
+        assertFalse(dropped.argv.any { it.firstOrNull() == "install" })
+
+        File(adbDir, "argv.log").delete()
+        File(adbDir, "device").deleteRecursively()
+        val fresh = realInstall("FAKE_ADB_INSTALL" to "none")
+        assertEquals(fresh.output, 0, fresh.exit)
+        assertTrue(fresh.output.contains("CLA Home is not installed yet"))
+        assertFalse(fresh.argv.any { it.firstOrNull() == "install" })
+    }
+
+    @Test
+    fun aFailedUpdateInstallStopsBeforeTheGrantsAndHome() {
+        val r = realInstall("FAKE_ADB_INSTALL" to "update", "FAKE_ADB_DATA_VC" to "1028", "FAKE_APK_VERSION_CODE" to "1039", "FAKE_ADB_INSTALL_FAIL" to "1")
+        assertNotEquals(0, r.exit)
+        assertTrue(r.output, r.output.contains("adb install failed: adb: failed to install $installApkPath: Failure [INSTALL_FAILED_FAKE]"))
+        assertFalse(r.output.contains("6/8"))
+        assertFalse(r.argv.any { it.joinToString(" ").startsWith("shell pm grant") })
+    }
 }

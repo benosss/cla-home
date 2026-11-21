@@ -18,6 +18,14 @@
 #   FAKE_ADB_PLACE_FAIL=1 provision-ntfy.sh's device command (push path) fails: no PLACED, its trap removes the copy
 #   FAKE_ADB_INSTALL     CLA Home on the unit: none | system (default) | update (a /data update of the /system app)
 #   FAKE_ADB_SYSTEM_VC   versionCode of the /system copy (default 1010); FAKE_ADB_DATA_VC of the /data update (1020)
+#   FAKE_ADB_INSTALL_FAIL=1  `adb install` fails (Failure [INSTALL_FAILED_FAKE])
+#   FAKE_ADB_DROPS_STALE_UPDATE=1  the reboot drops a /data update older than a newly pushed /system APK (stock Android
+#                        9). Default: it keeps the update, like the head unit (1028 stayed active over a 1039 /system copy).
+# A real (non --dry-run) install is emulated so install.sh can run end to end: `adb push` of a /system file stores a
+# copy in $FAKE_ADB_DIR/device/fs/ (its SHA-1 then answers `[ -f … ] && sha1sum …`); `adb reboot` makes a pushed
+# /system/priv-app/ClaHome/ClaHome.apk the /system copy (versionCode FAKE_APK_VERSION_CODE, default 1030, as the fake
+# aapt2); `adb install -r -d <apk>` makes it the /data update. That state lives in device/pkg/ and overrides the
+# FAKE_ADB_INSTALL / _VC variables for the rest of the test.
 #   FAKE_ADB_SETUP_CODE  what the service dump says about the setup QR: hidden (default) | possible | revealed
 #   FAKE_ADB_NO_DUMP=1   the service dump prints nothing (CarCoreService not running)
 #   FAKE_ADB_CRASHES     FATAL EXCEPTION blocks for app.clahome in the log (default 1)
@@ -39,6 +47,18 @@ mkdir -p "$dev"
 
 sha1_of() { if command -v sha1sum > /dev/null 2>&1; then sha1sum < "$1"; else shasum -a 1 < "$1"; fi | awk '{print $1}'; }
 
+# CLA Home's package state: what an emulated push/reboot/install left in device/pkg/, else the FAKE_ADB_* variables.
+fs="$dev/fs"
+pkg_dir="$dev/pkg"
+pkg_get() { if [[ -f "$pkg_dir/$1" ]]; then cat "$pkg_dir/$1"; else echo "$2"; fi; }
+pkg_set() { mkdir -p "$pkg_dir"; echo "$2" > "$pkg_dir/$1"; }
+install_state="$(pkg_get state "${FAKE_ADB_INSTALL:-system}")"
+system_vc="$(pkg_get system_vc "${FAKE_ADB_SYSTEM_VC:-1010}")"
+data_vc="$(pkg_get data_vc "${FAKE_ADB_DATA_VC:-1020}")"
+apk_vc="${FAKE_APK_VERSION_CODE:-1030}"
+DATA_APK="/data/app/app.clahome-Zm9vYmFyZmFrZQ==/base.apk"
+SYSTEM_APK="/system/priv-app/ClaHome/ClaHome.apk"
+
 case "${1:-}" in
   connect) echo "connected to ${2:-}"; exit 0 ;;
   get-state) echo device; exit 0 ;;
@@ -54,18 +74,45 @@ case "${1:-}" in
     exit 0 ;;
   push)
     if [[ "${FAKE_ADB_PUSH_FAIL:-0}" == "1" ]]; then echo "adb: error: failed to copy" >&2; exit 1; fi
-    # provision-ntfy.sh's push path; other pushes (the APK, the privapp XML) change nothing here.
+    # provision-ntfy.sh's push path.
     if [[ "${3:-}" == /data/local/tmp/* && -f "${2:-}" ]]; then
       mkdir -p "$dev/localtmp"
       cp "$2" "$dev/localtmp/$(basename "$3")"
+    elif [[ "${3:-}" == /system/* && -f "${2:-}" ]]; then
+      # install.sh's APK and XML pushes: kept so their SHA-1 can be checked, and the reboot can scan the APK.
+      mkdir -p "$fs$(dirname "$3")"
+      cp "$2" "$fs$3"
     fi
     exit 0 ;;
-  *) exit 0 ;; # root, wait-for-device, remount, install, reboot: nothing to do
+  reboot)
+    # The package scan: a pushed /system APK becomes the /system copy. This unit keeps a /data update over it.
+    if [[ -f "$fs$SYSTEM_APK" ]]; then
+      pkg_set system_vc "$apk_vc"
+      if [[ "$install_state" == "none" ]]; then
+        pkg_set state system
+      elif [[ "$install_state" == "update" && "${FAKE_ADB_DROPS_STALE_UPDATE:-0}" == "1" ]] && ((data_vc < apk_vc)); then
+        pkg_set state system
+      fi
+    fi
+    exit 0 ;;
+  install)
+    # adb install -r -d <apk>: an update of the /system app.
+    apk_file="${*: -1}"
+    if [[ "${FAKE_ADB_INSTALL_FAIL:-0}" == "1" || ! -f "$apk_file" ]]; then
+      echo "Performing Streamed Install"
+      echo "adb: failed to install $apk_file: Failure [INSTALL_FAILED_FAKE]"
+      exit 1
+    fi
+    mkdir -p "$fs$(dirname "$DATA_APK")"
+    cp "$apk_file" "$fs$DATA_APK"
+    pkg_set state update
+    pkg_set data_vc "$apk_vc"
+    echo "Performing Streamed Install"
+    echo "Success"
+    exit 0 ;;
+  *) exit 0 ;; # root, wait-for-device, remount: nothing to do
 esac
 
-install_state="${FAKE_ADB_INSTALL:-system}"
-system_vc="${FAKE_ADB_SYSTEM_VC:-1010}"
-data_vc="${FAKE_ADB_DATA_VC:-1020}"
 deploy_dir="$(cd "$(dirname "$0")/.." && pwd)"
 
 # `dumpsys package app.clahome` as Android 9 prints it (trimmed to the parts the scripts read).
@@ -200,11 +247,12 @@ case "$cmd" in
   "pm path app.clahome")
     case "$install_state" in
       none) exit 1 ;;
-      update) echo "package:/data/app/app.clahome-Zm9vYmFyZmFrZQ==/base.apk" ;;
-      *) echo "package:/system/priv-app/ClaHome/ClaHome.apk" ;;
+      update) echo "package:$DATA_APK" ;;
+      *) echo "package:$SYSTEM_APK" ;;
     esac ;;
   "getprop ro.board.platform" | "getprop ro.hardware") echo mt6771 ;;
   "getprop ro.debuggable") echo 1 ;;
+  "getprop sys.boot_completed") echo 1 ;;
   "getprop ro.build.fingerprint") echo "alps/full_k71v1_64_bsp/k71v1_64_bsp:9/PPR1.180610.011/1600000000:userdebug/test-keys" ;;
   getprop)
     echo "[persist.sys.timezone]: [Asia/Kuala_Lumpur]"
@@ -287,6 +335,11 @@ case "$cmd" in
     if [[ -f "$topic" ]] && LC_ALL=C tr -d '\r\n' < "$topic" | LC_ALL=C grep -Eqx '[A-Za-z0-9_-]{24,64}'; then echo OK; else echo FAIL; fi ;;
   "[ -f '/data/user_de/0/app.clahome/files/ntfy_topic' ] && sha1sum"*)
     if [[ -f "$topic" ]]; then echo "$(sha1_of "$topic")  /data/user_de/0/app.clahome/files/ntfy_topic"; else exit 1; fi ;;
+  "[ -f '/"*"' ] && sha1sum '/"*"'")
+    # device_sha1 of a file an emulated push or install left (none: no output, like a missing file).
+    path="${cmd#\[ -f \'}"
+    path="${path%%\'*}"
+    if [[ -f "$fs$path" ]]; then echo "$(sha1_of "$fs$path")  $path"; fi ;;
   "[ -e /data/user_de/0/app.clahome/files/ntfy_topic ] && echo FAIL || echo OK")
     if [[ -e "$topic" ]]; then echo FAIL; else echo OK; fi ;;
   "[ -e /data/user_de/0/app.clahome/files/ntfy_topic ] && echo yes")
