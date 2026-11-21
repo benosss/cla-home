@@ -50,34 +50,31 @@ import app.clahome.ui.theme.sub
 import app.clahome.ui.theme.text
 import java.util.Locale
 
-internal class CarActions(val openCamera: (CameraView) -> Unit, val openOriginal: () -> Unit)
+/**
+ * What the Car page can open: the car's original Audio 20 screen. This car has no accessible cameras (owner decision
+ * 2026-11-21, REQUIREMENTS B2): the page offers no camera views; reverse stays the MCU's hardware layer.
+ */
+internal class CarActions(val openOriginal: () -> Unit) {
+    /** The call site from before the camera views were removed; the camera action is no longer offered anywhere. */
+    @Deprecated("No cameras on this car (REQUIREMENTS B2)", ReplaceWith("CarActions(openOriginal)"))
+    @Suppress("UNUSED_PARAMETER")
+    constructor(openCamera: (CameraView) -> Unit, openOriginal: () -> Unit) : this(openOriginal)
+}
 
 private const val LEFT_W = 720
 private val RIGHT_X = Tokens.CONTENT_X + LEFT_W + Tokens.GAP
 private val RIGHT_W = Tokens.SCREEN_W - Tokens.PAD - RIGHT_X
 private const val HALF_H = 324
 
-/** The four camera views offered next to the big Cameras button, in on-screen order. */
-internal val CAMERA_VIEWS = listOf(CameraView.FRONT, CameraView.LEFT, CameraView.RIGHT, CameraView.REAR)
-
-internal fun cameraLabel(v: CameraView) = when (v) {
-    CameraView.DEFAULT -> "Cameras"
-    CameraView.FRONT -> "Front"
-    CameraView.LEFT -> "Left"
-    CameraView.RIGHT -> "Right"
-    CameraView.REAR -> "Rear"
-}
-
 /**
  * Car page (DESIGN "Car page"): the car from above with doors, boot, bonnet and parking sensors; what is open
- * or needs attention; the camera views and the car's original screen; the trip and status cards.
- * Knob order: the four camera views, then Cameras and Original screen.
+ * or needs attention; the car's original screen; the trip and status cards.
+ * Knob order: Original screen (the only action).
  */
 @Composable
 internal fun CarPage(car: CarState, warnings: List<OverlayEvent.Warning>, nextTurn: NextTurn?, a: CarActions) {
     val focus = LocalKnobFocus.current
-    val actions = CAMERA_VIEWS.map { v -> { a.openCamera(v) } } + listOf({ a.openCamera(CameraView.DEFAULT) }, a.openOriginal)
-    BindKnobFocus(actions.size) { actions[it]() }
+    BindKnobFocus(1) { a.openOriginal() }
 
     Box(Modifier.fillMaxSize()) {
         ClaCard(Modifier.offset(Tokens.CONTENT_X.px, Tokens.PAD.px).size(LEFT_W.px, Tokens.USABLE_H.px)) {
@@ -116,19 +113,10 @@ internal fun CarPage(car: CarState, warnings: List<OverlayEvent.Warning>, nextTu
                                 style = sub(22),
                             )
                         }
-                        Spacer(Modifier.weight(1f))
-                        BasicText("Camera views", style = sub(22))
-                        Spacer(Modifier.height(12.px))
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.px)) {
-                            CAMERA_VIEWS.forEachIndexed { i, v -> SmallButton(cameraLabel(v), focus.isFocused(i)) { a.openCamera(v) } }
-                        }
                     }
                 }
                 Spacer(Modifier.height(24.px))
-                Row(horizontalArrangement = Arrangement.spacedBy(24.px)) {
-                    BigButton("Cameras", Icons.Camera, Modifier.weight(1f), focus.isFocused(CAMERA_VIEWS.size)) { a.openCamera(CameraView.DEFAULT) }
-                    BigButton("Original screen", Icons.Monitor, Modifier.weight(1f), focus.isFocused(CAMERA_VIEWS.size + 1), a.openOriginal)
-                }
+                BigButton("Original screen", Icons.Monitor, Modifier.fillMaxWidth(), focus.isFocused(0), a.openOriginal)
             }
         }
         // Stale values (E6) stay readable but dimmed; the status lines say why. (alpha clips to its bounds, so it
@@ -156,31 +144,73 @@ private fun BigButton(label: String, icon: ImageVector, modifier: Modifier, focu
     }
 }
 
+/**
+ * One trip card cell: label, value (null = not reported, shown as "—"), unit, and an optional secondary line that
+ * says why a value is missing.
+ */
+internal data class TripCell(val label: String, val value: String?, val unit: String, val hint: String? = null)
+
+/** A label, a value (null = not reported) and its unit: one stat of the car card or the trip card. */
+internal data class CarStat(val label: String, val value: String?, val unit: String)
+
+/**
+ * The Home car card's distance slot (B6, owner decision 2026-11-21): this car's CAN box never reports range (0 even
+ * with the engine running, docs/car-data.md), so the slot shows the odometer, the stock way (whole km, grouped
+ * digits: "70,129 km"). A nonzero range, if one ever arrives, takes the slot back.
+ */
+internal fun distanceStat(car: CarState): CarStat {
+    val range = car.rangeKm?.takeIf { it > 0 }
+    return if (range != null) CarStat("Range", range.toString(), "km") else CarStat("Odometer", Format.number(car.odometerKm), "km")
+}
+
+/**
+ * Why the average speed has no value yet, so it never reads as a bare "—": one short word that fits the Home car
+ * card's narrow column. The trip computer needs a minute of trip and 100 m driven (TripComputer.averageKmh); this CAN
+ * box reports no average itself. "Parked": not driven yet this trip; "Starting": driving, the first minute. Null when
+ * there is a value.
+ */
+internal fun avgSpeedReason(car: CarState): String? = when {
+    car.avgSpeedKmh != null -> null
+    !car.hasData -> "No data"
+    car.stale -> "No signal"
+    (car.speedKmh ?: 0) > 0 -> "Starting"
+    else -> "Parked"
+}
+
+/** The average speed stat: the value in km/h, or the short reason it has none ([avgSpeedReason], no unit). */
+internal fun avgSpeedStat(car: CarState, label: String = "Avg speed"): CarStat =
+    car.avgSpeedKmh?.let { CarStat(label, it.toString(), "km/h") } ?: CarStat(label, avgSpeedReason(car), "")
+
+/**
+ * A stat that has no value, with the reason in its place (grey: a reason, not a reading). Laid out like the Home car
+ * card's stats (22 px label, value line below).
+ */
 @Composable
-private fun SmallButton(label: String, focused: Boolean, onClick: () -> Unit) {
-    Box(
-        Modifier
-            .focusRing(focused, 20)
-            .size(92.px, 80.px)
-            .background(Tokens.Button, RoundedCornerShape(20.px))
-            .tap(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        BasicText(label, style = text(22, FontWeight.SemiBold))
+internal fun StatReason(label: String, reason: String, modifier: Modifier = Modifier) {
+    Column(modifier) {
+        BasicText(label, style = sub(22))
+        Spacer(Modifier.height(4.px))
+        BasicText(
+            reason,
+            style = text(24, FontWeight.SemiBold, color = Tokens.Sub),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 6.px),
+        )
     }
 }
 
 /**
- * Trip card cells: label, value (null = not reported, shown as "—"), unit. B6. Average fuel only appears once a CAN
- * box reports it: this car's never does (docs/car-data.md), and a permanent "—" says nothing.
+ * Trip card cells (B6). Range and average fuel only appear once a CAN box reports them: this car's never does
+ * (docs/car-data.md, owner decision 2026-11-21), and a permanent "—" says nothing. The odometer always shows.
  */
-internal fun tripCells(car: CarState): List<Triple<String, String?, String>> = listOfNotNull(
-    Triple("Range", car.rangeKm?.takeIf { it > 0 }?.toString(), "km"),
-    car.fuelL100?.let { Triple("Average fuel", String.format(Locale.UK, "%.1f", it), "L/100 km") },
-    Triple("Average speed", car.avgSpeedKmh?.toString(), "km/h"),
-    Triple("Odometer", Format.number(car.odometerKm), "km"),
-    Triple("Outside", car.outsideTempC?.let { String.format(Locale.UK, "%.1f", it) }, "°C"),
-    Triple("Trip time", Format.hoursMinutes(car.tripTimeMin), "h:mm"),
+internal fun tripCells(car: CarState): List<TripCell> = listOfNotNull(
+    car.rangeKm?.takeIf { it > 0 }?.let { TripCell("Range", it.toString(), "km") },
+    TripCell("Odometer", Format.number(car.odometerKm), "km"),
+    car.fuelL100?.let { TripCell("Average fuel", String.format(Locale.UK, "%.1f", it), "L/100 km") },
+    TripCell("Average speed", car.avgSpeedKmh?.toString(), "km/h", hint = avgSpeedReason(car)),
+    TripCell("Outside", car.outsideTempC?.let { String.format(Locale.UK, "%.1f", it) }, "°C"),
+    TripCell("Trip time", Format.hoursMinutes(car.tripTimeMin), "h:mm"),
 )
 
 @Composable
@@ -190,15 +220,26 @@ private fun TripCard(car: CarState, modifier: Modifier) {
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
             cells.chunked(3).forEach { row ->
                 Row(Modifier.fillMaxWidth()) {
-                    row.forEach { (label, value, unit) ->
+                    row.forEach { cell ->
                         Column(Modifier.weight(1f)) {
-                            BasicText(label, style = sub(22))
+                            BasicText(cell.label, style = sub(22))
                             Spacer(Modifier.height(6.px))
                             Row(verticalAlignment = Alignment.Bottom) {
-                                BasicText(value ?: "—", style = text(44, FontWeight.SemiBold))
-                                if (value != null) {
-                                    Spacer(Modifier.width(8.px))
-                                    BasicText(unit, style = sub(20), modifier = Modifier.padding(bottom = 5.px))
+                                when {
+                                    cell.value != null -> {
+                                        BasicText(cell.value, style = text(44, FontWeight.SemiBold))
+                                        Spacer(Modifier.width(8.px))
+                                        BasicText(cell.unit, style = sub(20), modifier = Modifier.padding(bottom = 5.px))
+                                    }
+                                    // Why there is no value, in place of a bare "—" (grey: a reason, not a reading).
+                                    cell.hint != null -> BasicText(
+                                        cell.hint,
+                                        style = text(30, FontWeight.SemiBold, color = Tokens.Sub),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(bottom = 4.px),
+                                    )
+                                    else -> BasicText("—", style = text(44, FontWeight.SemiBold))
                                 }
                             }
                         }

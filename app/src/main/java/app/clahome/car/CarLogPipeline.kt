@@ -13,6 +13,7 @@ import app.clahome.car.logcat.ReaderItem
 import app.clahome.core.CallLogEntry
 import app.clahome.core.CallState
 import app.clahome.core.CarState
+import app.clahome.core.Climate
 import app.clahome.core.Clock
 import app.clahome.core.InputEvent
 import app.clahome.core.InputKey
@@ -48,7 +49,8 @@ class CarLogPipeline(
     private val dispatcher: CoroutineDispatcher,
     private val clock: Clock,
     private val source: LineSource,
-    wallClock: () -> Long = System::currentTimeMillis,
+    private val wallClock: () -> Long = System::currentTimeMillis,
+    private val climateStore: ClimateStore? = null,
 ) {
     private val reducer = CarStateReducer()
     private val calls = CallTracker(wallClock)
@@ -63,6 +65,14 @@ class CarLogPipeline(
     private var seedDone = false
     private var liveSeen = false
     private var staleCallKeysLogged = false
+
+    /** The climate saved before this process started; read once, on the pipeline's dispatcher. */
+    private var savedClimate: SavedClimate? = null
+    private var savedClimateLoaded = false
+    private var savedClimateShownLogged = false
+
+    /** The last climate written to [climateStore], so only a change is written. */
+    private var persistedClimate: Climate? = null
 
     private val _state = MutableStateFlow(CarState())
     val state: StateFlow<CarState> = _state.asStateFlow()
@@ -138,6 +148,9 @@ class CarLogPipeline(
         if (seedDone) return@withLock
         seedDone = true
         _restoredAcc.value = RestoredAcc(standby = seedStandby, fromSeed = true)
+        // The seed had its chance to show the climate; if it didn't, the saved one shows now.
+        val now = published()
+        if (now != _state.value) _state.value = now
     }
 
     /** Stale detection and the call safety net. Public for tests. */
@@ -146,7 +159,7 @@ class CarLogPipeline(
         val last = _health.value.lastFrameAtMs
         if (last != null && nowMs - last > STALE_MS && _health.value.status == SourceHealth.Status.OK) {
             _health.update { it.copy(status = SourceHealth.Status.STALE, framesPerSecond = 0f) }
-            if (reducer.setStale(true)) _state.value = reducer.current
+            if (reducer.setStale(true)) _state.value = published()
         }
     }
 
@@ -191,7 +204,45 @@ class CarLogPipeline(
      */
     private fun publishState(changed: Boolean, live: Boolean) {
         val staleChanged = !live && !liveSeen && reducer.setStale(true)
-        if (changed || staleChanged) _state.value = reducer.current
+        if (changed) persistClimate()
+        if (changed || staleChanged) _state.value = published(live)
+    }
+
+    /**
+     * The reducer's state, with the climate saved before this process started while the car hasn't reported one yet
+     * (B7: the CAN box sends 0x03 only on a change, so a restart while parked would otherwise show "—" until the panel
+     * is used). Only once the seed is done or a live line arrived, so a climate replayed from the log seed wins over
+     * the saved one, and the climate card never pops for the switch between them.
+     */
+    private fun published(live: Boolean = false): CarState {
+        val s = reducer.current
+        if (s.climate != null || !(seedDone || liveSeen || live)) return s
+        val saved = loadSavedClimate() ?: return s
+        if (!savedClimateShownLogged) {
+            savedClimateShownLogged = true
+            val ageMin = ((wallClock() - saved.savedAtMs) / 60_000L).coerceAtLeast(0L)
+            CarLog.i(TAG, "Showing the saved climate state until the car reports one (saved $ageMin min ago)")
+        }
+        return s.copy(climate = saved.climate)
+    }
+
+    private fun loadSavedClimate(): SavedClimate? {
+        if (!savedClimateLoaded) {
+            savedClimateLoaded = true
+            savedClimate = climateStore?.load()
+            persistedClimate = savedClimate?.climate
+        }
+        return savedClimate
+    }
+
+    /** Saves the car's climate whenever it reports a different one (replayed or live: both are the car's report). */
+    private fun persistClimate() {
+        val store = climateStore ?: return
+        val climate = reducer.current.climate ?: return
+        loadSavedClimate()
+        if (climate == persistedClimate) return
+        persistedClimate = climate
+        store.save(SavedClimate(climate, wallClock()))
     }
 
     private fun handleFrame(message: String, live: Boolean, nowMs: Long): Boolean {
@@ -283,7 +334,7 @@ class CarLogPipeline(
                 ).joinToString(" · "),
             )
         }
-        if (reducer.setStale(false)) _state.value = reducer.current
+        if (reducer.setStale(false)) _state.value = published()
     }
 
     companion object {

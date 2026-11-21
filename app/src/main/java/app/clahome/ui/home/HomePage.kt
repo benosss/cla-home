@@ -209,12 +209,18 @@ private fun CarCard(car: CarState, status: CarStatus, modifier: Modifier) {
                 Spacer(Modifier.width(32.px))
                 Column(verticalArrangement = Arrangement.spacedBy(20.px)) {
                     Row {
-                        Stat("Range", car.rangeKm?.takeIf { it > 0 }?.toString(), "km", Modifier.width(132.px))
+                        // The odometer, since this car never reports range; a nonzero range takes the slot back (B6).
+                        val distance = app.clahome.ui.pages.distanceStat(car)
+                        Stat(distance.label, distance.value, distance.unit, Modifier.width(132.px))
                         // This car's CAN box has no fuel field (B6, docs/car-data.md): the slot shows the average
                         // speed instead, unless a CAN box ever reports consumption.
                         val fuel = car.fuelL100
                         if (fuel != null) Stat("Fuel", String.format(java.util.Locale.UK, "%.1f", fuel), "L/100")
-                        else Stat("Avg speed", car.avgSpeedKmh?.toString(), "km/h")
+                        else app.clahome.ui.pages.avgSpeedStat(car).let {
+                            // A value, or the short reason there is none yet (never a bare "—").
+                            if (it.unit.isEmpty() && it.value != null) app.clahome.ui.pages.StatReason(it.label, it.value)
+                            else Stat(it.label, it.value, it.unit)
+                        }
                     }
                     Row {
                         // The driver's side (right, RHD) set point, or "Off" (B7).
