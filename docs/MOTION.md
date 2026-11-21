@@ -108,3 +108,63 @@ Visibility thresholds: 0.5 px for offsets, 0.002 for alpha, 0.0005 for scale.
 - A motion rules test: no `tween`, `spring` or easing literals outside the allow-list; no `LinearEasing` for movement; nothing inside the Waze panel's parents is animated.
 - At rest, every Roborazzi golden is pixel-identical to design/v3, except rest states that change on purpose (list each one).
 - **Recordings for the owner:** for each catalogue moment, parked and moving, a GIF of the real app (960×360, 30 fps, from the paused test clock) and a filmstrip PNG (frames at 0, 50, 100, 150, 200, 300, 450 and 600 ms). These go into the owner's design doc for sign-off.
+
+## Implementation notes
+
+Branch `motion/base` builds the shared foundation; the moments in the catalogue are built on it per area.
+
+**Where things live.** All in `app/src/main/java/app/clahome/ui/motion/`:
+- `Motion.kt` has the seven tokens (`Springs`), the thresholds and the distances, `MotionPolicy` and `LocalMotion`, plus the ready-made transitions.
+- `Press.kt` has the press feedback behind `Modifier.tap`.
+- `RollingText.kt` has the rolling digits, `Scroll.kt` the scroll physics and `SharedElements.kt` the shared elements.
+- `Layers.kt` has the draw-phase helpers.
+
+`MotionRulesTest` scans `ui/` and fails on any of these outside `ui/motion/`:
+- raw specs, easings, `Animatable(` or frame loops (the A4 drift loop in `BlobBackground` is the only allow-listed one);
+- `animateContentSize` (banned everywhere);
+- an animation call that takes Compose's default spec;
+- anything animated in, around or at the call site of `WazePanel`.
+
+**Policy.** `moving` is the lockouts' `DrivingState.moving`, and unknown speed (`SpeedSource.NONE`) also counts as moving. `reduceMotion` is `ANIMATOR_DURATION_SCALE == 0`. It is read on the IO dispatcher and again on every resume. `animate` is `LocalAnimate`. The policy is a derived state, so a speed update never recomposes. The modes, strongest first:
+
+| Mode | When | Effect |
+| --- | --- | --- |
+| tests | `LocalAnimate` is false | Everything snaps. |
+| reduced | `reduceMotion` | Movement snaps. Alpha is a critically damped crossfade that settles in about 150 ms. |
+| moving | Driving, or speed unknown | Damping is 1.0 and bouncy becomes smooth. Page and track shift are 0, banners travel 40 px, the call card arrives from 1.03, there are no staggers and no shared elements. |
+| parked | Otherwise | The full token set. |
+
+Colour crossfades (`colorSpec`, the one tween) stay time-based in every mode except tests.
+
+**Alerts.** Alerts fade with the press token, critically damped. Alpha reaches 0.9 at 124 ms, which meets the 150 ms rule.
+
+**Interaction with the animator scale.** When the system animator scale is 0, Compose itself scales animation time to 0, so reduce-motion crossfades finish at once. That is within "at most 150 ms". Flings and the rubber band run with their own `MotionDurationScale` of 1, because they follow the finger.
+
+**Press feedback.** It is built into `Modifier.tap` and scales everything after `tap` in the modifier chain. So every call site now puts `tap` after the element's position and before its size, background, border and focus ring. The hit area is the unscaled node and never shrinks under the finger.
+- The spring starts one frame ahead (`animateToLeading`), so the first frame after finger-down already shows about 10 % of the press.
+- Under reduce motion it dims to 80 % instead of scaling.
+- Opt-outs (`pressFeedback = false`): only the call card's dim (a full-area touch swallower). There are no other backdrops or full-area targets in `ui/`.
+
+**Scrolling: decision "B".** Compose 1.7.8 (BOM 2025.03.01) gives `LazyColumn`, `LazyVerticalGrid` and `verticalScroll` no `overscrollEffect` parameter. The only control is `LocalOverscrollConfiguration`, which can tint the glow or turn it off. The parameter (and `LocalOverscrollFactory`) arrived in Compose 1.8, which needs compileSdk 35. Option A (a BOM bump) was not taken, for three reasons:
+- only the android-34 platform and Compose 1.7.8 are installed on the build machine;
+- the version catalogue pins compileSdk 34 on purpose (AndroidX's minCompileSdk, Kotlin 2.0.21 metadata limits);
+- the task allows no build-script change beyond the recording flag.
+
+Instead:
+- The Android glow is off app-wide (`NoOverscrollGlow` at the root).
+- `Modifier.rubberBand()` is a nested-scroll connection placed before the scrollable. Past an edge it moves the content by the iOS rubber band, in a clipped layer (no relayout). Dragging back undoes the stretch first. On release it springs back with the release token. A fling that hits an edge bounces with the velocity it had left. It never swings past the edge: it is critically damped while moving or with reduce motion, and parked it stops at 0 instead of overshooting.
+- `rememberIosFlingBehavior()` decays at 0.998 per ms (k = 2.002/s): 3000 px/s travels about 1500 px.
+
+**Shared elements.** `SharedElementsLayout` wraps only the page `AnimatedContent`. The Waze panel stays a direct child of the root `Box`. `SharedElements.kt` is the one file that opts in to the experimental API. `Modifier.sharedArtwork(key)` and `Modifier.sharedSurface(key)` do nothing in these cases: moving, reduce motion, tests, or no scope.
+
+**Conversions (same behaviour, token specs).**
+- The page fade is now `motion.fadeThrough()`: smooth in, exit out.
+- The overlay fades are now `motion.alertFadeThrough()`, and the route banner uses `motion.alertFadeIn()` / `motion.fadeOut()`.
+- The song colours use `colorSpec`: card tint 900 ms (it was 1500), glow 1500 ms.
+
+**Rest state.** Every Roborazzi golden is pixel-identical to design/v3, except one. `settings_relay_disabled` now shows the relay's own reason ("Not set up: run deploy/provision-ntfy.sh"). Without a reason it shows "Run deploy/provision-ntfy.sh to turn it on (docs/SEND-TO-CAR.md)".
+
+**Recordings.** Run `scripts/gradle-locked.sh testDebugUnitTest -Pmotion.record=true --tests '*MotionRecordings*' --console=plain`. It renders the real UI from `FakeServices` on a paused clock, parked and moving, and writes `app/build/outputs/motion/<moment>_<parked|moving>.gif` (960×360, 30 fps, looping) and `_strip.png`.
+- Frames are drawn in software from the window, because `captureToImage` waits for a real frame.
+- The GIF encoder is our own: the unit-test classpath has no `java.awt`.
+- `press_play` is the first recording.

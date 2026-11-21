@@ -346,16 +346,20 @@ private fun SendToCarCard(m: SendToCarModel, nowMs: Long, focused: Boolean, a: S
 }
 
 /**
- * The status detail under the relay state, one item per line (DESIGN-v3: no middle dots): what to do when it's off,
- * the last error, or the last route and when it came.
+ * The status detail under the relay state, one item per line (DESIGN-v3: no middle dots): while it's off, why (the
+ * relay's own reason, with the topic redacted) or how to turn it on; the last error; or the last route and when.
  */
 internal fun sendToCarDetail(m: SendToCarModel, nowMs: Long): List<String> = when {
-    m.publishUrl == null -> listOf("To turn it on, save the ntfy topic on the Mac and run deploy/install.sh. Steps: docs/SEND-TO-CAR.md")
+    m.publishUrl == null || m.status.state == RelayState.DISABLED ->
+        listOf(m.status.lastError?.let { redactTopic(it, m.publishUrl) } ?: RELAY_SETUP_HINT)
     m.status.state == RelayState.OFFLINE && m.status.lastError != null -> listOf(redactTopic(m.status.lastError, m.publishUrl))
     m.lastRoute != null -> listOf("Last route ${ago(nowMs, m.lastRoute.receivedAtMs)}", m.lastRoute.label)
     m.status.lastMessageAtMs != null -> listOf("Last message ${ago(nowMs, m.status.lastMessageAtMs)}")
     else -> listOf("Share a Waze link or a place on the iPhone")
 }
+
+/** How to turn the relay on (REQUIREMENTS C6: the topic is provisioned on the unit, never built into the APK). */
+internal const val RELAY_SETUP_HINT = "Run deploy/provision-ntfy.sh to turn it on (docs/SEND-TO-CAR.md)"
 
 /** The iPhone Shortcut setup in three steps, one line each (docs/SEND-TO-CAR.md has the full guide). */
 internal val SETUP_STEPS = listOf(
@@ -411,7 +415,7 @@ private fun Diag(label: String, value: String) {
 private fun RowItem(r: SettingsRow, focused: Boolean, enabled: Boolean) {
     val ink = LocalInk.current
     Row(
-        Modifier.focusRing(focused, Radius.CONTROL).fillMaxWidth().height(96.px).tap(enabled = enabled, onClick = r.onClick).padding(horizontal = 14.px),
+        Modifier.tap(enabled = enabled, onClick = r.onClick).focusRing(focused, Radius.CONTROL).fillMaxWidth().height(96.px).padding(horizontal = 14.px),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(r.icon, 34, ink.silver.copy(alpha = if (enabled) 1f else 0.4f))
@@ -500,10 +504,10 @@ private fun ConnectPicker(m: SpotifyAccountModel, rows: List<ConnectDevice?>, fo
                         val pinned = if (d == null) m.devices.none { it.isPinned } else d.isPinned
                         Row(
                             Modifier
+                                .tap { a.pinDevice(d?.id) }
                                 .focusRing(focusedAt(i + 1), Radius.CONTROL)
                                 .fillMaxWidth()
                                 .height(80.px)
-                                .tap { a.pinDevice(d?.id) }
                                 .padding(horizontal = 12.px),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {

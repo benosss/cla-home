@@ -6,10 +6,6 @@ import android.graphics.Rect
 import android.util.Log
 import android.view.View
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -80,6 +76,11 @@ import app.clahome.ui.components.RailItem
 import app.clahome.ui.home.HomeActions
 import app.clahome.ui.home.HomeModel
 import app.clahome.ui.home.HomePage
+import app.clahome.ui.motion.LocalMotion
+import app.clahome.ui.motion.NoOverscrollGlow
+import app.clahome.ui.motion.ProvideMotion
+import app.clahome.ui.motion.ProvideVisibilityScope
+import app.clahome.ui.motion.SharedElementsLayout
 import app.clahome.ui.overlay.OverlayActions
 import app.clahome.ui.overlay.OverlayButton
 import app.clahome.ui.overlay.OverlayLayer
@@ -161,30 +162,50 @@ object UiModule {
         SetupCodeTimeout(ui, page, moving)
 
         val toHome = remember(graph) { { graph.navigator.navigate(Page.HOME) } }
-        CompositionLocalProvider(LocalInk provides if (night) Ink.Night else Ink.Day, LocalNextTurnClick provides toHome) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Tokens.Background)
-                    // A touch anywhere ends the knob highlight on the page (F4); the touch itself goes on as usual.
-                    .clearFocusOnTouch(focus),
-            ) {
-                BlobBackground(media?.colors ?: MediaColors.Neutral, speed, night, active = !stock.standby && !screenOff)
-                Rail(page, onSelect = graph.navigator::navigate, onHomeLongPress = graph.stockLauncher::closeScreen)
-                WazePanel(graph, onHome = page == Page.HOME, night = night)
-                AnimatedContent(
-                    targetState = page,
-                    transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(200)) },
-                    label = "page",
-                    modifier = Modifier.fillMaxSize(),
-                ) { p ->
-                    // Only the page that is current binds the knob; a page fading out gets a throwaway focus.
-                    val pageFocus = if (p == page) focus else remember { KnobFocus() }
-                    CompositionLocalProvider(LocalKnobFocus provides pageFocus) {
-                        PageContent(graph, p, now, drivingState, ui)
+        // The motion rules (docs/MOTION.md) from the same driving state as the lockouts, and no Android edge glow
+        // (the lists rubber-band instead).
+        ProvideMotion(drivingState, graph.env.dispatchers.io) {
+            NoOverscrollGlow {
+                CompositionLocalProvider(LocalInk provides if (night) Ink.Night else Ink.Day, LocalNextTurnClick provides toHome) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .background(Tokens.Background)
+                            // A touch anywhere ends the knob highlight on the page (F4); the touch itself goes on as usual.
+                            .clearFocusOnTouch(focus),
+                    ) {
+                        BlobBackground(media?.colors ?: MediaColors.Neutral, speed, night, active = !stock.standby && !screenOff)
+                        Rail(page, onSelect = graph.navigator::navigate, onHomeLongPress = graph.stockLauncher::closeScreen)
+                        // A direct child of this Box, outside the pages' shared-element layout: the Waze panel hosts a
+                        // separate surface and never animates (L6, G3). MotionRulesTest keeps it that way.
+                        WazePanel(graph, onHome = page == Page.HOME, night = night)
+                        Pages(page, focus) { p -> PageContent(graph, p, now, drivingState, ui) }
+                        OverlayLayer(overlay, now, overlayActions, overlayFocus, route, wazeOnScreen = page == Page.HOME)
                     }
                 }
-                OverlayLayer(overlay, now, overlayActions, overlayFocus, route, wazeOnScreen = page == Page.HOME)
+            }
+        }
+    }
+}
+
+/**
+ * The pages, crossfading on a change, inside the shared-element layout (the artwork flight; docs/MOTION.md). Each
+ * page gets its AnimatedContent scope through LocalPageVisibilityScope. Only the page that is current binds the knob;
+ * a page fading out gets a throwaway focus.
+ */
+@Composable
+private fun Pages(page: Page, focus: KnobFocus, content: @Composable (Page) -> Unit) {
+    val motion = LocalMotion.current
+    SharedElementsLayout(Modifier.fillMaxSize()) {
+        AnimatedContent(
+            targetState = page,
+            transitionSpec = { motion.fadeThrough() },
+            label = "page",
+            modifier = Modifier.fillMaxSize(),
+        ) { p ->
+            val pageFocus = if (p == page) focus else remember { KnobFocus() }
+            ProvideVisibilityScope(this) {
+                CompositionLocalProvider(LocalKnobFocus provides pageFocus) { content(p) }
             }
         }
     }

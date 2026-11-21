@@ -137,7 +137,7 @@ internal fun AppsPage(all: List<AppTile>, moving: Boolean) {
 @Composable
 private fun Tile(t: AppTile, enabled: Boolean, locked: Boolean, focused: Boolean, modifier: Modifier) {
     val ink = LocalInk.current
-    Box(modifier.focusRing(focused, Radius.PANEL).tap(enabled, onClick = t.onClick)) {
+    Box(modifier.tap(enabled, onClick = t.onClick).focusRing(focused, Radius.PANEL)) {
         ClaCard(Modifier.fillMaxSize(), padding = 20) {
             Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                 val alpha = if (enabled) 1f else 0.35f

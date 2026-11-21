@@ -278,3 +278,6 @@ fun tabularFigures(text: String, style: TextStyle): AnnotatedString {
 }
 
 private const val NO_KERNING = "'kern' 0"
+
+/** [style]'s font size in px (1 em), for motion that is measured in em (the digit roll, docs/MOTION.md). */
+fun emPx(style: TextStyle, density: androidx.compose.ui.unit.Density): Float = with(density) { style.fontSize.toPx() }

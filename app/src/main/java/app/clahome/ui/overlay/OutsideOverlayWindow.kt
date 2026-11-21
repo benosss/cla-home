@@ -22,6 +22,7 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import app.clahome.core.AppServices
 import app.clahome.core.OverlayEvent
+import app.clahome.ui.motion.ProvideMotion
 import app.clahome.ui.theme.Ink
 import app.clahome.ui.theme.LocalInk
 import kotlinx.coroutines.CoroutineScope
@@ -108,12 +109,16 @@ internal class OutsideOverlayWindow(private val context: Context, private val gr
                 val event by shown.collectAsStateWithLifecycle()
                 val nightFlow = remember { graph.driving.state.map { it.night } }
                 val night by nightFlow.collectAsStateWithLifecycle(false)
-                CompositionLocalProvider(LocalInk provides if (night) Ink.Night else Ink.Day) {
-                    Box(androidx.compose.ui.Modifier.fillMaxSize()) {
-                        when (val e = event) {
-                            is OverlayEvent.SafetyAlert -> SafetyBannerBody(e)
-                            is OverlayEvent.VolumeFeedback -> VolumePillBody(e)
-                            else -> Unit
+                // Its own composition root, so it gets the same motion rules as HomeActivity's UI.
+                val driving = graph.driving.state.collectAsStateWithLifecycle()
+                ProvideMotion(driving, graph.env.dispatchers.io) {
+                    CompositionLocalProvider(LocalInk provides if (night) Ink.Night else Ink.Day) {
+                        Box(androidx.compose.ui.Modifier.fillMaxSize()) {
+                            when (val e = event) {
+                                is OverlayEvent.SafetyAlert -> SafetyBannerBody(e)
+                                is OverlayEvent.VolumeFeedback -> VolumePillBody(e)
+                                else -> Unit
+                            }
                         }
                     }
                 }

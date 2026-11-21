@@ -1,0 +1,54 @@
+package app.clahome.ui.motion
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+
+/*
+ * Draw-phase helpers (docs/MOTION.md "Implementation rules"): an animated value is read only inside a layer block,
+ * so a running animation updates layer properties and never recomposes or relayouts. Pass lambdas, not values:
+ *     val y = motionOffset(if (shown) 0f else -40f, Springs.Snappy, "banner-y")
+ *     val a = motionAlpha(if (shown) 1f else 0f, Springs.Smooth, "banner-a")
+ *     Box(Modifier.motionLayer(alpha = { a.value }, translationY = { y.value }))
+ */
+
+/** A translation in px that springs to [target] on [token] under the current policy. Read `.value` in a lambda. */
+@Composable
+fun motionOffset(target: Float, token: SpringToken, label: String): State<Float> =
+    animateFloatAsState(target, LocalMotion.current.offset(token), label = label)
+
+/** A scale that springs to [target] on [token]. Reduce motion and tests snap it. */
+@Composable
+fun motionScale(target: Float, token: SpringToken, label: String): State<Float> =
+    animateFloatAsState(target, LocalMotion.current.scale(token), label = label)
+
+/** An alpha (or 0..1 progress) that springs to [target] on [token]; reduce motion makes it a short crossfade. */
+@Composable
+fun motionAlpha(target: Float, token: SpringToken, label: String): State<Float> =
+    animateFloatAsState(target, LocalMotion.current.fade(token), label = label)
+
+/**
+ * A graphics layer whose alpha, scale and translation are read in the draw phase. Defaults leave the element as it
+ * is. Never put this on the Waze panel or anything that contains it (MotionRulesTest).
+ */
+fun Modifier.motionLayer(
+    alpha: () -> Float = ONE,
+    scale: () -> Float = ONE,
+    translationX: () -> Float = ZERO,
+    translationY: () -> Float = ZERO,
+    origin: TransformOrigin = TransformOrigin.Center,
+): Modifier = graphicsLayer {
+    this.alpha = alpha()
+    val s = scale()
+    scaleX = s
+    scaleY = s
+    this.translationX = translationX()
+    this.translationY = translationY()
+    transformOrigin = origin
+}
+
+private val ONE: () -> Float = { 1f }
+private val ZERO: () -> Float = { 0f }

@@ -347,8 +347,7 @@ class ScreenshotTest {
 
     @Test
     fun settingsRelayDisabled() {
-        fake.publishUrl = null
-        fake.relayStatus.value = RelayStatus(RelayState.DISABLED)
+        fake.relayDisabled()
         shoot("settings_relay_disabled", Page.SETTINGS)
     }
 

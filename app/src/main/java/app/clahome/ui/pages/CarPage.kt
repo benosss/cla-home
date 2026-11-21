@@ -158,10 +158,10 @@ private fun BigButton(label: String, icon: ImageVector, modifier: Modifier, focu
 private fun SmallButton(label: String, focused: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
+            .tap(onClick = onClick)
             .focusRing(focused, Radius.CONTROL)
             .size(92.px, 80.px)
-            .background(Tokens.Button, RoundedCornerShape(Radius.CONTROL.px))
-            .tap(onClick = onClick),
+            .background(Tokens.Button, RoundedCornerShape(Radius.CONTROL.px)),
         contentAlignment = Alignment.Center,
     ) {
         BasicText(label, style = bodyStyle(bold = true), maxLines = 1)

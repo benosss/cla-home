@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import app.clahome.core.MediaMotion
+import app.clahome.ui.motion.pressFeedback
 import app.clahome.ui.theme.Icon
 import app.clahome.ui.theme.LocalInk
 import app.clahome.ui.theme.Radius
@@ -77,20 +78,28 @@ fun ClaCard(
 }
 
 /**
- * Click without ripple (there's no Material theme; feedback is the knob focus ring and state change).
- * [onLongClick], when set, fires on a long press instead of [onClick].
+ * Click without ripple (there's no Material theme). [onLongClick], when set, fires on a long press instead of
+ * [onClick]. The action runs at once; nothing waits for an animation (REQUIREMENTS L2).
+ *
+ * Press feedback is built in ([pressFeedback], docs/MOTION.md "Any press"): everything AFTER `tap` in the modifier
+ * chain scales to 0.96 (0.98 over 200 px) on finger-down and springs back on release. So put `tap` before the
+ * element's size, background, border and focus ring, and after its position (offset, weight). The hit area is the
+ * element's own and never shrinks while pressed. [pressFeedback] = false for backdrops, touch swallowers and other
+ * full-area targets, which must never scale (the dim behind the call card).
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun Modifier.tap(enabled: Boolean = true, onLongClick: (() -> Unit)? = null, onClick: () -> Unit): Modifier =
-    combinedClickable(
-        interactionSource = remember { MutableInteractionSource() },
+fun Modifier.tap(enabled: Boolean = true, onLongClick: (() -> Unit)? = null, pressFeedback: Boolean = true, onClick: () -> Unit): Modifier {
+    val source = remember { MutableInteractionSource() }
+    return combinedClickable(
+        interactionSource = source,
         indication = null,
         enabled = enabled,
         role = Role.Button,
         onLongClick = onLongClick,
         onClick = onClick,
-    )
+    ).then(if (pressFeedback) Modifier.pressFeedback(source) else Modifier)
+}
 
 /**
  * Knob focus (REQUIREMENTS F4): a 4 px silver ring 6 px outside the element plus a faint white wash over it, so the
@@ -145,10 +154,10 @@ fun IconTile(
     Box(
         modifier
             .then(if (contentDescription != null) Modifier.semantics { this.contentDescription = contentDescription } else Modifier)
+            .then(if (onClick != null) Modifier.tap(enabled, onClick = onClick) else Modifier)
             .focusRing(focused, if (round) size / 2 else Radius.CONTROL)
             .size(size.px)
-            .background(if (selected) Tokens.Selected else background, shape)
-            .then(if (onClick != null) Modifier.tap(enabled, onClick = onClick) else Modifier),
+            .background(if (selected) Tokens.Selected else background, shape),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, iconSize, (if (selected) ink.primary else tint).copy(alpha = if (enabled) 1f else 0.4f))
@@ -172,9 +181,9 @@ fun RailItem(
     Box(
         Modifier
             .semantics { this.contentDescription = contentDescription }
+            .tap(onLongClick = onLongClick, onClick = onClick)
             .size(80.px)
-            .then(if (active) Modifier.background(ink.metal, shape) else Modifier)
-            .tap(onLongClick = onLongClick, onClick = onClick),
+            .then(if (active) Modifier.background(ink.metal, shape) else Modifier),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, 34, if (active) Tokens.OnMetal else ink.silver)
@@ -186,10 +195,10 @@ fun RailItem(
 fun MetalCircle(size: Int, icon: ImageVector, iconSize: Int, focused: Boolean = false, onClick: () -> Unit) {
     Box(
         Modifier
+            .tap(onClick = onClick)
             .focusRing(focused, size / 2)
             .size(size.px)
-            .background(LocalInk.current.metal, CircleShape)
-            .tap(onClick = onClick),
+            .background(LocalInk.current.metal, CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, iconSize, Tokens.OnMetal)
@@ -214,10 +223,10 @@ fun OutlineIconButton(
     Box(
         Modifier
             .semantics { this.contentDescription = contentDescription }
+            .tap(onClick = onClick)
             .focusRing(focused, Radius.CONTROL)
             .size(size.px)
-            .border(2.px, Tokens.Outline, shape)
-            .tap(onClick = onClick),
+            .border(2.px, Tokens.Outline, shape),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, iconSize, tint)
@@ -241,10 +250,10 @@ fun ControlButton(
     val ink = LocalInk.current
     Row(
         modifier
+            .tap(enabled, onClick = onClick)
             .focusRing(focused, Radius.CONTROL)
             .height(height.px)
             .background(Tokens.Button, RoundedCornerShape(Radius.CONTROL.px))
-            .tap(enabled, onClick = onClick)
             .padding(horizontal = 24.px),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
@@ -273,11 +282,11 @@ fun SegmentButton(
     val ink = LocalInk.current
     Box(
         modifier
+            .semantics { this.selected = selected }
+            .tap(enabled, onClick = onClick)
             .focusRing(focused, Radius.CONTROL)
             .height(80.px)
             .background(if (selected) Tokens.Selected else Tokens.Button, RoundedCornerShape(Radius.CONTROL.px))
-            .semantics { this.selected = selected }
-            .tap(enabled, onClick = onClick)
             .padding(horizontal = 16.px),
         contentAlignment = Alignment.Center,
     ) {

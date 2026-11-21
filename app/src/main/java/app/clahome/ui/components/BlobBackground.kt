@@ -6,7 +6,6 @@ import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -30,6 +29,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import app.clahome.core.MediaColors
 import app.clahome.core.MediaMotion
+import app.clahome.ui.motion.GLOW_COLOR_MS
+import app.clahome.ui.motion.LocalMotion
 import app.clahome.ui.theme.LocalAnimate
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -76,9 +77,11 @@ object BlobMotion {
  */
 @Composable
 fun BlobBackground(colors: MediaColors, speedKmh: State<Int>, night: Boolean, active: Boolean) {
-    // Read only inside draw: the 1.5 s crossfade redraws without recomposing. The glow colours, not the card tint.
-    val c1 = animateColorAsState(colors.glow1, tween(1_500), label = "c1")
-    val c2 = animateColorAsState(colors.glow2, tween(1_500), label = "c2")
+    // Read only inside draw: the 1.5 s crossfade redraws without recomposing. The glow colours, not the card tint
+    // (the card lands first in 900 ms, the room follows: docs/MOTION.md "Colour").
+    val motion = LocalMotion.current
+    val c1 = animateColorAsState(colors.glow1, motion.colorSpec(GLOW_COLOR_MS), label = "c1")
+    val c2 = animateColorAsState(colors.glow2, motion.colorSpec(GLOW_COLOR_MS), label = "c2")
     val mask = remember { blobMask(MASK_PX) }
     val phase = remember { mutableFloatStateOf(0f) }
     val animate = LocalAnimate.current && active

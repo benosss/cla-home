@@ -269,8 +269,17 @@ internal class FakeServices(context: Context) : AppServices {
 
     fun withCar(state: CarState) = apply { car.value = state }
 
+    /** No topic provisioned on the unit: the relay is off and says why, as the real one does (C6). */
+    fun relayDisabled() = apply {
+        publishUrl = null
+        relayStatus.value = RelayStatus(RelayState.DISABLED, lastError = RELAY_NOT_SET_UP)
+    }
+
     companion object {
         const val FAKE_PUBLISH_URL = "https://ntfy.sh/example-topic-for-screenshots"
+
+        /** The real relay's reason when no topic is provisioned (TopicLoad.Missing.disabledReason). */
+        const val RELAY_NOT_SET_UP = "Not set up: run deploy/provision-ntfy.sh"
 
         fun sampleLevel(i: Int): Float {
             val x = i / (VisualizerSource.BANDS - 1f)

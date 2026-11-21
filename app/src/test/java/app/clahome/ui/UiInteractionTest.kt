@@ -283,10 +283,10 @@ class UiInteractionTest {
 
     @Test
     fun sendToCarIsOffWithoutATopic() {
-        fake.publishUrl = null
+        fake.relayDisabled()
         show(Page.SETTINGS)
         compose.onNodeWithText("Not set up").assertExists()
-        compose.onNodeWithText("deploy/install.sh", substring = true).assertExists()
+        compose.onNodeWithText(FakeServices.RELAY_NOT_SET_UP).assertExists()
         compose.onAllNodesWithText("Show setup code").assertCountEquals(0)
     }
 

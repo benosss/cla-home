@@ -166,7 +166,7 @@ private fun ActiveCall(m: PhoneModel, a: PhoneActions, buttons: List<String>) {
 @Composable
 private fun CallButton(label: String, icon: ImageVector, color: Color, focused: Boolean, onClick: () -> Unit) {
     Column(
-        Modifier.focusRing(focused, Radius.CONTROL).size(110.px).background(color, RoundedCornerShape(Radius.CONTROL.px)).tap(onClick = onClick),
+        Modifier.tap(onClick = onClick).focusRing(focused, Radius.CONTROL).size(110.px).background(color, RoundedCornerShape(Radius.CONTROL.px)),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -185,7 +185,7 @@ private fun CallRow(c: CallLogEntry, focused: Boolean, enabled: Boolean, onClick
         CallLogEntry.Direction.MISSED -> Icons.PhoneMissed to Tokens.Critical
     }
     Row(
-        Modifier.focusRing(focused, Radius.CONTROL).fillMaxWidth().height(88.px).tap(enabled = enabled, onClick = onClick).padding(horizontal = 8.px),
+        Modifier.tap(enabled = enabled, onClick = onClick).focusRing(focused, Radius.CONTROL).fillMaxWidth().height(88.px).padding(horizontal = 8.px),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, 32, color)

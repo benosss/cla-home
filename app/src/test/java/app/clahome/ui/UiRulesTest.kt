@@ -61,6 +61,7 @@ import app.clahome.ui.pages.sendToCarDetail
 import app.clahome.ui.pages.tyreReadings
 import app.clahome.ui.components.callStatusLabel
 import app.clahome.ui.pages.relayText
+import app.clahome.ui.pages.RELAY_SETUP_HINT
 import app.clahome.ui.pages.statusRows
 import app.clahome.ui.pages.transportControls
 import app.clahome.ui.pages.tripCells
@@ -377,7 +378,17 @@ class UiRulesTest {
             sendToCarDetail(SendToCarModel(app.clahome.core.RelayStatus(RelayState.LISTENING), url, route), 400_000),
         )
         assertEquals(listOf("connect to … failed"), sendToCarDetail(SendToCarModel(app.clahome.core.RelayStatus(RelayState.OFFLINE, lastError = "connect to $url failed"), url), 0))
-        assertTrue(sendToCarDetail(SendToCarModel(), 0).single().contains("deploy/install.sh"))
+        // Off: the relay's own reason (topic redacted), else how to turn it on.
+        assertEquals(listOf(RELAY_SETUP_HINT), sendToCarDetail(SendToCarModel(), 0))
+        assertTrue(RELAY_SETUP_HINT.contains("deploy/provision-ntfy.sh") && RELAY_SETUP_HINT.contains("docs/SEND-TO-CAR.md"))
+        assertEquals(
+            listOf(FakeServices.RELAY_NOT_SET_UP),
+            sendToCarDetail(SendToCarModel(app.clahome.core.RelayStatus(RelayState.DISABLED, lastError = FakeServices.RELAY_NOT_SET_UP), null), 0),
+        )
+        assertEquals(
+            listOf("Topic … is invalid"),
+            sendToCarDetail(SendToCarModel(app.clahome.core.RelayStatus(RelayState.DISABLED, lastError = "Topic AbCdEfGhIjKlMnOpQrStUvWxYz012345 is invalid"), url), 0),
+        )
     }
 
     @Test

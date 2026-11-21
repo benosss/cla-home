@@ -1,7 +1,6 @@
 package app.clahome.ui.home
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -54,6 +53,8 @@ import app.clahome.ui.lowTyre
 import app.clahome.ui.components.CarOutline
 import app.clahome.ui.components.ClaCard
 import app.clahome.ui.components.Figures
+import app.clahome.ui.motion.CARD_TINT_MS
+import app.clahome.ui.motion.LocalMotion
 import app.clahome.ui.components.IconTile
 import app.clahome.ui.components.MetalCircle
 import app.clahome.ui.components.ProgressBar
@@ -113,10 +114,10 @@ internal fun HomePage(m: HomeModel, a: HomeActions) {
         Box(
             Modifier
                 .offset((Tokens.WAZE_X + Tokens.WAZE_W - 24 - 80).px, (Tokens.PAD + 24).px)
-                .size(80.px)
-                .background(Color(0xE00A0A0C), RoundedCornerShape(Radius.CONTROL.px))
                 .semantics { contentDescription = "Waze full screen" }
-                .tap(onClick = a.expandWaze),
+                .tap(onClick = a.expandWaze)
+                .size(80.px)
+                .background(Color(0xE00A0A0C), RoundedCornerShape(Radius.CONTROL.px)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(Icons.Expand, 34, LocalInk.current.silver)
@@ -309,8 +310,10 @@ internal val MUSIC_CARD_BASE = Color(0xFF0E0E12)
 private fun MusicCard(m: HomeModel, a: HomeActions, modifier: Modifier) {
     val media = m.media
     val colors = media?.colors ?: MediaColors.Neutral
-    val c1 = animateColorAsState(colors.c1, tween(1_500), label = "card-c1")
-    val c2 = animateColorAsState(colors.c2, tween(1_500), label = "card-c2")
+    // The card lands first (900 ms) and the room's glow follows (1.5 s, BlobBackground): docs/MOTION.md "Colour".
+    val motion = LocalMotion.current
+    val c1 = animateColorAsState(colors.c1, motion.colorSpec(CARD_TINT_MS), label = "card-c1")
+    val c2 = animateColorAsState(colors.c2, motion.colorSpec(CARD_TINT_MS), label = "card-c2")
     val shape = RoundedCornerShape(Radius.PANEL.px)
     Box(
         modifier
@@ -408,10 +411,10 @@ private fun AppButton(label: String, dot: Color, locked: Boolean, onClick: () ->
     val ink = LocalInk.current
     Row(
         Modifier
+            .tap(enabled = !locked, onClick = onClick)
             .height(88.px)
             // Locked (moving): no button surface, so it doesn't invite a tap that does nothing (A12).
             .then(if (locked) Modifier.alpha(0.45f) else Modifier.background(Tokens.Button, RoundedCornerShape(Radius.CONTROL.px)))
-            .tap(enabled = !locked, onClick = onClick)
             .padding(horizontal = 28.px),
         verticalAlignment = Alignment.CenterVertically,
     ) {
