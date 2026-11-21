@@ -7,7 +7,7 @@ import android.net.Uri
 import android.util.Log
 import android.view.Gravity
 import android.widget.Toast
-import app.clahome.BuildConfig
+import androidx.annotation.VisibleForTesting
 import app.clahome.R
 import app.clahome.core.AppServices
 import app.clahome.core.Packages
@@ -17,11 +17,16 @@ import app.clahome.core.SendToCarRelay
 import app.clahome.core.SharedRoute
 import app.clahome.system.DeviceSignals
 import app.clahome.system.waze.WazeHostImpl
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -35,63 +40,68 @@ import java.util.concurrent.atomic.AtomicBoolean
  * coordinates or an address to `https://ntfy.sh/<secret topic>`; this relay holds one streaming subscription
  * over the SIM's data and starts Waze navigation in the Home panel.
  *
- * The topic comes from BuildConfig.NTFY_TOPIC (read at build time from ~/.config/cla-home/ntfy_topic). It is a
- * secret: it is never logged, put in diagnostics or exception text. Without a valid topic the relay is
- * [RelayState.DISABLED] and does nothing.
+ * The topic is not in the APK (C6, owner decision 2026-11-21). deploy/provision-ntfy.sh writes it into our
+ * device-protected storage, and [topicSource] reads it at runtime, off the main thread: once at [start] and again
+ * on every wake (screen on, MCU wake), so provisioning, rotating or removing it needs no reinstall, only an app
+ * restart or a screen off/on. Without a valid topic the relay is [RelayState.DISABLED] with a non-secret
+ * `lastError` saying how to set it up, and does nothing.
+ *
+ * The topic is a secret: it is never logged, put in diagnostics, status texts or exception text.
  */
 internal class NtfySendToCarRelay(
     private val graph: AppServices,
-    private val topic: String = BuildConfig.NTFY_TOPIC,
+    private val topicSource: TopicSource = NtfyTopicStore(graph.env.context),
 ) : SendToCarRelay {
 
     private val context: Context = graph.env.context
-    private val enabled = NtfyProtocol.isValidTopic(topic)
     private val started = AtomicBoolean(false)
 
-    private val engine: RelayEngine? by lazy {
-        if (!enabled) return@lazy null
+    /** SECRET. The topic the relay runs with, or null while disabled. Written only by [applyTopic]. */
+    @Volatile
+    private var topic: String? = null
+
+    /** The last [TopicLoad.kind] read, so the same result on every wake logs nothing new. */
+    @Volatile
+    private var lastLoadKind: String? = null
+
+    private val http: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            // ntfy sends a keepalive every ~45 s; silence for longer means the stream is dead.
+            .readTimeout(KEEPALIVE_TIMEOUT_S, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    /** Shared by every stream session, so a rotated topic keeps the replay protection. */
+    private val seen: SeenIds by lazy {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        RelayEngine(
-            http = OkHttpClient.Builder()
-                .connectTimeout(15, TimeUnit.SECONDS)
-                // ntfy sends a keepalive every ~45 s; silence for longer means the stream is dead.
-                .readTimeout(KEEPALIVE_TIMEOUT_S, TimeUnit.SECONDS)
-                .writeTimeout(15, TimeUnit.SECONDS)
-                .retryOnConnectionFailure(true)
-                .build(),
-            base = NtfyProtocol.DEFAULT_BASE,
-            topic = topic,
-            clock = graph.env.clock,
-            wallSeconds = { System.currentTimeMillis() / 1000 },
-            seen = SeenIds(
-                object : SeenIds.Persistence {
-                    override fun load(): String? = prefs.getString(KEY_SEEN, null)
-                    override fun save(value: String) {
-                        prefs.edit().putString(KEY_SEEN, value).apply()
-                    }
-                },
-            ),
-            io = graph.env.dispatchers.io,
-            onRoute = ::navigate,
-            log = { Log.i(TAG, it) },
+        SeenIds(
+            object : SeenIds.Persistence {
+                override fun load(): String? = prefs.getString(KEY_SEEN, null)
+                override fun save(value: String) {
+                    prefs.edit().putString(KEY_SEEN, value).apply()
+                }
+            },
         )
     }
 
-    // Mirrors the engine's status once started, so reading it (e.g. from the first composition) builds nothing.
-    private val _status = MutableStateFlow(RelayStatus(if (enabled) RelayState.CONNECTING else RelayState.DISABLED))
+    // DISABLED (with no reason yet) until the first read; then mirrors the running stream's status.
+    private val _status = MutableStateFlow(RelayStatus(RelayState.DISABLED))
     override val status: StateFlow<RelayStatus> = _status.asStateFlow()
 
     private val _lastRoute = MutableStateFlow<SharedRoute?>(null)
     override val lastRoute: StateFlow<SharedRoute?> = _lastRoute.asStateFlow()
 
-    override fun publishUrl(): String? = if (enabled) NtfyProtocol.publishUrl(NtfyProtocol.DEFAULT_BASE, topic) else null
+    /** Cheap and main-thread safe: formats the cached topic, never reads the file. Null while disabled. */
+    override fun publishUrl(): String? = topic?.let { NtfyProtocol.publishUrl(NtfyProtocol.DEFAULT_BASE, it) }
+
+    /** A running stream for one topic. */
+    private class Session(val topic: String, val job: Job)
 
     /** Called once from SystemModule.start (background). */
     fun start() {
-        val engine = engine ?: run {
-            Log.i(TAG, "Send to CLA disabled: no topic configured")
-            return
-        }
         if (!started.compareAndSet(false, true)) return
         val scope = graph.env.scope
         val awake = combine(DeviceSignals.screenOn(context), graph.stockEvents.status.map { !it.standby }) { on, notStandby ->
@@ -100,8 +110,69 @@ internal class NtfySendToCarRelay(
         val gate = combine(awake, DeviceSignals.defaultNetwork(context)) { a, net ->
             RelayGate(awake = a, online = net != null, network = net ?: 0L)
         }.stateIn(scope, SharingStarted.Eagerly, RelayGate(awake = true, online = true))
-        scope.launch { engine.status.collect { _status.value = it } }
-        scope.launch(graph.env.dispatchers.io) { engine.run(gate) }
+        scope.launch(graph.env.dispatchers.io) {
+            var session: Session? = null
+            // The gate starts awake, so this reads the topic at once, then again on every wake.
+            gate.map { it.awake }.distinctUntilChanged().filter { it }.collect {
+                val load = readTopic()
+                val next = (load as? TopicLoad.Valid)?.topic
+                val current = session
+                if (current != null && current.topic == next) return@collect // unchanged: keep the stream
+                current?.job?.cancelAndJoin()
+                session = null
+                applyTopic(load)
+                if (next != null) session = Session(next, launch { runStream(next, gate) })
+            }
+        }
+    }
+
+    /**
+     * Reads the provisioned topic (blocking, off the main thread) and applies it to [publishUrl] and [status], without
+     * starting a stream. The running relay does the same from [start], around its stream sessions.
+     */
+    @VisibleForTesting
+    internal fun reloadTopic(): String? = applyTopic(readTopic())
+
+    private fun readTopic(): TopicLoad = try {
+        topicSource.load()
+    } catch (e: RuntimeException) {
+        Log.w(TAG, "Send to CLA topic read failed: ${e.javaClass.simpleName}")
+        TopicLoad.Unreadable
+    }
+
+    /** Publishes [load]: the topic first, then the status (the UI re-reads [publishUrl] when the state changes). */
+    private fun applyTopic(load: TopicLoad): String? {
+        val next = (load as? TopicLoad.Valid)?.topic
+        if (next == null) {
+            topic = null
+            _status.value = RelayStatus(RelayState.DISABLED, lastError = load.disabledReason)
+        } else {
+            topic = next
+            _status.value = RelayStatus(RelayState.CONNECTING)
+        }
+        if (load.kind != lastLoadKind) {
+            lastLoadKind = load.kind
+            // Fixed words only (missing, invalid, unreadable): never the topic or the URL.
+            Log.i(TAG, if (next == null) "Send to CLA disabled: topic ${load.kind}" else "Send to CLA topic loaded")
+        }
+        return next
+    }
+
+    /** One stream session for [topic], until cancelled (topic changed or removed). */
+    private suspend fun runStream(topic: String, gate: StateFlow<RelayGate>) = coroutineScope {
+        val engine = RelayEngine(
+            http = http,
+            base = NtfyProtocol.DEFAULT_BASE,
+            topic = topic,
+            clock = graph.env.clock,
+            wallSeconds = { System.currentTimeMillis() / 1000 },
+            seen = seen,
+            io = graph.env.dispatchers.io,
+            onRoute = ::navigate,
+            log = { Log.i(TAG, it) },
+        )
+        launch { engine.status.collect { _status.value = it } }
+        engine.run(gate)
     }
 
     /** Starts Waze navigation, in the embedded panel when it is up. Main thread. */

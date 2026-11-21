@@ -26,7 +26,10 @@ object SystemModule {
 
     fun nextTurnSource(graph: AppServices): NextTurnSource = WazeNextTurnSource(graph)
 
-    /** Waze "Send to CLA" over ntfy.sh (REQUIREMENTS C6). DISABLED when BuildConfig.NTFY_TOPIC is empty. */
+    /**
+     * Waze "Send to CLA" over ntfy.sh (REQUIREMENTS C6). DISABLED until deploy/provision-ntfy.sh has put a valid topic
+     * into the app's device-protected storage (read at runtime, never in the APK).
+     */
     fun sendToCarRelay(graph: AppServices): SendToCarRelay = NtfySendToCarRelay(graph)
 
     /** Stock screens in front of our HOME, screen off, CarPlay (B12, B13, B14, B15). */
