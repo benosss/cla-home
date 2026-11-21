@@ -1,0 +1,110 @@
+# Motion: iOS-style, smooth and fluid
+
+**Status:** owner direction, 2026-11-21: "iOS style smooth and fluid animations, following the best animation principles". Build it on top of design/v3. It merges after the owner has watched recordings of the real app.
+
+**Precedence:** docs/REQUIREMENTS.md wins over this file (section L is the summary of this file). In particular A4 (the glow drift never stops), G3 (nothing covers or dims the Waze map, except the volume bar) and the lockouts are unchanged. Motion never delays information or input.
+
+## What "iOS feel" means here
+
+1. **Springs, not timers.** Every UI movement is a spring described by a *response* (how long it feels) and a *damping* (how much it overshoots). No linear easing and no fixed-duration tweens for movement. The only time-based animations are colour crossfades (song colours) and the A4 glow drift, which is its own continuous system.
+2. **Interruptible, with momentum.** Any animation can be retargeted halfway. It continues from where it is, at the speed it has, and never jumps or restarts. A fast double press, a quick knob turn or a volume wheel spun quickly all glide to the latest target.
+3. **Immediate response.** The press state shows on finger-down, within one frame. The action happens right away; animation is never a wait before the action. Navigation commits instantly and the content animates in.
+4. **Spatial continuity.** Things come from where they live and go back there. The volume bar slides in from the right edge. Banners drop from the top. The active rail item slides to the new item. The artwork flies from the music card into Media. The call card turns into the call banner.
+5. **Enter softly, leave quickly.** Things arrive with a decelerating spring. They leave faster, about 60% of the arrival time, without overshoot.
+6. **One thing moves at a time.** A single primary movement per change. Secondary items follow by at most 30 ms each and never more than 4 in a row.
+7. **Direct manipulation.** Anything that scrolls or drags follows the finger 1:1. On release it keeps the finger's velocity, with iOS deceleration, and it rubber-bands at the edges.
+8. **Small and quiet.** Travel distances are short (24 to 40 px), scale changes are small (0.94 to 1.06), and nothing spins, flashes or loops for decoration. The music card's song colour and glow stay the one expressive thing (v3 principle 1).
+9. **Live numbers don't move.** Values that update faster than once a second (speed, RPM, call timer seconds, progress) are never animated: they snap, so they read instantly. Slow values (clock minute, outside temperature, range, average speed, odometer, trip time) roll their changed digits like iOS's numeric text.
+10. **Smooth or nothing.** It holds 60 fps on the MT6771, or it doesn't ship. See Performance.
+
+## Driving rules
+
+The driver glances for under a second; motion in the corner of the eye pulls the eye. While moving (DrivingState moving, the same signal as the lockouts):
+
+- No overshoot anywhere: every spring is critically damped (damping 1.0). The *bouncy* token becomes *smooth*.
+- Page changes and track changes are a crossfade only, with no travel.
+- Overlay travel is halved. A banner fades in from 40 px above, instead of from off screen.
+- No staggers and no settle animation on return to Home.
+- The artwork flight (Home to Media) becomes a crossfade.
+- Safety alerts and warnings are fully legible within 150 ms, moving or parked. Their alpha reaches 0.9 within 150 ms, with no overshoot ever.
+
+**Reduce motion:** when the system animator duration scale is 0 (Developer options), every movement becomes a short alpha-only crossfade. Screenshot tests keep `LocalAnimate = false` (final frames only).
+
+## Tokens
+
+Compose `spring(dampingRatio, stiffness)` with mass 1. Stiffness = (2π / response)².
+
+| Token | Response | Damping | Stiffness | Used for |
+| --- | --- | --- | --- | --- |
+| press | 0.20 s | 1.0 | 987 | Press-down scale |
+| release | 0.35 s | 0.75 (1.0 moving) | 322 | Spring back after a press |
+| snappy | 0.30 s | 0.85 (1.0 moving) | 439 | Rail indicator, knob focus ring, volume level, banners in, small toggles |
+| smooth | 0.45 s | 1.0 | 195 | Pages in, call card in, track change, stale/fresh, settle |
+| gentle | 0.55 s | 0.90 (1.0 moving) | 130 | Big surfaces: artwork flight, artwork pause scale, call card to banner |
+| bouncy | 0.40 s | 0.70 (smooth moving) | 247 | Parked only: play/pause icon, heart, toggles that confirm |
+| exit | 0.25 s | 1.0 | 632 | Everything leaving |
+
+Visibility thresholds: 0.5 px for offsets, 0.002 for alpha, 0.0005 for scale.
+
+| Distance or scale | Parked | Moving |
+| --- | --- | --- |
+| Page shift (rail direction) | 24 px | 0 |
+| Track change text shift (skip direction) | 24 px | 0 |
+| Banner travel | From off the top edge | 40 px |
+| Volume bar travel | From off the right edge | Same (it is small) |
+| Press scale: controls up to 200 px | 0.96 | 0.96 |
+| Press scale: cards and rows over 200 px | 0.98 | 0.98 |
+| Call card arrival | Scale 1.06 to 1 | Scale 1.03 to 1 |
+| Digit roll | 0.4 em | 0.4 em |
+
+**Colour (time-based, ease-in-out):** music card tint 900 ms, glow 1.5 s. The card lands first and the room follows. Status colours (car card turning amber or red) use 300 ms. Wake from standby: the glow fades in over 600 ms instead of popping.
+
+## Catalogue
+
+| Moment | What moves | Spec |
+| --- | --- | --- |
+| Any press | The pressed control scales down on finger-down, then springs back on release or cancel. Full-screen backdrops (the dim behind the call card) never scale. | press / release |
+| Rail item change | One metal pill slides from the old item to the new one; icon tints crossfade as it passes. Replaces per-tile metal fills. | snappy |
+| Page change | The new page fades in, shifted 24 px along the rail direction (going down the rail, it rises; going up, it drops). The old page fades out faster with half the shift. Apps to Settings is a push: 120 px from the right. Never touches the Waze panel. | smooth in, exit out |
+| Knob focus | The focus ring glides between items in a list or grid. It fades and settles in (scale 1.04 to 1) when it first appears, and fades out when cleared. Stays clearly visible at every frame. | snappy |
+| Call arrives | The backdrop fades in. The card fades in from scale 1.06 (an iOS alert). | smooth |
+| Call answered | The card morphs into the active-call banner (shared bounds); its contents crossfade. | gentle |
+| Call ends, alert dismissed | Fades out with scale 0.96, or slides back up for banners. | exit |
+| Banners (warning, safety, route, active call) | Drop from the top edge and slide back up when done. | snappy in, exit out |
+| Volume | The bar slides in from the right edge. The level follows each wheel click with a spring (fast clicks glide). It slides out after 1.5 s. | snappy / exit |
+| Climate change | The card slides in from its edge; changed values roll. | snappy |
+| Overlay replaced | The old one leaves (exit) while the new one arrives (smooth). Updates to the same overlay animate in place and never re-enter. | |
+| Track change | The artwork crossfades with scale 0.98 to 1. Title and artist slide 24 px in the skip direction and crossfade. Card tint 900 ms, glow 1.5 s. | smooth |
+| Play / pause | The icon morphs (crossfade, scale 0.8 to 1). On Media, the artwork shrinks to 0.92 while paused and grows back on play (iOS Music). | bouncy (parked), smooth (moving) |
+| Home to Media | The artwork flies from the music card into the Now Playing artwork (shared element). Moving: crossfade. | gentle |
+| Slow value changes | Changed digits roll up (increase) or down (decrease) and crossfade; unchanged digits stay still. Fixed-width figures, so nothing shifts. | smooth |
+| Stale data | The value greys over 300 ms; fresh data restores it the same way. | 300 ms colour |
+| Lists and grids | 1:1 drag, iOS deceleration (velocity × 0.998 per ms, a decay constant of about 2.0 per second), and iOS rubber-band at the edges (offset = (1 − 1 / (x × 0.55 / d + 1)) × d, where d is the viewport size) springing back on release. | release spring back |
+| Launch an app (Apps page) | The app window zooms up from its tile (`ActivityOptions.makeScaleUpAnimation` with the tile bounds). | system |
+| Back to Home from an app | Our content settles in: scale 1.03 to 1 and alpha 0.6 to 1, parked only; moving, alpha only. Never the Waze panel. | smooth |
+| Boot, first frame | The rail, the info column and the music card settle in with a 30 ms stagger, parked only, once per boot. | smooth |
+
+## Implementation rules (Compose)
+
+- **Tokens live in one place** (`ui/motion/Motion.kt`), read through a composition local that already applies the driving and reduce-motion rules. No raw `spring(...)`, `tween(...)` or easing literals elsewhere; a rules test enforces this, with an allow-list for colour crossfades and the glow.
+- **Interruptible APIs only:** `Animatable`, `animate*AsState` with a spring, `updateTransition`, `AnimatedContent`/`AnimatedVisibility` with spring specs. No `tween` for movement, because tweens lose velocity when retargeted.
+- **Draw-phase reads:** animated values are read inside `Modifier.graphicsLayer { }`, `Modifier.offset { }` or `drawBehind { }` lambdas, so a running animation doesn't recompose. Never animate width, height, padding or font size per frame. No `animateContentSize` on anything that is always on screen.
+- **No per-frame allocation:** remember `Animatable`s and specs; no new lambdas, brushes or paths per frame.
+- **The Waze panel never animates.** It hosts an ActivityView (a separate surface). It is never inside an animated `graphicsLayer`, never faded, scaled or moved, and its reported rect never sees an intermediate value.
+- **Press feedback is built into `Modifier.tap`** (one place, so every control gets it), with an opt-out for backdrops and touch-swallowing areas. It uses the interaction source, so it works with the existing knob focus and long press.
+- **Shared elements** use `SharedTransitionLayout` around the page `AnimatedContent` (it is experimental in this Compose version, so opt in explicitly and keep it in one wrapper). Overlays use their own local layout for the call morph.
+- **Scrolling:** a custom fling behavior for the iOS deceleration, and a custom overscroll effect for the rubber band. If the lazy layouts can't take a custom overscroll effect at the pinned Compose version, bump the Compose BOM to the first version that supports it (and compileSdk if it requires one), only if every test stays green; otherwise turn the Android glow off and record why.
+
+## Performance
+
+- 60 fps on the MT6771: the frame budget is 16.6 ms. Transitions move layers (transform and alpha), not layout.
+- During a page change, call card, volume bar or track change, the page content recomposes a bounded number of times, not once per frame (tested with the existing RecomposeProbe).
+- AOT: the install script compiles the app fully after install (`cmd package compile -m speed -f app.clahome`), so the first animation after boot isn't interpreted or JIT-compiled. It is undone with `cmd package compile --reset`.
+- Device checks for the install stage (DEVICE-VERIFY): `dumpsys gfxinfo app.clahome framestats` during each catalogue moment: 90th percentile under 16 ms and under 5% janky frames.
+
+## Verification
+
+- Unit tests for the tokens (stiffness from response, the driving and reduce-motion mapping) and the rubber-band and decay formulas.
+- A motion rules test: no `tween`, `spring` or easing literals outside the allow-list; no `LinearEasing` for movement; nothing inside the Waze panel's parents is animated.
+- At rest, every Roborazzi golden is pixel-identical to design/v3, except rest states that change on purpose (list each one).
+- **Recordings for the owner:** for each catalogue moment, parked and moving, a GIF of the real app (960×360, 30 fps, from the paused test clock) and a filmstrip PNG (frames at 0, 50, 100, 150, 200, 300, 450 and 600 ms). These go into the owner's design doc for sign-off.

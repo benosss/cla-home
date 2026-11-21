@@ -25,9 +25,13 @@
 #      verifies both on the device (SHA-1) before anything else changes or the unit reboots.
 #   4. Unhides ZLink; optionally enables freeform / multi-display.
 #   5. Reboots so the package manager scans the new privileged app.
-#   6. Grants the runtime permissions, notification access (next-turn chip), clears CLA Home's crash-loop safe mode
+#   6. Provisions the "Send to CLA" ntfy topic with deploy/provision-ntfy.sh: from ~/.config/cla-home/ntfy_topic into
+#      CLA Home's device-protected storage, through adb's stdin, never printed (REQUIREMENTS C6; the topic is not in
+#      the APK). No topic file: skipped with a warning (Send to CLA stays off). A malformed one stops the install at
+#      step 1, before anything changes.
+#   7. Grants the runtime permissions, notification access (next-turn chip), clears CLA Home's crash-loop safe mode
 #      (app.clahome.CrashGuard) and sets CLA Home as HOME.
-#   7. Keeps the stock services: never disables, hides or uninstalls com.touchus.benchilauncher (its MainService
+#   8. Keeps the stock services: never disables, hides or uninstalls com.touchus.benchilauncher (its MainService
 #      runs the CAN/MCU link, radio and Bluetooth; CLA Home starts it at every boot). Verifies it is enabled.
 # Undo: deploy/rollback.sh.
 set -euo pipefail
@@ -61,8 +65,15 @@ done
 RUNTIME_PERMISSIONS=(RECORD_AUDIO READ_PHONE_STATE ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION)
 
 # ---------------------------------------------------------------------------------------------------------
-step "1/7 Host checks"
+step "1/8 Host checks"
 require_serial
+# Send to CLA topic: checked here, before anything changes. Only a status word is ever printed, never the value.
+NTFY_STATUS="$(ntfy_topic_check "$NTFY_TOPIC_HOST")"
+case "$NTFY_STATUS" in
+  ok) info "Send to CLA topic file OK (value not shown); provisioned after the install" ;;
+  missing) warn "No $NTFY_TOPIC_HOST: Send to CLA stays off. Create it (docs/SEND-TO-CAR.md section 1), then run deploy/provision-ntfy.sh." ;;
+  *) die "$NTFY_TOPIC_HOST must hold 24-64 characters of A-Z a-z 0-9 _ - and at most one line ending (value not shown). Fix it, or move it away to install without Send to CLA." ;;
+esac
 [[ -f "$APK" ]] || die "APK not found: $APK (build it with: scripts/gradle-locked.sh assembleRelease)"
 [[ -f "$PRIVAPP_XML" ]] || die "Missing $PRIVAPP_XML"
 BUILD_TOOLS="${ANDROID_HOME:-$HOME/Library/Android/sdk}/build-tools/34.0.0"
@@ -115,7 +126,7 @@ if [[ $DRY_RUN -eq 1 ]]; then info "DRY RUN: nothing on the device will change";
 confirm "Install CLA Home on $ANDROID_SERIAL and make it the default HOME? [y/N]"
 
 # ---------------------------------------------------------------------------------------------------------
-step "2/7 Backing up the current state"
+step "2/8 Backing up the current state"
 BACKUP="$(new_backup_dir install)"
 info "Backup folder: $BACKUP"
 backup_put "$BACKUP" serial "$ANDROID_SERIAL"
@@ -138,7 +149,7 @@ backup_file "$BACKUP" "$PRIVAPP_XML_DEVICE"
 backup_file "$BACKUP" "$MULTIDISPLAY_XML_DEVICE"
 
 # ---------------------------------------------------------------------------------------------------------
-step "3/7 Pushing the APK and the privapp whitelist to /system"
+step "3/8 Pushing the APK and the privapp whitelist to /system"
 need_reboot=0
 if [[ "$(device_sha1 "$PRIVAPP_APK")" == "$APK_SHA1" ]]; then
   info "APK already up to date"
@@ -182,7 +193,7 @@ if [[ $need_reboot -eq 1 ]]; then
 fi
 
 # ---------------------------------------------------------------------------------------------------------
-step "4/7 ZLink and window settings"
+step "4/8 ZLink and window settings"
 if [[ $UNHIDE_ZLINK -eq 1 ]]; then
   if q pm list packages -u | grep -qx "package:$ZLINK_PKG"; then
     mut "pm unhide $ZLINK_PKG"
@@ -202,7 +213,7 @@ fi
 info "Stock launcher present and enabled (left untouched)"
 
 # ---------------------------------------------------------------------------------------------------------
-step "5/7 Reboot"
+step "5/8 Reboot"
 if [[ $need_reboot -eq 1 && $REBOOT -eq 1 ]]; then
   run adb reboot
   wait_boot
@@ -219,7 +230,25 @@ if [[ $DRY_RUN -eq 0 ]]; then
 fi
 
 # ---------------------------------------------------------------------------------------------------------
-step "6/7 Permissions, notification access, HOME"
+step "6/8 Send to CLA topic"
+NTFY_RESULT="off (no topic file)"
+if [[ "$NTFY_STATUS" == "ok" ]]; then
+  # Restarts CLA Home when it writes, so the relay reads the topic; step 7 then brings HOME up again.
+  ntfy_args=(--yes)
+  if [[ $DRY_RUN -eq 1 ]]; then ntfy_args+=(--dry-run); fi
+  if bash "$DEPLOY_DIR/provision-ntfy.sh" "${ntfy_args[@]}"; then
+    if [[ $DRY_RUN -eq 1 ]]; then NTFY_RESULT="would be provisioned (dry run)"; else NTFY_RESULT="provisioned"; fi
+  else
+    # The install itself is done; only this optional feature is missing.
+    NTFY_RESULT="FAILED (run deploy/provision-ntfy.sh again)"
+    warn "Provisioning the Send to CLA topic failed; Send to CLA stays off. Run: ANDROID_SERIAL=$ANDROID_SERIAL deploy/provision-ntfy.sh"
+  fi
+else
+  info "Skipped: no topic file on this Mac"
+fi
+
+# ---------------------------------------------------------------------------------------------------------
+step "7/8 Permissions, notification access, HOME"
 for p in "${RUNTIME_PERMISSIONS[@]}"; do
   mut "pm grant $OUR_PKG android.permission.$p"
 done
@@ -240,7 +269,7 @@ fi
 mut "am start -a android.intent.action.MAIN -c android.intent.category.HOME"
 
 # ---------------------------------------------------------------------------------------------------------
-step "7/7 Verify"
+step "8/8 Verify"
 if [[ $DRY_RUN -eq 0 ]]; then
   [[ "$(current_home)" == "$OUR_HOME" ]] || die "HOME is '$(current_home)', expected $OUR_HOME"
   q settings get secure enabled_notification_listeners | grep -q "$OUR_PKG" || warn "Notification listener not enabled (next-turn chip off)"
@@ -248,5 +277,6 @@ if [[ $DRY_RUN -eq 0 ]]; then
     warn "The stock launcher APK hash changed (this script never touches it; investigate)"
 fi
 info "Done. Backup: $BACKUP"
+info "Send to CLA topic: $NTFY_RESULT"
 info "Check Apps > Settings > About and diagnostics: 'Car data (logcat) ok', a CAN box version, the Waze strategy."
 info "Undo: ANDROID_SERIAL=$ANDROID_SERIAL deploy/rollback.sh --backup $BACKUP"

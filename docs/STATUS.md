@@ -151,15 +151,32 @@ The code is complete and has a runtime fallback, but its behaviour on the unit h
 - **A second logcat child for BT audio** (see Declined). Corrected after the review: on Android 9 both children read the whole main buffer (the tag filter runs inside logcat), about 22 lines/s on this car. Merging them is the next step (`docs/PERFORMANCE.md`).
 - **Speed updates about every 2.5 s** from 0x36 in the parked captures; GPS fills in when CAN is stale or stuck at 0.
 - **The clock** follows the system 12/24 h setting.
+- **Send to CLA needs a provisioning step.** Until `deploy/provision-ntfy.sh` (or `install.sh` step 6) has put a valid
+  topic on the unit, the relay is DISABLED ("Not set up: run deploy/provision-ntfy.sh") and Settings shows no QR. The
+  relay reads the topic at app start and on every wake, so a newly provisioned or rotated topic takes effect after the
+  script's app restart (or a screen off/on), without a reinstall.
 
 ## Owner questions
 
-1. **Token storage:** D4 names `EncryptedSharedPreferences`. The build uses an Android Keystore AES-256-GCM wrapper instead (`media/spotify/TokenStore.kt`), because the androidx class is deprecated and pulls in Tink. SPEC section 5 allows it, and the security is equivalent (`docs/SECURITY.md`). Say if the literal class matters.
-2. **Fuel on the car card:** this car's CAN box never reports fuel (A6/B6/E3 are PARTIAL). The Home card shows the average speed in that slot; the odometer is the other candidate. Say which you prefer.
-3. **"Open phone" while moving:** A12 allows full app screens only when parked, and the stock phone screen has a dialpad and the whole contacts list. The build locks it while moving, except during a call. Say if the stock phone UI should count as a driving interface like Waze and CarPlay.
-4. **Where the ntfy topic lives:** C6 compiles it into the APK, which any app on the unit can read (`docs/SECURITY.md`). Keep that, or provision it at deploy time into private storage?
+None open.
 
-Resolved by the owner on 2026-11-21, and applied: CarPlay may open while moving (A12/B12); the volume pill may overlap the map's right edge (B8/G3); the glow cap is 39 % (A3).
+Resolved by the owner on 2026-11-21:
+
+1. **Token storage:** keep the Android Keystore AES-256-GCM wrapper (`media/spotify/TokenStore.kt`) instead of the
+   deprecated `EncryptedSharedPreferences`; the security is equivalent (D4, `docs/SECURITY.md`).
+2. **Fuel on the car card:** this car's CAN box never reports fuel, so the Home car card shows the average speed in the
+   fuel slot (B6).
+3. **"Open phone" while moving:** the stock phone screen (dialpad, contacts) stays locked while moving, except during
+   a call; calls work from the wheel and the call card (A12).
+4. **Where the ntfy topic lives:** not in the APK. It is provisioned at deploy time into the app's private
+   device-protected storage and read at runtime (C6 "Secret"). Done on `feat/ntfy-provision`: the build no longer
+   reads `~/.config/cla-home/ntfy_topic` and `BuildConfig.NTFY_TOPIC` is gone; `deploy/install.sh` (step 6) and
+   `deploy/provision-ntfy.sh` write it through adb's stdin (app uid, mode 600); `NtfyTopicStore` reads it at start and
+   on every wake. The release and debug APKs (every zip entry) and the R8 mapping were checked not to contain it
+   (`docs/SEND-TO-CAR.md` section 1, `docs/SECURITY.md`).
+
+Also resolved and applied on 2026-11-21: CarPlay may open while moving (A12/B12); the volume pill may overlap the
+map's right edge (B8/G3); the glow cap is 39 % (A3).
 
 ## Owner setup on the unit (DEVICE-STAGE)
 
@@ -173,7 +190,7 @@ Resolved by the owner on 2026-11-21, and applied: CarPlay may open while moving 
 - **Root adbd on Wi-Fi, port 5678, no authentication.** Anyone on the same network (home Wi-Fi, the iPhone hotspot) gets root on the unit, even while driving. Keep network adb off except during a deploy.
 - **Public AOSP test platform key.** Any APK signed with the public test key gets platform-level trust on this unit. Install only APKs you built.
 - **`READ_LOGS`** gives CLA Home every app's log. The phonebook lines the BT module logs are parsed into memory to name callers; they are never stored or logged by us.
-- **The ntfy topic** protects "Send to CLA" and is readable from the APK. Anyone who learns it can send a route (never a URL to open, and at most one per 30 s). Rotation: `docs/SEND-TO-CAR.md` section 7.
+- **The ntfy topic** protects "Send to CLA". It is no longer in the APK: it sits in the app's private storage (app uid, mode 600), which other apps can't read but root (and so the open root adb) can, and provisioning sends it over adb (unencrypted over Wi-Fi: use USB or a trusted network). Anyone who learns it can send a route (never a URL to open, and at most one per 30 s). Rotation needs no rebuild: `docs/SEND-TO-CAR.md` section 7.
 - The Spotify client id is compiled into BuildConfig. It is a public PKCE client id, kept out of git and logs.
 
 ## How to deploy (scripts written, NOT run)
@@ -194,6 +211,7 @@ Resolved by the owner on 2026-11-21, and applied: CarPlay may open while moving 
    - Pushes the priv-app and the whitelist.
    - Unhides ZLink (unless `--keep-zlink-hidden`).
    - Reboots.
+   - Provisions the Send-to-CLA topic from `~/.config/cla-home/ntfy_topic` (`deploy/provision-ntfy.sh`; through adb's stdin, never printed). Re-run that script alone to provision a new or rotated topic.
    - Grants the runtime permissions and notification access.
    - Sets CLA Home as HOME.
 

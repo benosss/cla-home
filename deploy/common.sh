@@ -6,7 +6,9 @@
 #   - --dry-run prints every command that would change the device and runs only read-only queries.
 #   - Everything a script changes is backed up first to deploy/backups/<timestamp>-<script>/.
 #   - Idempotent: re-running converges on the same state.
-#   - No secrets: nothing here reads ~/.config/cla-home.
+#   - No secrets on screen or on a command line. Only ntfy_topic_check reads a secret (the Send-to-CLA topic in
+#     ~/.config/cla-home/ntfy_topic), and it prints a status word, never the value. The topic reaches the unit
+#     only through adb's stdin (deploy/provision-ntfy.sh).
 
 # shellcheck disable=SC2034  # variables are used by the sourcing scripts
 
@@ -23,6 +25,13 @@ PRIVAPP_XML_DEVICE="/system/etc/permissions/privapp-permissions-clahome.xml"
 MULTIDISPLAY_XML_DEVICE="/system/etc/permissions/clahome-multidisplay.xml"
 LISTENER="app.clahome/app.clahome.system.WazeNotificationListener"
 EXPECTED_SHA1="27196e386b875e76adf700e7ea84e4c6eee33dfa"
+# Send to CLA (docs/SEND-TO-CAR.md): the topic file on the Mac, and where the app reads it on the unit
+# (NtfyTopicStore: the app's device-protected storage, readable right after a cold boot).
+NTFY_TOPIC_HOST="$HOME/.config/cla-home/ntfy_topic"
+NTFY_DATA_DIR_DEVICE="/data/user_de/0/$OUR_PKG"
+NTFY_DIR_DEVICE="$NTFY_DATA_DIR_DEVICE/files"
+NTFY_FILE_DEVICE="$NTFY_DIR_DEVICE/ntfy_topic"
+NTFY_TMP_DEVICE="$NTFY_DIR_DEVICE/.ntfy_topic.tmp"
 DEPLOY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$DEPLOY_DIR/.." && pwd)"
 
@@ -111,8 +120,11 @@ backup_file() {
   fi
 }
 
+# Newest deploy/backups/*-<suffix> folder, or nothing. No backups folder at all is not an error (under pipefail a
+# failing find would otherwise end the calling script silently).
 latest_backup() {
   local suffix="$1"
+  [[ -d "$DEPLOY_DIR/backups" ]] || return 0
   find "$DEPLOY_DIR/backups" -maxdepth 1 -type d -name "*-$suffix" 2>/dev/null | sort | tail -n 1
 }
 
@@ -159,3 +171,26 @@ current_home() {
 device_sha1() { q "[ -f '$1' ] && sha1sum '$1'" | awk '{print $1}'; }
 
 host_sha1() { shasum -a 1 "$1" | awk '{print $1}'; }
+
+# Prints "ok", "missing" or "invalid" for the Send-to-CLA topic file $1 (default: NTFY_TOPIC_HOST). NEVER prints the
+# topic, and never passes it to another program as an argument. Valid: 24-64 characters of [A-Za-z0-9_-] (the app's
+# rule, NtfyProtocol.parseTopic), optionally followed by one line ending (LF or CRLF); nothing else in the file.
+ntfy_topic_check() {
+  local f="${1:-$NTFY_TOPIC_HOST}" size others content
+  local LC_ALL=C
+  if [[ ! -e "$f" ]]; then echo missing; return 0; fi
+  if [[ ! -f "$f" || ! -r "$f" ]]; then echo invalid; return 0; fi
+  size="$(LC_ALL=C wc -c < "$f" | tr -d ' ')"
+  if ! [[ "$size" =~ ^[0-9]+$ ]] || ((size > 66)); then echo invalid; return 0; fi
+  # Any byte outside the topic alphabet and CR/LF (NUL included, which bash would silently drop below). C locale
+  # (exported to tr here), so ranges are plain ASCII and no byte is an "illegal sequence".
+  others="$(LC_ALL=C tr -d 'A-Za-z0-9_\r\n-' < "$f" | LC_ALL=C wc -c | tr -d ' ')"
+  if [[ "$others" != "0" ]]; then echo invalid; return 0; fi
+  content="$(<"$f")"           # a bash builtin read: no process gets the value as an argument
+  content="${content%$'\r'}"
+  if [[ "$content" =~ ^[A-Za-z0-9_-]{24,64}$ ]] && ((size - ${#content} <= 2)); then
+    echo ok
+  else
+    echo invalid
+  fi
+}

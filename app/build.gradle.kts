@@ -29,22 +29,9 @@ val spotifyClientId: String = providers
         }
     }
 
-// Secret ntfy.sh topic for the Waze "Send to CLA" relay (docs/REQUIREMENTS.md C6): exactly 32 chars of
-// [A-Za-z0-9_-]. Treated like a password: never printed, logged or committed. A missing or malformed file means ""
-// and the relay disables itself: the feature is off, the build is never broken (C6).
-val ntfyTopic: String = providers
-    .fileContents(objects.fileProperty().fileValue(claHomeConfigDir.resolve("ntfy_topic")))
-    .asText
-    .map { it.trim() }
-    .getOrElse("")
-    .let { t ->
-        if (t.isEmpty() || t.matches(Regex("[A-Za-z0-9_-]{32}"))) {
-            t
-        } else {
-            logger.warn("ntfy_topic is not 32 chars of [A-Za-z0-9_-] (value not shown): Send to CLA is disabled in this build")
-            ""
-        }
-    }
+// The ntfy.sh topic for "Send to CLA" (docs/REQUIREMENTS.md C6) is deliberately NOT read here: it must never be in
+// the APK. deploy/provision-ntfy.sh (run by deploy/install.sh) writes it into the app's device-protected storage on
+// the unit, and the relay reads it at runtime (system/sendtocar/NtfyTopicStore.kt).
 
 android {
     namespace = "app.clahome"
@@ -58,7 +45,6 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         buildConfigField("String", "SPOTIFY_CLIENT_ID", "\"$spotifyClientId\"")
-        buildConfigField("String", "NTFY_TOPIC", "\"$ntfyTopic\"")
         // MT6771 head unit: ARM only (the only native code is a tiny androidx.graphics helper).
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
@@ -95,6 +81,11 @@ android {
                 // Default device (1920x720 px, density 240, SDK 28) is in src/test/resources/robolectric.properties.
                 test.systemProperty("robolectric.graphicsMode", "NATIVE")
                 test.maxHeapSize = "2g"
+                // DeployScriptsTest and ManifestPolicyTest read ../deploy: a change there must re-run the tests.
+                // deploy/backups/ holds device backups from real deploys, never test input.
+                test.inputs.files(rootProject.fileTree("deploy") { exclude("backups/**") })
+                    .withPathSensitivity(PathSensitivity.RELATIVE)
+                    .withPropertyName("deployScripts")
             }
         }
     }

@@ -62,10 +62,15 @@ class NtfyPolicyTest {
         assertTrue(NtfyProtocol.isValidTopic(topic))
         assertFalse(NtfyProtocol.isValidTopic(""))
         assertFalse(NtfyProtocol.isValidTopic("short"))
-        // C6: exactly 32 characters.
-        assertFalse(NtfyProtocol.isValidTopic(topic.dropLast(1)))
-        assertFalse(NtfyProtocol.isValidTopic(topic + "x"))
+        // 24..64 characters of [A-Za-z0-9_-] (C6; the owner's topic is 32).
+        assertTrue(NtfyProtocol.isValidTopic("a".repeat(24)))
+        assertTrue(NtfyProtocol.isValidTopic("Z-_9".repeat(16)))
+        assertFalse(NtfyProtocol.isValidTopic("a".repeat(23)))
+        assertFalse(NtfyProtocol.isValidTopic("a".repeat(65)))
         assertFalse(NtfyProtocol.isValidTopic("has/slash/0123456789abcdefghij"))
+        assertFalse(NtfyProtocol.isValidTopic("has space 0123456789abcdefghij"))
+        assertFalse(NtfyProtocol.isValidTopic("caf\u00e9_0123456789abcdefghijkl"))
+        assertFalse(NtfyProtocol.isValidTopic("$topic\n"))
         val url = NtfyProtocol.subscribeUrl("https://ntfy.sh/".toHttpUrl(), topic)
         assertEquals("/$topic/json", url.encodedPath)
         assertEquals("30m", url.queryParameter("since"))

@@ -14,13 +14,14 @@ CLA Home on the head unit ◄─────────────────
 
 The secret topic is the only key. Nothing in this file contains it, and nothing on the car logs it.
 
-## 1. The secret topic (once, on the Mac)
+## 1. The secret topic (once, on the Mac, then onto the car)
 
-The topic lives in `~/.config/cla-home/ntfy_topic`: exactly 32 characters of `A-Z a-z 0-9 _ -`, nothing else. If the
-file is missing or malformed, the build still works (it prints a warning, never the value) and "Send to CLA" shows as
-disabled.
+The topic is **not in the APK** (owner decision, 2026-11-21, REQUIREMENTS C6). It lives in one file on the Mac,
+`~/.config/cla-home/ntfy_topic`, and a deploy step copies it into CLA Home's private storage on the head unit. The
+build never reads it, so rebuilding and reinstalling don't touch it.
 
-To create one without ever displaying it:
+**Format:** 24 to 64 characters of `A-Z a-z 0-9 _ -` (make it 32), optionally followed by one line ending, nothing
+else. To create one without ever displaying it:
 
 ```sh
 mkdir -p ~/.config/cla-home && chmod 700 ~/.config/cla-home
@@ -28,16 +29,42 @@ LC_ALL=C tr -dc 'A-Za-z0-9_-' < /dev/urandom | head -c 32 > ~/.config/cla-home/n
 chmod 600 ~/.config/cla-home/ntfy_topic
 ```
 
-The build reads it into `BuildConfig.NTFY_TOPIC` (see `app/build.gradle.kts`). Build and install as usual
-(`scripts/gradle-locked.sh assembleRelease`, then `deploy/install.sh`).
-
 Treat the topic like a password: don't paste it into chats, notes, screenshots or commit messages.
+
+**Put it on the car.** `deploy/install.sh` does this right after installing the APK (step 6). To provision a new or
+rotated topic later, without rebuilding or reinstalling, run the step on its own with the car parked:
+
+```sh
+ANDROID_SERIAL=192.168.100.15:5678 deploy/provision-ntfy.sh --dry-run   # see every change first
+ANDROID_SERIAL=192.168.100.15:5678 deploy/provision-ntfy.sh
+```
+
+It:
+
+1. Checks the Mac file without printing it (a malformed file stops it, and `install.sh` stops at step 1, before
+   anything on the unit changes; a missing file only skips the step, and Send to CLA stays off).
+2. Sends the topic to the unit through adb's **stdin**, never as a command-line argument, into
+   `/data/user_de/0/app.clahome/files/ntfy_topic` (the app's device-protected storage, readable straight after a
+   cold boot). The file is owned by CLA Home's uid, mode 600, in a folder with mode 700, with its SELinux label
+   restored.
+3. Checks the file **on the unit** and prints only `OK` or `FAIL`, then checks the bytes match the Mac file (SHA-1s
+   compared on the Mac, never shown).
+4. Restarts CLA Home so the relay reads the topic at once (`--no-restart` skips this; the relay also reads the file
+   again every time the screen comes on or the unit wakes).
+
+It is idempotent: if the unit already has the same topic with the right owner and modes, it changes nothing.
+`deploy/provision-ntfy.sh --remove` deletes the topic from the unit (Send to CLA turns off), and
+`deploy/rollback.sh` deletes it when it removes the app.
+
+**If Settings says "Not set up"**, the unit has no valid topic (the relay's status reports whether the file is
+missing, invalid or unreadable). Run `deploy/provision-ntfy.sh`.
 
 ## 2. Get the publish URL onto the iPhone
 
-On the car: **Apps → Settings → Send to CLA** shows a QR code of the publish URL
-(`https://ntfy.sh/<topic>`). Point the iPhone camera at it and copy the link (long-press the link → Copy).
-That is the only place the URL is shown.
+Once the topic is on the car (section 1): **Apps → Settings → Send to CLA** shows a QR code of the publish URL
+(`https://ntfy.sh/<topic>`), behind "Show setup code", only while parked. Point the iPhone camera at it and copy the
+link (long-press the link → Copy). That is the only place the URL is shown. Before provisioning there is no QR, only
+the "Not set up" status.
 
 ## 3. Build the Shortcut (iPhone, Shortcuts app)
 
@@ -97,7 +124,10 @@ The car only ever starts **Waze navigation** with a `waze://` intent addressed t
 - Reconnects with exponential backoff (2 s doubling to 5 min, with jitter); immediately when the network returns.
 - Paused while the screen is off and while the unit is in MCU standby (ACC off); reconnects on wake.
 - Status: **Apps → Settings → Send to CLA**: *Listening*, *Connecting*, *Offline* (no network or backing off),
-  *Paused* (screen off / standby) or *Disabled* (no topic in the build).
+  *Paused* (screen off / standby) or *Disabled* (no valid topic on the unit; the reason says missing, invalid or
+  unreadable, and how to fix it: section 1).
+- The topic file is read once when the app starts and again on every wake (screen on, MCU wake), off the main thread.
+  A changed topic restarts the stream; a removed one stops it.
 - Started routes are rate limited: at most one every 30 s and five per 10 minutes; the rest are dropped
   (`RATE_LIMITED`). A burst (the replay after a reconnect) starts only the newest route.
 - Only accepted routes are remembered (64 ids), plus the time of the newest one: anything older is a replay, even if
@@ -110,16 +140,17 @@ The car only ever starts **Waze navigation** with a `waze://` intent addressed t
 - Anyone who knows the topic can send the car a destination (and nothing else), and can read the destinations you
   share from ntfy.sh's cache. ntfy.sh is a public service: messages sit in its cache for up to 12 hours. Don't send
   anything you wouldn't put in a navigation app.
-- **Where the topic can be read (owner decision: accepted, REQUIREMENTS C6 puts it in `BuildConfig`).** It is
-  compiled into the APK, and `/system/priv-app/ClaHome/ClaHome.apk` is world-readable (0644): any app installed on
-  the unit, and anyone on the unit's root adb, can pull the APK and read it. Install only apps you trust, keep network
-  adb off when not deploying (docs/SECURITY.md), and rotate the topic if you suspect either.
-- **Build outputs are secret too.** `app/build/outputs/mapping/release/` (R8's mapping and the resource shrinker's
-  `resources.txt`) lists the topic as a plain string constant. It is git-ignored; never share those files for crash
-  deobfuscation.
+- **Where the topic is.** On the Mac in `~/.config/cla-home/ntfy_topic` (mode 600), and on the unit in
+  `/data/user_de/0/app.clahome/files/ntfy_topic`, owned by CLA Home's uid with mode 600: other apps on the unit can't
+  read it. It is not in the APK, in `BuildConfig`, in the R8 mapping or in any build output (checked on the debug and
+  release builds of this change, without printing it). Root can still read it, and this unit's adb runs as root on Wi-Fi with no
+  authentication: keep network adb off when not deploying (docs/SECURITY.md).
+- **In transit.** Provisioning sends the topic over the adb connection, which over Wi-Fi is unencrypted. Provision
+  over USB, or on a network you trust (home Wi-Fi, not a public one).
 - **Never share the Shortcut** (iCloud link, AirDrop): it embeds the publish URL.
-- To rotate: create a new topic (section 1), rebuild and reinstall, then update the URL in the Shortcut (section
-  2 and 3.4). Old messages to the old topic are ignored.
+- **To rotate:** create a new topic (section 1), run `deploy/provision-ntfy.sh` (no rebuild, no reinstall), then
+  update the URL in the Shortcut from the new QR (section 2 and 3.4). Old messages to the old topic are ignored.
+- **To turn it off:** `deploy/provision-ntfy.sh --remove`.
 
 ## 8. Related owner setup (DEVICE-STAGE, with the owner)
 

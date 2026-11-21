@@ -13,8 +13,10 @@
 # What it does (idempotent):
 #   1. Backs up what it is about to change to deploy/backups/<time>-rollback/ (current HOME, settings, our files).
 #   2. Restores the stock HOME (com.touchus.benchilauncher/.Launcher, or the HOME recorded in the backup).
-#   3. Removes our files: /system/priv-app/ClaHome, the privapp whitelist, the optional multi-display XML.
-#      (The package manager wipes /data/data/app.clahome itself when it no longer finds the APK at boot.)
+#   3. Removes our files: /system/priv-app/ClaHome, the privapp whitelist, the optional multi-display XML, and the
+#      Send-to-CLA topic (/data/user_de/0/app.clahome/files/ntfy_topic, deleted explicitly and never backed up).
+#      (The package manager wipes /data/data/app.clahome and /data/user_de/0/app.clahome itself when it no longer
+#      finds the APK at boot; the explicit delete also covers --no-reboot.)
 #   4. Restores the settings: screen_off_timeout=60000 and stay_on_while_plugged_in=0 (the stock values),
 #      enable_freeform_support as before the install, and our notification-listener grant removed.
 #   5. Reboots and checks the stock launcher is HOME again.
@@ -83,6 +85,8 @@ fi
 step "3/5 Removing CLA Home files"
 mut "cmd notification disallow_listener $LISTENER 2>/dev/null || true"
 mut "am force-stop $OUR_PKG"
+# The secret Send-to-CLA topic goes now, whatever happens to the rest of the app data (never backed up).
+mut "rm -f $NTFY_FILE_DEVICE $NTFY_TMP_DEVICE"
 if [[ "$(q "[ -e '$PRIVAPP_DIR' ] || [ -e '$PRIVAPP_XML_DEVICE' ] || [ -e '$MULTIDISPLAY_XML_DEVICE' ] && echo yes")" == "yes" ]]; then
   remount_system
   mut "rm -rf $PRIVAPP_DIR"
@@ -113,6 +117,9 @@ if [[ $REBOOT -eq 1 ]]; then
   if [[ $DRY_RUN -eq 0 ]]; then
     [[ "$(current_home)" == "$home" ]] || warn "HOME is '$(current_home)', expected $home"
     if q pm path "$OUR_PKG" | grep -q '^package:'; then warn "$OUR_PKG is still installed"; fi
+    if [[ "$(q "[ -e $NTFY_FILE_DEVICE ] && echo yes" || true)" == "yes" ]]; then
+      warn "The Send to CLA topic is still on the unit: delete $NTFY_FILE_DEVICE"
+    fi
   fi
 else
   info "--no-reboot: reboot the unit to finish (the package manager drops CLA Home at the next boot)"

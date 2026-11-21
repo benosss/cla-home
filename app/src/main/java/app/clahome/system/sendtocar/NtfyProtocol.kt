@@ -33,14 +33,22 @@ internal object NtfyProtocol {
 
     val DEFAULT_BASE: HttpUrl = "https://ntfy.sh/".toHttpUrl()
 
-    /** REQUIREMENTS C6: exactly 32 characters of [A-Za-z0-9_-]. */
-    private val TOPIC = Regex("[A-Za-z0-9_-]{32}")
+    /**
+     * A topic is [MIN_TOPIC_CHARS]..[MAX_TOPIC_CHARS] characters of [A-Za-z0-9_-] (REQUIREMENTS C6; the owner's is 32).
+     * deploy/common.sh (`ntfy_topic_check`) applies the same rule on the Mac before provisioning.
+     */
+    const val MIN_TOPIC_CHARS = 24
+    const val MAX_TOPIC_CHARS = 64
+    private val TOPIC = Regex("[A-Za-z0-9_-]{$MIN_TOPIC_CHARS,$MAX_TOPIC_CHARS}")
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = false
     }
 
     fun isValidTopic(topic: String): Boolean = TOPIC.matches(topic)
+
+    /** The topic in [raw] (a provisioned file's text) with surrounding whitespace trimmed, or null if it isn't one. */
+    fun parseTopic(raw: String): String? = raw.trim().takeIf(::isValidTopic)
 
     fun parse(line: String): NtfyEvent? = try {
         json.decodeFromString(NtfyEvent.serializer(), line)
