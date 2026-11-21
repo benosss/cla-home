@@ -41,7 +41,7 @@ If a source and this file disagree, this file wins. Each item has an ID and an o
 - **A9** Outside temperature is shown once, from the car. Weather shows conditions, not a second temperature.
 - **A10** Status tiles are flat and don't look like buttons. Trip time replaces RPM. The climate card is read-only.
 - **A11** Night mode follows the car's low-beam signal: art dims to 70%, glow to 15%, whites to #E0E0E0.
-- **A12** Lockouts above 5 km/h: no video, no keyboard, full app screens only when parked, lists capped at 6 rows. Waze and CarPlay are exceptions: both are driving interfaces and can open while moving (owner decision, 2026-11-21).
+- **A12** Lockouts above 5 km/h: no video, no keyboard, full app screens only when parked, lists capped at 6 rows. Waze and CarPlay are exceptions: both are driving interfaces and can open while moving (owner decision, 2026-11-21). The stock phone screen (dialpad, contacts) stays locked while moving except during a call; calls work from the wheel and the call card (owner decision, 2026-11-21).
 - **A13** Pages follow DESIGN.md: Home, Media, Phone, Car, Apps, Settings. Every page and overlay has a Roborazzi screenshot test.
 - **A14** Hidden pages and panels draw nothing. For example, the Waze card must not show on other pages.
 
@@ -51,7 +51,7 @@ If a source and this file disagree, this file wins. Each item has an ID and an o
 - **B3** Doors, boot and bonnet appear on the Home car card and the Car page outline, with a red alert if one opens while moving. Right front is the DRIVER door (right-hand drive).
 - **B4** Tyre pressures: TPMS reads a fixed 260 on all wheels, so treat it as unsupported and hide tyre stats. Show them automatically only if the values ever vary plausibly.
 - **B5** Seatbelt, handbrake, lights, ESP and Sport go on the Car page. Seatbelt and handbrake raise alerts while moving. ESP and Sport show only if the CAN box reports them.
-- **B6** Range, fuel, odometer, outside temperature, average speed and trip time appear live on the Home car card and the Car page. They come from the 0x35 running-info frame.
+- **B6** Range, fuel, odometer, outside temperature, average speed and trip time appear live on the Home car card and the Car page. They come from the 0x35 running-info frame. This car's CAN box never reports fuel level, so the Home car card shows average speed in the fuel slot (owner decision, 2026-11-21).
 - **B7** Climate status shows on Home and the Car page. The climate overlay appears when the climate panel is used and hides 4 s after the last change.
 - **B8** Car volume: an overlay bar on the driver's side (right edge) while the volume changes, hiding after 1.5 s. It may overlap the right edge of the Waze map for that time but never dims it. This is an owner-approved exception to G3 (2026-11-21).
 - **B9** Bluetooth calls and contacts live on the Phone page (stock BT via `main_phone`). The incoming-call overlay can appear on any page.
@@ -81,7 +81,7 @@ If a source and this file disagree, this file wins. Each item has an ID and an o
     - dedupe by message id;
     - never open arbitrary URLs.
   - **Action:** start navigation with a `waze://?ll=…&navigate=yes` or `waze://?q=…&navigate=yes` intent so it shows in the embedded panel. Show a short "Route from iPhone" feedback toast or banner.
-  - **Secret:** the topic is read from `~/.config/cla-home/ntfy_topic` into `BuildConfig.NTFY_TOPIC` (32 chars, `[A-Za-z0-9_-]`). Never print, log, commit or put it in screenshots. If it's missing, the feature is disabled, not the build broken.
+  - **Secret:** the topic must NOT be in the APK (owner decision, 2026-11-21). `deploy/install.sh` provisions it from `~/.config/cla-home/ntfy_topic` (32 chars, `[A-Za-z0-9_-]`) into the app's private device-protected storage, owned by the app's uid with mode 600. It never goes on a command line, and is never echoed, logged, committed or shown in screenshots. The app reads it at runtime. If it's missing or invalid, the relay is DISABLED and Settings says how to set it up.
   - **Owner setup:** Settings shows a QR code of the publish URL. docs/SEND-TO-CAR.md describes the iPhone Shortcut setup without the secret.
 
 ## D. Media [media + ui]
@@ -90,7 +90,7 @@ If a source and this file disagree, this file wins. Each item has an ID and an o
 - **D3** The visualiser runs on audio session 0. If capture is silent (audio may go through the amp relay), fall back to an animated pattern driven by playback state. Energy scales with speed.
 - **D4** Spotify continues from the iPhone automatically:
   - **When:** on car start, screen wake or plug-in, check the Spotify account. If the iPhone is playing, transfer playback to the car's Spotify at the same song and position via Connect (`PUT /v1/me/player`), and the phone goes quiet. This works without the cable.
-  - **Sign-in:** PKCE with redirect `clahome://callback`, a one-time WebView sign-in on the screen, EncryptedSharedPreferences and token refresh.
+  - **Sign-in:** PKCE with redirect `clahome://callback`, a one-time WebView sign-in on the screen, EncryptedSharedPreferences and token refresh. Token storage may be the Android Keystore AES-256-GCM wrapper (equivalent to EncryptedSharedPreferences, which is deprecated). The owner was told on 2026-11-21 and the wrapper stays.
 - **D5** YT Music can't be transferred; it shows through its media session (BT audio from the phone, or the app on the unit).
 - **D6** Media page: sources (Spotify, YT Music, Car radio, Bluetooth audio), now playing with the visualiser, and up next.
 - **D7** The Spotify client ID is read from `~/.config/cla-home/spotify_client_id` and never printed or logged.
