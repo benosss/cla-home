@@ -22,8 +22,11 @@ secrets.properties
 # local reference material (decompiled stock firmware, device logs) — never commit
 reference/
 
-# device backups made by deploy/install.sh
+# device backups made by deploy/install.sh, update.sh, rollback.sh
 deploy/backups/
+
+# car-test evidence from deploy/collect.sh: local only (logcat may hold phonebook lines; screenshots may show callers)
+deploy/captures/
 
 # parallel agent worktrees
 .worktrees/

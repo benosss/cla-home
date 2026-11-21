@@ -24,6 +24,8 @@ import app.clahome.R
 import app.clahome.appGraph
 import app.clahome.core.AppServices
 import app.clahome.core.HandoffReason
+import app.clahome.system.diag.DiagnosticsCollector
+import app.clahome.system.diag.DiagnosticsDump
 import app.clahome.ui.overlay.OutsideOverlayWindow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -34,6 +36,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import java.io.FileDescriptor
+import java.io.PrintWriter
 
 /**
  * Foreground service that keeps the car pipeline (log reader, overlays, the Send-to-CLA relay) alive while Home
@@ -85,6 +89,24 @@ class CarCoreService : LifecycleService() {
         networkCallback?.let { cb -> runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) } }
         receiver?.let { runCatching { unregisterReceiver(it) } }
         super.onDestroy()
+    }
+
+    /**
+     * The diagnostics snapshot for the car tests (docs/CAR-TEST.md, deploy/collect.sh):
+     * `adb shell dumpsys activity service app.clahome/.system.CarCoreService [--no-frames]`. dumpsys requires
+     * android.permission.DUMP from the caller (adb shell, system), so nothing new is exported. No PII and no secrets:
+     * [DiagnosticsDump] prints states, rates and package names only. Runs on the main thread (Android's dump path);
+     * the one slow part, the per-frame-type rates from `logcat -d`, is capped at 3 s and skipped with `--no-frames`.
+     */
+    override fun dump(fd: FileDescriptor?, writer: PrintWriter?, args: Array<out String>?) {
+        val out = writer ?: return
+        if (CrashGuard.isTripped(this)) {
+            out.println(DiagnosticsDump.HEADER)
+            out.println("crashGuard.safeMode: true (CLA Home is off; the stock launcher is HOME until a new APK is installed)")
+            out.flush()
+            return
+        }
+        DiagnosticsCollector.dump(this, graph, args, out)
     }
 
     private fun followScreen() {

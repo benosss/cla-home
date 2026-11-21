@@ -8,7 +8,21 @@
   - `lastRoute.value.receivedAtMs` uses `graph.env.clock` (elapsedRealtime base). The UI shows "Route from iPhone" for 4 s after it and never for a route that is older when the UI starts.
   - `status.lastError` never contains the topic or the URL. The UI also redacts the URL and its last path segment before showing it (`redactTopic`), but that is only a backstop.
 - **Why:** REQUIREMENTS C6 and I1. The QR code is drawn only after "Show setup code", only when parked, for at most 60 s, and the URL is never rendered as text.
-- **Workaround until then:** with `DisabledSendToCarRelay` the card shows "Not set up in this build" and no QR button.
+
+## Send to CLA: the DISABLED wording and the setup-code report (car-test kit, 2026-11-21)
+
+- **Status:** open (requested by `feat/car-test-kit`; the UI files belong to the UI agent).
+- **What:**
+  1. `ui/pages/SettingsPage.kt` `relayText(RelayState.DISABLED)` still says "Not set up in this build". The topic is no
+     longer in the build: it is provisioned on the unit. Say "Not set up: run deploy/provision-ntfy.sh" (or show the
+     relay's fixed, non-secret `lastError` reason), matching docs/STATUS.md and docs/SEND-TO-CAR.md.
+  2. Report the setup QR's visibility to the service dump: call
+     `app.clahome.system.diag.SetupCodeReport.report(ui.setupCodeRevealed)` whenever `UiState.setupCodeRevealed`
+     changes (for example a `LaunchedEffect(ui.setupCodeRevealed)` next to `SetupCodeTimeout` in `ui/UiModule.kt`).
+     A flag only, never the code or the URL.
+- **Why:** C6/I1. `deploy/collect.sh --screenshot` refuses unless the dump says `setupCode: hidden`. Without the report,
+  the dump can only say `possible` whenever Settings is in front with a topic provisioned, so screenshots of Settings
+  are always refused (fail safe). With it, the dump says `revealed` or `hidden` exactly.
 
 ## Radar levels in CarState
 

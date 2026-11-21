@@ -83,9 +83,15 @@ class DeployScriptsTest {
 
     @Test
     fun everyDeployScriptParses() {
-        val scripts = (deploy.listFiles { f -> f.name.endsWith(".sh") }.orEmpty().toList() + File(deploy, "testing/adb"))
+        val fakes = listOf("testing/adb", "testing/sdk/build-tools/34.0.0/apksigner", "testing/sdk/build-tools/34.0.0/aapt2")
+        val scripts = (deploy.listFiles { f -> f.name.endsWith(".sh") }.orEmpty().toList() + fakes.map { File(deploy, it) })
             .sortedBy { it.name }
-        assertTrue(scripts.map { it.name }.containsAll(listOf("install.sh", "rollback.sh", "provision-ntfy.sh", "common.sh")))
+        assertTrue(
+            scripts.map { it.name }.containsAll(
+                listOf("install.sh", "rollback.sh", "provision-ntfy.sh", "common.sh", "preflight.sh", "update.sh", "collect.sh"),
+            ),
+        )
+        for (f in fakes) assertTrue("$f must be executable", File(deploy, f).canExecute())
         for (s in scripts) assertTrue("bash -n ${s.name}", ok("bash", "-n", s.path))
     }
 

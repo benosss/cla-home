@@ -13,7 +13,10 @@
 # What it does (idempotent):
 #   1. Backs up what it is about to change to deploy/backups/<time>-rollback/ (current HOME, settings, our files).
 #   2. Restores the stock HOME (com.touchus.benchilauncher/.Launcher, or the HOME recorded in the backup).
-#   3. Removes our files: /system/priv-app/ClaHome, the privapp whitelist, the optional multi-display XML, and the
+#   3. Resets CLA Home's AOT compile (cmd package compile --reset app.clahome) and removes a /data update made by
+#      deploy/update.sh (pm uninstall app.clahome on an updated system app removes only the update; without this,
+#      Android 9 would keep the update as a plain app once the /system copy is gone). Then removes our files:
+#      /system/priv-app/ClaHome, the privapp whitelist, the optional multi-display XML, and the
 #      Send-to-CLA topic (/data/user_de/0/app.clahome/files/ntfy_topic, deleted explicitly and never backed up).
 #      (The package manager wipes /data/data/app.clahome and /data/user_de/0/app.clahome itself when it no longer
 #      finds the APK at boot; the explicit delete also covers --no-reboot.)
@@ -28,7 +31,7 @@ INSTALL_BACKUP=""
 RESTORE_ZLINK_HIDDEN=0
 REBOOT=1
 
-usage() { sed -n '2,22p' "$0"; exit "${1:-0}"; }
+usage() { sed -n '2,25p' "$0"; exit "${1:-0}"; }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -85,6 +88,15 @@ fi
 step "3/5 Removing CLA Home files"
 mut "cmd notification disallow_listener $LISTENER 2>/dev/null || true"
 mut "am force-stop $OUR_PKG"
+installed_state="$(pkg_state "$(our_package_dump || true)")"
+if [[ "$installed_state" != "none" ]]; then
+  # Undo of the AOT compile done by install.sh / update.sh.
+  mut "cmd package compile --reset $OUR_PKG" || warn "cmd package compile --reset failed (harmless: the package goes at the reboot)"
+fi
+if [[ "$installed_state" == "system+update" || "$installed_state" == "data" ]]; then
+  # The update from deploy/update.sh lives in /data/app. For an updated system app this removes only the update.
+  mut "pm uninstall $OUR_PKG" || warn "Could not remove the /data update of $OUR_PKG; after the reboot run: adb shell pm uninstall $OUR_PKG"
+fi
 # The secret Send-to-CLA topic goes now, whatever happens to the rest of the app data (never backed up).
 mut "rm -f $NTFY_FILE_DEVICE $NTFY_TMP_DEVICE"
 if [[ "$(q "[ -e '$PRIVAPP_DIR' ] || [ -e '$PRIVAPP_XML_DEVICE' ] || [ -e '$MULTIDISPLAY_XML_DEVICE' ] && echo yes")" == "yes" ]]; then
