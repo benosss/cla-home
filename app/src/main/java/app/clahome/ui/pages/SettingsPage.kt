@@ -240,11 +240,11 @@ internal fun SettingsPage(rows: List<SettingsRow>, m: SettingsModel, a: Settings
                         val active = m.waze.preferred == s
                         Box(
                             Modifier
+                                .weight(1f)
+                                .tap(enabled = !m.moving) { a.onWazeStrategy(s) }
                                 .focusRing(focus.isFocused(strategyBase + i), 24)
                                 .height(80.px)
-                                .weight(1f)
-                                .background(if (active) LocalInk.current.metal else SolidColor(Tokens.Button), RoundedCornerShape(24.px))
-                                .tap(enabled = !m.moving) { a.onWazeStrategy(s) },
+                                .background(if (active) LocalInk.current.metal else SolidColor(Tokens.Button), RoundedCornerShape(24.px)),
                             contentAlignment = Alignment.Center,
                         ) {
                             val color = when {
@@ -274,11 +274,11 @@ private fun SimData(u: DataUsage?, focused: Boolean, moving: Boolean, a: Setting
         if (u != null) {
             Box(
                 Modifier
+                    .tap(enabled = !moving) { a.setDataLimit(nextDataLimit(u.limitBytes)) }
                     .focusRing(focused, 24)
                     .height(80.px)
                     .width(200.px)
-                    .background(Tokens.Button, RoundedCornerShape(24.px))
-                    .tap(enabled = !moving) { a.setDataLimit(nextDataLimit(u.limitBytes)) },
+                    .background(Tokens.Button, RoundedCornerShape(24.px)),
                 contentAlignment = Alignment.Center,
             ) {
                 val label = u.limitBytes?.let { "Limit ${formatBytes(it)}" } ?: "No limit"
@@ -335,11 +335,11 @@ private fun SendToCarCard(m: SendToCarModel, nowMs: Long, focused: Boolean, a: S
                         Spacer(Modifier.height(24.px))
                         Box(
                             Modifier
+                                .tap(enabled = !m.moving, onClick = a.revealSetupCode)
                                 .focusRing(focused, 24)
                                 .fillMaxWidth()
                                 .height(80.px)
-                                .background(if (m.moving) SolidColor(Tokens.Button) else ink.metal, RoundedCornerShape(24.px))
-                                .tap(enabled = !m.moving, onClick = a.revealSetupCode),
+                                .background(if (m.moving) SolidColor(Tokens.Button) else ink.metal, RoundedCornerShape(24.px)),
                             contentAlignment = Alignment.Center,
                         ) {
                             BasicText("Show setup code", style = text(24, FontWeight.SemiBold, color = if (m.moving) Tokens.Sub else Tokens.OnMetal))
@@ -368,7 +368,7 @@ internal val SETUP_STEPS = listOf(
 @Composable
 private fun SmallPill(label: String, focused: Boolean, onClick: () -> Unit) {
     Box(
-        Modifier.focusRing(focused, 24).height(80.px).width(160.px).background(Tokens.Button, RoundedCornerShape(24.px)).tap(onClick = onClick),
+        Modifier.tap(onClick = onClick).focusRing(focused, 24).height(80.px).width(160.px).background(Tokens.Button, RoundedCornerShape(24.px)),
         contentAlignment = Alignment.Center,
     ) {
         BasicText(label, style = text(24, FontWeight.SemiBold))
@@ -415,7 +415,7 @@ private fun Diag(label: String, value: String) {
 private fun RowItem(r: SettingsRow, focused: Boolean, enabled: Boolean) {
     val ink = LocalInk.current
     Row(
-        Modifier.focusRing(focused, 20).fillMaxWidth().height(96.px).tap(enabled = enabled, onClick = r.onClick).padding(horizontal = 8.px),
+        Modifier.tap(enabled = enabled, onClick = r.onClick).focusRing(focused, 20).fillMaxWidth().height(96.px).padding(horizontal = 8.px),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(60.px).background(Tokens.Button, RoundedCornerShape(18.px)), contentAlignment = Alignment.Center) {
@@ -498,10 +498,10 @@ private fun ConnectPicker(m: SpotifyAccountModel, rows: List<ConnectDevice?>, fo
                         val pinned = if (d == null) m.devices.none { it.isPinned } else d.isPinned
                         Row(
                             Modifier
+                                .tap { a.pinDevice(d?.id) }
                                 .focusRing(focusedAt(i + 1), 20)
                                 .fillMaxWidth()
                                 .height(80.px)
-                                .tap { a.pinDevice(d?.id) }
                                 .padding(horizontal = 12.px),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -587,10 +587,10 @@ internal fun SpotifyAccountPage(m: SpotifyAccountModel, a: SpotifyAccountActions
                         val metal = i == 0 && enabled
                         Box(
                             Modifier
+                                .tap(enabled, onClick = onClick)
                                 .focusRing(focus.isFocused(i), 24)
                                 .height(88.px)
                                 .background(if (metal) LocalInk.current.metal else SolidColor(Tokens.Button), RoundedCornerShape(24.px))
-                                .tap(enabled, onClick = onClick)
                                 .padding(horizontal = 36.px),
                             contentAlignment = Alignment.Center,
                         ) {

@@ -1,7 +1,6 @@
 package app.clahome.ui.pages
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -56,6 +55,8 @@ import app.clahome.ui.components.tap
 import app.clahome.ui.home.appColor
 import app.clahome.ui.home.isBluetoothSource
 import app.clahome.ui.home.songTint
+import app.clahome.ui.motion.CARD_TINT_MS
+import app.clahome.ui.motion.LocalMotion
 import app.clahome.ui.theme.Icon
 import app.clahome.ui.theme.Icons
 import app.clahome.ui.theme.LocalInk
@@ -190,10 +191,10 @@ private fun SourceRow(s: Source, focused: Boolean) {
     val ink = LocalInk.current
     Row(
         Modifier
+            .tap(enabled = !s.locked, onClick = s.onClick)
             .focusRing(focused, 20)
             .fillMaxWidth()
             .height(100.px)
-            .tap(enabled = !s.locked, onClick = s.onClick)
             .padding(horizontal = 8.px),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -218,8 +219,9 @@ private fun NowPlayingCard(m: MediaModel, a: MediaActions, transport: List<Trans
     }
     val media = m.media
     val colors = media?.colors ?: MediaColors.Neutral
-    val c1 = animateColorAsState(colors.c1, tween(1_500), label = "np-c1")
-    val c2 = animateColorAsState(colors.c2, tween(1_500), label = "np-c2")
+    val motion = LocalMotion.current
+    val c1 = animateColorAsState(colors.c1, motion.colorSpec(CARD_TINT_MS), label = "np-c1")
+    val c2 = animateColorAsState(colors.c2, motion.colorSpec(CARD_TINT_MS), label = "np-c2")
     val shape = RoundedCornerShape(28.px)
     Box(modifier.songTint(c1, c2, 28f).border(1.px, Color(0x1AFFFFFF), shape).padding(32.px)) {
         if (media == null) {
@@ -359,10 +361,10 @@ private fun UpNextCard(m: MediaModel, queue: List<QueueItem>, a: MediaActions, m
                 // A tap plays it in the app (skipToQueueItem); an entry without a queue id can't be played.
                 Row(
                     Modifier
+                        .tap(enabled = item.playable) { a.skipToQueueItem(item) }
                         .focusRing(focus.isFocused(focusBase + i), 16)
                         .fillMaxWidth()
-                        .height(88.px)
-                        .tap(enabled = item.playable) { a.skipToQueueItem(item) },
+                        .height(88.px),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(Modifier.size(64.px).clip(RoundedCornerShape(12.px)).background(Color(0xFF1A1A1F)), contentAlignment = Alignment.Center) {

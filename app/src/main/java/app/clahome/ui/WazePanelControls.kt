@@ -45,10 +45,10 @@ private val SearchIcon: ImageVector = ImageVector.Builder("search", 24.dp, 24.dp
 internal fun WazeSearchButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
     Box(
         modifier
-            .size(WAZE_BUTTON.px)
-            .background(Color(0xE00A0A0C), RoundedCornerShape(24.px))
             .semantics { contentDescription = "Waze search" }
-            .tap(onClick = onClick),
+            .tap(onClick = onClick)
+            .size(WAZE_BUTTON.px)
+            .background(Color(0xE00A0A0C), RoundedCornerShape(24.px)),
         contentAlignment = Alignment.Center,
     ) {
         Icon(SearchIcon, 34, LocalInk.current.silver)

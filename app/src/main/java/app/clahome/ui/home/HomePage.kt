@@ -1,7 +1,6 @@
 package app.clahome.ui.home
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -66,6 +65,8 @@ import app.clahome.ui.components.ProgressBar
 import app.clahome.ui.components.VisualizerBars
 import app.clahome.ui.components.visualizerEnergy
 import app.clahome.ui.components.tap
+import app.clahome.ui.motion.CARD_TINT_MS
+import app.clahome.ui.motion.LocalMotion
 import app.clahome.ui.is24Hour
 import app.clahome.ui.theme.Icon
 import app.clahome.ui.theme.Icons
@@ -116,10 +117,10 @@ internal fun HomePage(m: HomeModel, a: HomeActions) {
         Box(
             Modifier
                 .offset((Tokens.WAZE_X + Tokens.WAZE_W - 24 - 80).px, (Tokens.PAD + 24).px)
-                .size(80.px)
-                .background(Color(0xE00A0A0C), RoundedCornerShape(24.px))
                 .semantics { contentDescription = "Waze full screen" }
-                .tap(onClick = a.expandWaze),
+                .tap(onClick = a.expandWaze)
+                .size(80.px)
+                .background(Color(0xE00A0A0C), RoundedCornerShape(24.px)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(Icons.Expand, 34, LocalInk.current.silver)
@@ -292,8 +293,10 @@ internal val MUSIC_CARD_BASE = Color(0xFF0E0E12)
 private fun MusicCard(m: HomeModel, a: HomeActions, modifier: Modifier) {
     val media = m.media
     val colors = media?.colors ?: MediaColors.Neutral
-    val c1 = animateColorAsState(colors.c1, tween(1_500), label = "card-c1")
-    val c2 = animateColorAsState(colors.c2, tween(1_500), label = "card-c2")
+    // The card lands first (900 ms) and the room's glow follows (1.5 s, BlobBackground): docs/MOTION.md "Colour".
+    val motion = LocalMotion.current
+    val c1 = animateColorAsState(colors.c1, motion.colorSpec(CARD_TINT_MS), label = "card-c1")
+    val c2 = animateColorAsState(colors.c2, motion.colorSpec(CARD_TINT_MS), label = "card-c2")
     val shape = RoundedCornerShape(28.px)
     Box(
         modifier
@@ -379,6 +382,8 @@ private fun Artwork(m: HomeModel, media: MediaState, a: HomeActions, c1: State<C
     }
     Box(
         Modifier
+            .semantics { contentDescription = "Open ${media.appLabel}" }
+            .tap { if (locked) lockedTapped = true else a.openApp(artworkTarget(media.appPackage)) }
             .fillMaxWidth()
             .height(height.px)
             // Soft shadow in c1; the colour is read in the layer block so the crossfade doesn't recompose.
@@ -389,9 +394,7 @@ private fun Artwork(m: HomeModel, media: MediaState, a: HomeActions, c1: State<C
                 ambientShadowColor = c1.value
                 spotShadowColor = c1.value
             }
-            .background(Color(0xFF1A1A1F))
-            .semantics { contentDescription = "Open ${media.appLabel}" }
-            .tap { if (locked) lockedTapped = true else a.openApp(artworkTarget(media.appPackage)) },
+            .background(Color(0xFF1A1A1F)),
         contentAlignment = Alignment.Center,
     ) {
         val art = media.art
@@ -441,10 +444,10 @@ private fun CarAudioHint(message: String, onOpen: () -> Unit) {
         Spacer(Modifier.height(12.px))
         Row(
             Modifier
+                .tap(onClick = onOpen)
                 .fillMaxWidth()
                 .height(80.px)
-                .background(Tokens.Button, RoundedCornerShape(24.px))
-                .tap(onClick = onOpen),
+                .background(Tokens.Button, RoundedCornerShape(24.px)),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -509,10 +512,10 @@ private fun AppButton(label: String, dot: Color, locked: Boolean, onClick: () ->
     val ink = LocalInk.current
     Row(
         Modifier
+            .tap(enabled = !locked, onClick = onClick)
             .height(88.px)
             // Locked (moving): no button surface, so it doesn't invite a tap that does nothing (A12).
             .then(if (locked) Modifier.alpha(0.45f) else Modifier.background(Tokens.Button, RoundedCornerShape(24.px)))
-            .tap(enabled = !locked, onClick = onClick)
             .padding(horizontal = 28.px),
         verticalAlignment = Alignment.CenterVertically,
     ) {

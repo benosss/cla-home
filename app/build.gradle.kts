@@ -106,6 +106,8 @@ android {
                 // Robolectric native graphics, required by Roborazzi to render real pixels.
                 // Default device (1920x720 px, density 240, SDK 28) is in src/test/resources/robolectric.properties.
                 test.systemProperty("robolectric.graphicsMode", "NATIVE")
+                // docs/MOTION.md recordings (MotionRecordings): only with -Pmotion.record=true.
+                test.systemProperty("motion.record", providers.gradleProperty("motion.record").getOrElse("false"))
                 test.maxHeapSize = "2g"
                 // DeployScriptsTest and ManifestPolicyTest read ../deploy: a change there must re-run the tests.
                 // deploy/backups/ holds device backups from real deploys, never test input.
