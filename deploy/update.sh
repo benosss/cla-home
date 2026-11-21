@@ -23,8 +23,9 @@
 #   5. AOT-compiles it (cmd package compile -m speed -f), so the first animations aren't interpreted.
 #   6. Restarts cleanly: am force-stop, then HOME to the front (HomeActivity starts the app graph, which starts
 #      CarCoreService: SystemModule.start). Confirms our HOME activity resumed and CarCoreService runs.
-# A /system copy only wins over a /data update with a HIGHER versionCode: install.sh stops if the unit's /data update
-# is >= the APK it would push. The build's versionCode is 1000 + the git commit count, so later builds are higher.
+# This unit keeps a /data update active even over a newer /system copy, so install.sh, after its reboot, installs the
+# same APK as the /data update too (adb install -r -d) and verifies it. The build's versionCode is 1000 + the git
+# commit count, so later builds are higher.
 # Undo: update.sh --revert (the previous APK), or deploy/rollback.sh (removes CLA Home).
 set -euo pipefail
 # shellcheck source=deploy/common.sh

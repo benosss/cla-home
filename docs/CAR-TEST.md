@@ -340,7 +340,7 @@ What `summary.txt` gives:
   It backs up the active APK, installs as an update of the system app, checks the PRIVILEGED flags and grants, AOT-compiles and restarts.
 - Back one build: `deploy/update.sh --revert`.
 - `deploy/install.sh` only for the first install, or when /system files change (the privapp whitelist, `--multidisplay`).
-  It stops if the unit has a /data update with a versionCode >= the new APK (use `update.sh` then).
+  After the reboot, a /data update that is still active is replaced by the same APK (`adb install -r -d`), its flags and grants are verified, and steps 6-8 continue.
 - Every build's versionCode is 1000 + the git commit count, so a later build always has the higher code.
 - New or rotated Send-to-CLA topic: `deploy/provision-ntfy.sh` (no rebuild).
 

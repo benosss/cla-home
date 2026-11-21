@@ -176,11 +176,13 @@ class CarTestKitScriptsTest {
     }
 
     @Test
-    fun preflightReportsADataUpdateThatWouldStopInstallSh() {
+    fun preflightReportsThatInstallShAlsoReplacesADataUpdate() {
         val r = run("preflight.sh", "--apk", apk.path, env = mapOf("FAKE_ADB_INSTALL" to "update", "FAKE_ADB_DATA_VC" to "1040"))
-        assertEquals(r.output, 0, r.exit) // a warning, not a failure: update.sh is the way forward
+        assertEquals(r.output, 0, r.exit) // the downgrade is a warning, not a failure
         assertTrue(r.output.contains("system (1010) + data update (1040)"))
-        assertTrue(r.output.contains("WARN  install.sh"))
+        assertTrue(r.output.contains("OK    install.sh"))
+        assertTrue(r.output.contains("will also install this APK as the /data update"))
+        assertFalse(r.output.contains("WARN  install.sh"))
         assertTrue(r.output.contains("OLDER than the installed 1040"))
         assertReadOnly(r)
     }

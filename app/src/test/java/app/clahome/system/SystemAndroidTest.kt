@@ -255,7 +255,7 @@ class SystemAndroidTest {
         val host = WazeHostImpl(FakeServices(app))
         host.setPreferredStrategy(WazeStrategy.FREEFORM)
         assertEquals(WazeStrategy.FREEFORM, host.strategy.value)
-        val panel = android.graphics.Rect(1168, 24, 1896, 696)
+        val panel = android.graphics.Rect(1032, 24, 1760, 696)
         host.setPanelBounds(panel)
         val started = shadowOf(app).nextStartedActivityForResult
         assertEquals(Packages.WAZE, started.intent.`package` ?: started.intent.component?.packageName)

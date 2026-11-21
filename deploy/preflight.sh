@@ -164,8 +164,8 @@ else
       else
         wa "APK vs installed" "$APK_VC is OLDER than the installed $active_vc (update.sh would downgrade)"
       fi
-      if [[ "$state" == "system+update" ]] && ((active_vc >= APK_VC)); then
-        wa "install.sh" "would stop: the /data update ($active_vc) >= this APK; use update.sh (or update.sh --revert)"
+      if [[ "$state" == "system+update" ]]; then
+        ok "install.sh" "will also install this APK as the /data update ($active_vc now) after the reboot"
       fi
     fi
     if [[ "$state" != "none" && "$state" != "data" ]]; then

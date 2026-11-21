@@ -193,9 +193,11 @@ is dropped. Answer/hang up from our UI go to `BluetoothService.assistantReceiver
    again in this process after 2 launches with no frames (diagnostics then says so).
 9. **The stock floating ball.** `MainService.onCreate` (and `Launcher.onPause`) start `NavigationBarUtil`'s 2 s
    loop, which shows `FloatingBallLayout`: a system-uid `TYPE_SYSTEM_ALERT` window at the left edge, vertically
-   centred, i.e. over our rail's Phone icon. Nothing in our app can hide a system-uid window, and the stock OS stays
-   as it is. The ball remembers where it is dragged (stock prefs `config.xml` keys `mLayoutx`/`mLayouty`): drag it
-   once to the bottom-left corner, below the Apps icon, where the rail has no target (owner setup, docs/STATUS.md).
+   centred. With the rail at the right edge (2026-11-21) that is our info column, over the gap between the time and
+   car cards (y 348-372), where Home has no touch target. Nothing in our app can hide a system-uid window, and the
+   stock OS stays as it is. The ball remembers where it is dragged (stock prefs `config.xml` keys
+   `mLayoutx`/`mLayouty`): leave it, or drag it to the bottom-left corner; never to the right edge, over the rail
+   (owner setup, docs/STATUS.md).
    DEVICE-VERIFY its size and whether it shows over our HOME.
 
 Timings (1.5 s prime, 0.9 s front delay, 2.5 s guard) come from the code paths above: **DEVICE-VERIFY**.

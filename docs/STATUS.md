@@ -110,6 +110,7 @@ maps every item below to a session step and to the evidence `deploy/collect.sh` 
   - Whether the embedded panel works without `ACTIVITY_EMBEDDING` (then remove it, `docs/PERMISSIONS.md`).
   - Freeform z-order and tap-to-restore (`--freeform`).
   - The panel hidden off Home, and its bounds re-sent on return.
+  - That `WazeStayGuard` keeps Waze in the panel after a cold start (20 s guard plus task-stack events; the direct `MainActivity` start when it is exported and single-task).
 - **Next-turn chip:** Waze's real notification text.
 - **Stock launcher command timings:** 1.5 s prime, 0.9 s before fronting the stock Launcher, 2.5 s HOME guard. Check that the phone, settings and BT music screens really come to the front.
 - **Log origin:** that the stock lines show uid 1000 with `logcat -v time -v uid -s listenlogread:D`. Diagnostics says "uid unchecked" if logcat prints no uid, and counts foreign lines.
@@ -126,7 +127,7 @@ maps every item below to a session step and to the evidence `deploy/collect.sh` 
 - **Stock floating ball:** its size and whether it shows over our HOME (owner setup below).
 - **Screen off:** a touch must still reach HomeActivity with the backlight off after `main_close_screen`. Check the screen state after an ACC cycle.
 - **Volume pill:** the level when audio goes to the car's amp (`STREAM_MUSIC` may not change).
-- **Bluetooth audio:** the track-metadata frames from the stock BT module (no capture has them). BT transport only acts while stock BT music holds focus.
+- **Bluetooth audio:** the track-metadata frames from the stock BT module (no capture has them). Without them the card reads "iPhone" over "Bluetooth audio · Playing", and its transport works. BT transport only acts while stock BT music holds focus.
 - **Visualizer:** real or silent capture on session 0 through the amp relay. The arbiter falls back to the synthetic pattern on its own.
 - **Spotify:**
   - Whether the unit appears in Spotify Connect, and under which name. Fallback: pin it in the picker.
@@ -194,7 +195,7 @@ map's right edge (B8/G3); the glow cap is 39 % (A3).
 ## Owner setup on the unit (DEVICE-STAGE)
 
 - **iPhone hotspot as a fallback network (H4):** once, with the iPhone's Personal Hotspot on, open Android's Wi-Fi settings on the unit and join it (and make sure home Wi-Fi is saved too). From then on Android joins whichever is in range and stops using SIM data; the Home status line shows "Hotspot".
-- **Stock floating ball:** drag it once to the bottom-left corner, below the Apps icon. It keeps that position.
+- **Stock floating ball:** it starts at the left edge, vertically centred. With the rail on the right (2026-11-21) that is the info column, which has no touch target there: the ball sits over the gap between the time and car cards (y 348-372). Leave it, or drag it once to the bottom-left corner if it hides car-card text; never to the right edge (the rail). It keeps that position.
 - **Spotify sign-in (K5):** update Android System WebView from the Play Store first; the sign-in refuses versions older than Chromium 80.
 
 ## Device-level risks for the owner
@@ -229,7 +230,7 @@ map's right edge (B8/G3); the glow cap is 39 % (A3).
    ```
    The script:
    - Checks the signer, the privapp whitelist against the unit's permission levels, and the device.
-   - Stops if the unit holds a /data update (from `update.sh`) whose versionCode is >= the APK: use `update.sh`.
+   - Notes a /data update (from `update.sh`): after the reboot, if it is still the active copy, it is replaced by the same APK (`adb install -r -d`), its flags and grants are verified, and steps 6-8 continue.
    - Backs up to `deploy/backups/<time>-install/`.
    - Pushes the priv-app and the whitelist, verified, then keeps ZLink hidden (unless `--unhide-zlink`; CLA Home unhides it on a CarPlay tap).
    - Reboots, then AOT-compiles CLA Home (`cmd package compile -m speed -f`).

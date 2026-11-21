@@ -53,7 +53,7 @@ RenderThread work; "full rate" in J2/L7 means 47.35 fps. Consequences:
 - **The image:** API 28 has no `RenderEffect`. One 64×64 radial-gradient alpha mask is made once, then drawn three times per frame, scaled with bilinear filtering and tinted with `ColorFilter.tint(SrcIn)`. That is three textured quads per frame.
 - **The loop:** the phase is a `mutableFloatStateOf` advanced in a `withFrameNanos` loop and read only in draw. The speed is a `State` read in draw. The offsets go into one remembered `FloatArray(6)`, so there are no per-frame allocations.
 - **New in the audit:** the blobs draw in their own `graphicsLayer`, so a frame re-records only that layer, not the whole screen.
-- **Glow and motion:** they come from `core/MediaMotion.kt` (glow 0.273 parked to 0.39, the owner's A3 cap; 0.15 at night), and never stop while driving (A4).
+- **Glow and motion:** they come from `core/MediaMotion.kt` (glow 0.39 parked, rising linearly to 0.47 at 126 km/h and above, REQUIREMENTS A3; night is 0.75 × that, about 0.29 to 0.35, A11), and never stop while driving (A4).
 - **Colours:** the blobs use the song's glow colours (`MediaColors.glow1/glow2`, hue kept, HSV value 0.6-0.85), not the darkened card tint, so the glow is visible. The 1.5 s crossfade (`animateColorAsState`) is read in `drawWithCache`; the tint filters are rebuilt only while the colours change.
 - **When it runs:** the loop runs inside `repeatOnLifecycle(STARTED)` and only while not in MCU standby and not switched off with `main_close_screen` (added after the review: the MCU backlight-off leaves Android interactive, so the loop used to run on a dark screen).
 
