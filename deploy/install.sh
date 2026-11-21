@@ -19,10 +19,9 @@
 #   1. Checks: ANDROID_SERIAL set, the APK is signed with the AOSP test platform key (SHA-1 27196e38…), the device
 #      is the rooted Android 9 unit, and every permission the APK requests that the DEVICE marks privileged is in
 #      the privapp whitelist (a missing entry makes an enforcing system_server crash at every boot, and adb here
-#      runs over Wi-Fi, which lives in system_server). Stops if the unit holds a /data update of CLA Home (from
-#      deploy/update.sh) whose versionCode is >= this APK's: Android would keep that update over the new /system copy
-#      (use deploy/update.sh, or deploy/update.sh --revert). Over Wi-Fi adb it asks you to confirm a non-Wi-Fi
-#      recovery path.
+#      runs over Wi-Fi, which lives in system_server). Notes a /data update of CLA Home (from deploy/update.sh): this
+#      unit keeps such an update active even over a newer /system copy, so step 5 installs this APK as the update too.
+#      Over Wi-Fi adb it asks you to confirm a non-Wi-Fi recovery path.
 #   2. Backs up to deploy/backups/<time>-install/: HOME, package states (disabled, ZLink hidden), every setting
 #      it changes, the notification listeners, any previous CLA Home files, the stock launcher APK hash.
 #   3. Pushes the APK to /system/priv-app/ClaHome/ and the privapp-permissions XML to /system/etc/permissions/, and
@@ -30,7 +29,10 @@
 #   4. Keeps ZLink (CarPlay) hidden (pm hide, as the stock firmware ships it; --unhide-zlink to unhide it instead):
 #      CLA Home's CarPlay tile unhides it on a tap and hides it again at standby and boot (REQUIREMENTS B12).
 #      Optionally enables freeform / multi-display.
-#   5. Reboots so the package manager scans the new privileged app, then AOT-compiles it
+#   5. Reboots so the package manager scans the new privileged app. If a /data update of CLA Home is still the active
+#      copy after the reboot (seen on the car: a 1028 update stayed active over a 1039 /system copy), installs this
+#      same APK as the update the way deploy/update.sh does (adb install -r -d) and verifies the versionCode, the
+#      SYSTEM, UPDATED_SYSTEM_APP and PRIVILEGED flags and the privileged grants. Then AOT-compiles it
 #      (cmd package compile -m speed -f app.clahome; skipped when it is already compiled with speed), so the first
 #      animations aren't interpreted (docs/MOTION.md). Undo: cmd package compile --reset (rollback.sh runs it).
 #   6. Provisions the "Send to CLA" ntfy topic with deploy/provision-ntfy.sh: from ~/.config/cla-home/ntfy_topic into
@@ -54,7 +56,7 @@ MULTIDISPLAY=0
 UNHIDE_ZLINK=0
 REBOOT=1
 
-usage() { sed -n '2,44p' "$0"; exit "${1:-0}"; }
+usage() { sed -n '2,47p' "$0"; exit "${1:-0}"; }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -120,31 +122,35 @@ info "ro.control_privapp_permissions=$(q getprop ro.control_privapp_permissions 
 device_privileged="$(device_privileged_permissions)"
 [[ -n "$device_privileged" ]] || die "Could not read protection levels from the device (dumpsys package permissions, pm list permissions -f); refusing to install blind"
 missing_privileged=""
+# What a /data update must hold granted=true after step 5 (pkg_verify_update).
+PRIVILEGED_REQUESTED=""
 while IFS= read -r perm; do
   [[ -z "$perm" ]] && continue
-  if grep -qx "$perm" <<<"$device_privileged" && ! grep -qx "$perm" <<<"$whitelisted"; then
-    missing_privileged+="$perm "
-  fi
+  grep -qx "$perm" <<<"$device_privileged" || continue
+  PRIVILEGED_REQUESTED+="$perm"$'\n'
+  grep -qx "$perm" <<<"$whitelisted" || missing_privileged+="$perm "
 done <<<"$requested"
 [[ -z "$missing_privileged" ]] ||
   die "The APK requests privileged permission(s) not in $PRIVAPP_XML: ${missing_privileged}(an enforcing ROM would boot-loop). Whitelist them and rebuild."
 info "Every privileged permission the APK requests is whitelisted"
 
-# A /data update (deploy/update.sh) wins over the /system copy unless the /system copy has the higher versionCode.
+# A /data update (deploy/update.sh) of CLA Home. Stock Android 9 drops an update when /system gets a higher versionCode,
+# but this unit doesn't (seen on the car: the 1028 update stayed active over a 1039 /system copy after the reboot). So
+# with an update on the unit, step 5 installs this same APK as the update too, whatever the versionCodes.
 step "Installed CLA Home (stale-update guard)"
 INSTALLED_DUMP="$(our_package_dump || true)"
 INSTALLED_STATE="$(pkg_state "$INSTALLED_DUMP")"
 INSTALLED_VC="$(pkg_field "$(pkg_block "$INSTALLED_DUMP" "Packages:")" versionCode)"
+DATA_UPDATE=0
 case "$INSTALLED_STATE" in
   none) info "CLA Home is not installed yet" ;;
   system) info "CLA Home on /system, versionCode ${INSTALLED_VC:-?}" ;;
   *)
-    if [[ "$INSTALLED_VC" =~ ^[0-9]+$ ]] && ((INSTALLED_VC >= APK_VC)); then
-      warn "The unit holds a /data update of CLA Home (versionCode $INSTALLED_VC) that is >= this APK ($APK_VC)."
-      warn "Android keeps that update over a /system copy that isn't newer, so this install would leave the old build running."
-      die "Stopped before changing anything. Install this build with: ANDROID_SERIAL=$ANDROID_SERIAL deploy/update.sh --apk $APK (or go back first with deploy/update.sh --revert)."
-    fi
-    info "A /data update (versionCode ${INSTALLED_VC:-?}) older than this APK: Android drops it at the reboot and runs the new /system copy"
+    DATA_UPDATE=1
+    warn "The unit holds a /data copy of CLA Home (versionCode ${INSTALLED_VC:-?}; this APK is $APK_VC)."
+    warn "This unit keeps a /data update active even over a newer /system copy, so the old build would keep running."
+    info "After the reboot (step 5), this APK is installed as the update too (adb install -r -d, as deploy/update.sh"
+    info "does) and its versionCode, flags and privileged grants are verified."
     ;;
 esac
 
@@ -262,12 +268,44 @@ else
   info "Nothing new on /system; no reboot needed"
 fi
 
-if [[ $DRY_RUN -eq 0 ]]; then
-  q pm path "$OUR_PKG" | grep -q "$PRIVAPP_DIR" || die "$OUR_PKG is not installed from $PRIVAPP_DIR after the reboot (check logcat for PackageManager)"
-  q dumpsys package "$OUR_PKG" | grep -q 'PRIVILEGED' || warn "$OUR_PKG is not flagged PRIVILEGED; privileged permissions will be missing"
+# The active copy after the reboot: the /system one, or a /data update that this unit kept over it (step 1).
+installed_update=0
+if [[ $DRY_RUN -eq 1 ]]; then
+  if [[ $DATA_UPDATE -eq 1 ]]; then
+    info "[dry-run] the /data update stays active over the /system copy: install this APK as the update"
+    install_system_update "$APK"
+    info "[dry-run] check versionCode $APK_VC; SYSTEM, UPDATED_SYSTEM_APP and PRIVILEGED; granted=true for:"
+    while IFS= read -r perm; do [[ -n "$perm" ]] && info "  $perm"; done <<<"$PRIVILEGED_REQUESTED"
+    installed_update=1
+  fi
+else
+  ACTIVE_PATH="$(our_active_path || true)"
+  [[ -n "$ACTIVE_PATH" ]] || die "$OUR_PKG is not installed after the reboot (check logcat for PackageManager)"
+  if [[ "$ACTIVE_PATH" == "$PRIVAPP_DIR/"* ]]; then
+    info "Active: the /system copy ($ACTIVE_PATH)"
+    q dumpsys package "$OUR_PKG" | grep -q 'PRIVILEGED' || warn "$OUR_PKG is not flagged PRIVILEGED; privileged permissions will be missing"
+  else
+    ACTIVE_VC="$(pkg_field "$(pkg_block "$(our_package_dump || true)" "Packages:")" versionCode)"
+    if [[ "$(device_sha1 "$ACTIVE_PATH")" == "$APK_SHA1" ]]; then
+      info "Active: a /data update that is already this APK ($ACTIVE_PATH)"
+    else
+      warn "A /data update (versionCode ${ACTIVE_VC:-?}) is still the active CLA Home over the /system copy ($ACTIVE_PATH)."
+      info "Installing this APK as the update (adb install -r -d)"
+      if ! failure="$(install_system_update "$APK")"; then
+        die "adb install failed: ${failure}. The /system copy is in place but the old /data update still runs; run this script again."
+      fi
+      info "Installed"
+      installed_update=1
+    fi
+    if ! problems="$(pkg_verify_update "$(our_package_dump || true)" "$APK_VC" "$PRIVILEGED_REQUESTED")"; then
+      while IFS= read -r p; do warn "$p"; done <<<"$problems"
+      die "CLA Home's /data update is not this build as a privileged system app (see above). Check: adb shell dumpsys package $OUR_PKG"
+    fi
+    info "versionCode $APK_VC, SYSTEM + UPDATED_SYSTEM_APP + PRIVILEGED, privileged permissions granted"
+  fi
 fi
 # AOT compile once the package is scanned (a new APK, or one not compiled with speed yet).
-if [[ $need_reboot -eq 1 ]] || ! q dumpsys package "$OUR_PKG" | grep -qF 'status=speed]'; then
+if [[ $need_reboot -eq 1 || $installed_update -eq 1 ]] || ! q dumpsys package "$OUR_PKG" | grep -qF 'status=speed]'; then
   info "AOT compile: cmd package compile -m speed -f $OUR_PKG (takes up to a minute)"
   aot_compile
 else

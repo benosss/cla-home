@@ -201,6 +201,76 @@ class QuickControlsTest {
         assertEquals(listOf(QuickToggleKind.MOBILE_DATA), toggles.toggled)
     }
 
+    /** The real Home with quick toggles that record, at the unit's 1920x720 px (robolectric.properties). */
+    private fun realHome(toggles: QuickToggles) {
+        val app = RuntimeEnvironment.getApplication()
+        val fake = FakeServices(app)
+        val graph = object : AppServices by fake {
+            override val systemControls: SystemControls = object : SystemControls by fake.systemControls {
+                override val quickToggles: QuickToggles = toggles
+            }
+        }
+        fake.navigator.navigate(Page.HOME)
+        compose.setContent {
+            CompositionLocalProvider(LocalAnimate provides false, LocalWallClock provides { WALL_MS }) { UiModule.Root(graph) }
+        }
+        compose.waitForIdle()
+    }
+
+    /** A tap at screen px ([x], [y]) on the real Home; true if it opened the panel (which is then closed again). */
+    private fun tapOpensPanel(x: Float, y: Float): Boolean {
+        compose.onRoot().performTouchInput { click(Offset(x, y)) }
+        compose.waitForIdle()
+        val opened = panelIsOpen()
+        if (opened) {
+            compose.onNodeWithContentDescription("Close quick controls").performClick()
+            compose.waitForIdle()
+        }
+        return opened
+    }
+
+    /**
+     * Seen on the car: a tap on "Wi-Fi" at about x=250, y=62 didn't open the panel. On the real Home layout, that tap
+     * and taps anywhere across the info column's width, within the 96 px band, open it.
+     */
+    @Test
+    fun onTheRealHomeATapAnywhereOnTheStatusRowOpensThePanel() {
+        realHome(Recording(normal))
+        // The fakes report SIM 4G; the label sits where "Wi-Fi" did on the car.
+        val wifi = compose.onNodeWithText(app.clahome.ui.home.connectionLabel(app.clahome.core.Samples.connectivity)).getBoundsInRoot()
+        val density = compose.onRoot().fetchSemanticsNode().layoutInfo.density.density
+        val lineTop = wifi.top.value * density
+        val lineBottom = wifi.bottom.value * density
+        val cardLeft = Tokens.CONTENT_X.toFloat()
+        val cardRight = (Tokens.CONTENT_X + Tokens.INFO_W).toFloat()
+        val cardTop = Tokens.PAD.toFloat()
+        val bandTop = maxOf(cardTop, (lineTop + lineBottom) / 2 - QuickControlsSpec.TOUCH_H / 2f)
+        val bandBottom = bandTop + QuickControlsSpec.TOUCH_H
+
+        // Where the owner tapped (the "Wi-Fi" label): 90 px into the card, y=62.
+        assertTrue("the tap from the car", tapOpensPanel(cardLeft + 90f, 62f))
+        assertTrue("on the label itself", tapOpensPanel(wifi.left.value * density + 4f, (lineTop + lineBottom) / 2))
+        assertTrue("the card's left padding", tapOpensPanel(cardLeft + 6f, (lineTop + lineBottom) / 2))
+        assertTrue("the far right of the info column", tapOpensPanel(cardRight - 6f, (lineTop + lineBottom) / 2))
+        assertTrue("top of the band", tapOpensPanel(cardLeft + 200f, bandTop + 3f))
+        assertTrue("bottom of the band", tapOpensPanel(cardLeft + 200f, bandBottom - 3f))
+        assertTrue("at least 80 px tall", bandBottom - bandTop >= 80f)
+
+        assertFalse("outside the card: the music card", tapOpensPanel(cardRight + 40f, (lineTop + lineBottom) / 2))
+        assertFalse("below the band: the clock", tapOpensPanel(cardLeft + 200f, bandBottom + 30f))
+    }
+
+    @Test
+    fun theTouchBandSpansTheCardAndStaysInsideItsTop() {
+        val band = QuickControlsSpec.touchBand(lineWidth = 336, lineHeight = 30, cardInset = androidx.compose.ui.unit.IntOffset(32, 26))
+        assertEquals(-32, band.x)
+        assertEquals(400, band.width)
+        assertEquals("clamped at the card's top edge", -26, band.y)
+        assertEquals(96, band.height)
+        val tall = QuickControlsSpec.touchBand(lineWidth = 336, lineHeight = 80, cardInset = androidx.compose.ui.unit.IntOffset(32, 26))
+        assertEquals("centred when that fits", -8, tall.y)
+    }
+
     // ---- Goldens ----
 
     private fun panel(state: QuickControlsState, name: String) {

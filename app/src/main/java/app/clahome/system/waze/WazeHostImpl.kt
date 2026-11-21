@@ -2,6 +2,7 @@ package app.clahome.system.waze
 
 import android.app.ActivityOptions
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -70,11 +71,12 @@ internal class WazeHostImpl(
             false
         }
 
-    /** Off the main thread at start-up: loads the preferences and the boot-constant feature flags. */
+    /** Off the main thread at start-up: loads the preferences, the boot-constant feature flags and Waze's entry. */
     fun warmUp() {
         _diagnostics.update { it.copy(preferred = preferred) }
         multiDisplay
         freeform
+        entryInfo()
     }
 
     override fun setPreferredStrategy(strategy: WazeStrategy) {
@@ -199,8 +201,65 @@ internal class WazeHostImpl(
 
     // Called by the panel view.
 
-    internal fun launchIntent(): Intent? =
-        context.packageManager.getLaunchIntentForPackage(Packages.WAZE)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    /**
+     * The intent every start of Waze into the panel (and onto the main display) uses: Waze's MainActivity directly when
+     * [WazeEntry] allows it, which skips the splash that moves Waze to the main display on a cold start, else the
+     * launcher activity. The same one every time, so an existing Waze task is brought back, never stacked on. Null if
+     * Waze isn't installed.
+     */
+    internal fun launchIntent(): Intent? {
+        return when (WazeEntry.choose(entryInfo(), directRefused)) {
+            WazeEntry.Kind.DIRECT -> Intent(Intent.ACTION_MAIN)
+                .setComponent(ComponentName(Packages.WAZE, WazeEntry.MAIN_ACTIVITY))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            WazeEntry.Kind.LAUNCHER ->
+                context.packageManager.getLaunchIntentForPackage(Packages.WAZE)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    /** Logs which entry the panel's starts use, once per change ("Waze entry: MainActivity, no splash"). */
+    internal fun noteEntry() {
+        val described = WazeEntry.describe(entryInfo(), directRefused)
+        if (described == entryLogged) return
+        entryLogged = described
+        log("Waze entry: $described")
+    }
+
+    internal fun isDirectEntry(intent: Intent): Boolean =
+        intent.component?.packageName == Packages.WAZE && intent.component?.className == WazeEntry.MAIN_ACTIVITY
+
+    /** Starting MainActivity directly failed (e.g. Permission Denial): the launcher activity from now on. */
+    internal fun directEntryRefused(detail: String?) {
+        if (directRefused) return
+        directRefused = true
+        warn("Waze MainActivity refused (${detail ?: "start failed"}); using the launcher activity")
+    }
+
+    @Volatile private var directRefused = false
+    private var entryLogged: String? = null
+
+    @Volatile private var entryCache: WazeEntry.Info? = null
+
+    /** What the package manager says about Waze's MainActivity (read once it exists; a binder call). */
+    private fun entryInfo(): WazeEntry.Info? {
+        entryCache?.let { return it }
+        val pm = context.packageManager
+        val component = ComponentName(Packages.WAZE, WazeEntry.MAIN_ACTIVITY)
+        val info = try {
+            val a = pm.getActivityInfo(component, PackageManager.MATCH_DISABLED_COMPONENTS)
+            val setting = pm.getComponentEnabledSetting(component)
+            val disabled = setting == PackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
+                setting == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
+                (setting == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT && !a.enabled)
+            WazeEntry.Info(exported = a.exported, enabled = !disabled, launchMode = a.launchMode)
+        } catch (_: PackageManager.NameNotFoundException) {
+            null
+        } catch (_: RuntimeException) {
+            null
+        }
+        entryCache = info
+        return info
+    }
 
     internal fun onStrategyWorked(s: WazeStrategy) {
         val before = _diagnostics.value.active

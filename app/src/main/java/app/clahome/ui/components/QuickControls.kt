@@ -84,7 +84,23 @@ internal object QuickControlsSpec {
     const val PANEL_W = 448
     /** Three rows fill the info column's full height (672 px), so the panel covers both cards cleanly. */
     const val ROW_H = 176
+
+    /** The status line's touch height (A8: at least 80). */
     const val TOUCH_H = 96
+
+    /** The status line's touch area relative to the line: x, y (negative = beyond its top-left), width, height. */
+    data class Band(val x: Int, val y: Int, val width: Int, val height: Int)
+
+    /**
+     * The card's full width ([lineWidth] is the card's content width, [cardInset] its padding) and [TOUCH_H] tall,
+     * centred on the line of height [lineHeight] but not above the card's top edge (the screen margin isn't ours).
+     */
+    fun touchBand(lineWidth: Int, lineHeight: Int, cardInset: IntOffset): Band = Band(
+        x = -cardInset.x,
+        y = maxOf(-cardInset.y, (lineHeight - TOUCH_H) / 2),
+        width = lineWidth + 2 * cardInset.x,
+        height = TOUCH_H,
+    )
 
     /** The panel closes after this long without a tap. */
     const val IDLE_CLOSE_MS = 10_000L
@@ -103,10 +119,12 @@ internal object QuickControlsSpec {
 /**
  * The Home status line (connection and phone, top of the info column, A6). A tap opens the quick-controls panel
  * (Wi-Fi, mobile data, phone Bluetooth) over the time card. The line looks exactly as before; only its touch area
- * is taller than the text ([QuickControlsSpec.TOUCH_H] px, centred on it) so it is easy to hit while driving.
+ * is bigger than the text: the whole width of the info column's card and [QuickControlsSpec.TOUCH_H] px tall (at
+ * least 80, A8), centred on the line but never above the card's top edge, so it is easy to hit while driving.
  *
- * @param cardInset where the line sits inside its card (the card's left and top padding): the panel opens aligned
- *   with the card's top-left corner, over the left column only, never over Waze (G3).
+ * @param cardInset where the line sits inside its card (the card's left and top padding): the touch area spans the
+ *   card's full width, and the panel opens aligned with the card's top-left corner, over the left column only,
+ *   never over Waze (G3).
  */
 @Composable
 fun QuickControlsStatusLine(connectivity: ConnectivityState, cardInset: IntOffset = IntOffset(32, 26)) {
@@ -130,13 +148,13 @@ fun QuickControlsStatusLine(connectivity: ConnectivityState, cardInset: IntOffse
         },
     ) { measurables, constraints ->
         val row = measurables[0].measure(constraints)
-        val touchH = QuickControlsSpec.TOUCH_H
-        val touch = measurables[1].measure(Constraints.fixed(constraints.maxWidth.coerceAtLeast(row.width), touchH))
+        val band = QuickControlsSpec.touchBand(constraints.maxWidth.coerceAtLeast(row.width), row.height, cardInset)
+        val touch = measurables[1].measure(Constraints.fixed(band.width, band.height))
         val rest = measurables.drop(2).map { it.measure(Constraints()) }
-        // Reports the text's size, so the card's layout is unchanged; the touch area overhangs above and below.
+        // Reports the text's size, so the card's layout is unchanged; the touch area overhangs it on every side.
         layout(row.width, row.height) {
             row.place(0, 0)
-            touch.place(0, (row.height - touchH) / 2)
+            touch.place(band.x, band.y)
             rest.forEach { it.place(0, 0) }
         }
     }

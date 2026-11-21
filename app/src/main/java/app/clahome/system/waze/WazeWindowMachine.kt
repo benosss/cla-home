@@ -17,6 +17,10 @@ package app.clahome.system.waze
  *   (still size-neutral, no relaunch: the same task and activity), and once it is seen on our display shrink the
  *   display to the panel (an in-place resize). The cover lifts once Waze has redrawn at the panel size.
  *
+ * - **Adopt:** Waze found on the main display without the owner asking for full screen (a leftover task, or Waze's
+ *   own splash moving it there on a cold start, [WazeStayGuard]) comes back the same way as Back, also while our Home
+ *   is hidden behind it.
+ *
  * Without access to the virtual display (a ROM change), it falls back to the plain moves.
  */
 internal class WazeWindowMachine(private val canResize: () -> Boolean) {
@@ -80,6 +84,9 @@ internal class WazeWindowMachine(private val canResize: () -> Boolean) {
     private var landingChecks = 0
     private var returnStarts = 0
 
+    /** The return in progress brings back the owner's full screen (true) or adopts a Waze that left by itself. */
+    private var returnForOwner = false
+
     /** The expand button, the search button, the Apps tile or the next-turn chip. */
     fun expand(): List<Action> = when (state) {
         State.EXPANDING -> emptyList()
@@ -106,18 +113,21 @@ internal class WazeWindowMachine(private val canResize: () -> Boolean) {
     }
 
     /** The panel's surface is ready (again) while the panel is on screen. */
-    fun surfaceReady(): List<Action> = if (state == State.FULL_SCREEN) bringBack("Back to the panel") else emptyList()
+    fun surfaceReady(): List<Action> =
+        if (state == State.FULL_SCREEN) bringBack("Back to the panel", forOwner = true) else emptyList()
 
     /**
-     * Waze was found on the main display while we thought it was in the panel (opened from elsewhere, or a leftover
-     * task from our previous process): bring it back the same size-neutral way.
+     * Waze was found on the main display while we thought it was in the panel (opened from elsewhere, a leftover task
+     * from our previous process, or Waze's splash moving it there): bring it back the same size-neutral way. Works
+     * while the panel is hidden too (Waze on the main display covers our Home): leaving it then doesn't cancel it.
      */
-    fun adoptFromMain(): List<Action> = when (state) {
-        State.PANEL, State.FULL_SCREEN -> bringBack("Waze is on the main display; bringing it into the panel")
+    fun adoptFromMain(why: String = ADOPT_LOG): List<Action> = when (state) {
+        State.PANEL, State.FULL_SCREEN -> bringBack(why, forOwner = false)
         else -> emptyList()
     }
 
-    private fun bringBack(why: String): List<Action> {
+    private fun bringBack(why: String, forOwner: Boolean): List<Action> {
+        returnForOwner = forOwner
         returnStarts = 0
         landingChecks = 0
         return if (canResize()) {
@@ -144,13 +154,17 @@ internal class WazeWindowMachine(private val canResize: () -> Boolean) {
 
     /** The panel left the screen (another page, or Home hidden). */
     fun panelHidden(): List<Action> = when (state) {
-        // Waze is still full screen: start over when the panel is back.
-        State.RETURNING -> {
+        // The owner's full screen: Waze is still there; start over when the panel is back.
+        State.RETURNING -> if (returnForOwner) {
             state = State.FULL_SCREEN
             listOf(Action.CancelTimers)
+        } else {
+            emptyList() // adopting: carry on, the panel needn't be on screen for Waze to move into it
         }
         // Waze is (on its way) in our display: settle at the panel size now, nobody sees it.
-        State.LANDING, State.SHRINKING -> {
+        State.LANDING, State.SHRINKING -> if (!returnForOwner && state == State.LANDING) {
+            emptyList() // adopting: the landing check still has to see it arrive
+        } else {
             state = State.PANEL
             listOf(Action.CancelTimers, Action.ResizeToPanel, Action.CoverOff)
         }
@@ -234,6 +248,8 @@ internal class WazeWindowMachine(private val canResize: () -> Boolean) {
     }
 
     companion object {
+        const val ADOPT_LOG = "Waze is on the main display; bringing it into the panel"
+
         /** Display change → WM → AM → Waze relayout: a few frames at 47 Hz, with margin for a busy MT6771. */
         const val RESIZE_SETTLE_MS = 400L
         const val FULL_CHECK_MS = 1_500L

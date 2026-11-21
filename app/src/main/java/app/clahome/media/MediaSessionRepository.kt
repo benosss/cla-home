@@ -263,37 +263,19 @@ internal class MediaSessionRepository(private val graph: AppServices) : MediaRep
             sessionHasTrack = s != null,
             sessionPlaying = s?.active == true,
             sessionLastPlayingAtMs = s?.lastPlayingAtMs,
-            btHasTrack = b.connected && b.hasTrack,
-            btPlaying = b.playing,
-            btLastPlayingAtMs = b.lastPlayingAtMs,
+            bt = b,
         )
         target = kind
         val now = graph.env.clock.nowMs()
         val media = when (kind) {
             MediaSourceKind.SESSION -> s?.media
-            MediaSourceKind.BLUETOOTH -> bluetoothState(b, now)
+            MediaSourceKind.BLUETOOTH -> bluetoothMedia(b, now)
             MediaSourceKind.NONE -> null
         }
         if (handoff is HandoffStatus.Transferred) notice.onTransferred(handoff.atMs)
         val until = notice.untilMs(media, now)
         return if (media != null && until > 0) media.copy(handoffNoticeUntilMs = until) else media
     }
-
-    /** The phone's Bluetooth audio as a card: track and artist, no art, no position (the module doesn't report it). */
-    private fun bluetoothState(b: BtAudioState, now: Long) = MediaState(
-        appPackage = Packages.BT_AUDIO,
-        appLabel = BT_LABEL,
-        title = b.title.orEmpty(),
-        artist = b.artist,
-        album = null,
-        art = null,
-        durationMs = 0L,
-        positionMs = 0L,
-        positionUpdatedAtMs = now,
-        isPlaying = b.playing,
-        playbackSpeed = 0f,
-        colors = MediaColors.Neutral,
-    )
 
     // Art: decoded once per track, bounded to MAX_ART_PX, Palette off the main thread. The previous colours stay
     // until the new art is ready, so the 1.5 s colour crossfade goes old → new without a grey dip.
@@ -555,7 +537,6 @@ internal class MediaSessionRepository(private val graph: AppServices) : MediaRep
 
     private companion object {
         const val TAG = "MediaRepository"
-        const val BT_LABEL = "Bluetooth"
         const val NOTIFICATION_LISTENER = "app.clahome.system.WazeNotificationListener"
 
         /** Home art is 496×200 (crop) and the Media page 300×300: 512 px keeps both sharp at ≤ 1 MB. */

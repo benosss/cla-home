@@ -303,6 +303,20 @@ pkg_verify_update() {
   return "$bad"
 }
 
+# Installs APK $1 as an update of the privileged system app: `adb install -r -d` (replace; allow a downgrade, which
+# ro.debuggable=1 permits on this unit). --dry-run only prints it. On failure prints adb's last line and returns 1.
+install_system_update() {
+  local out
+  if [[ $DRY_RUN -eq 1 ]]; then
+    printf '    [dry-run] %s\n' "adb install -r -d $1"
+    return 0
+  fi
+  out="$(adb install -r -d "$1" 2>&1 | tr -d '\r' || true)"
+  grep -q '^Success' <<<"$out" && return 0
+  tail -n 1 <<<"$out"
+  return 1
+}
+
 # The read-only dumpsys text of our package (empty if it isn't installed).
 our_package_dump() { q dumpsys package "$OUR_PKG"; }
 

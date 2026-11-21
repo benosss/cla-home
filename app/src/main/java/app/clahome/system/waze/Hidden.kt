@@ -6,6 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Rect
 import android.hardware.display.VirtualDisplay
+import android.os.Binder
+import android.os.IBinder
+import android.os.Parcel
 import android.view.SurfaceView
 import android.view.View
 import java.lang.reflect.Field
@@ -169,6 +172,61 @@ internal object Hidden {
         } catch (e: RuntimeException) {
             null
         }
+    }
+
+    private const val TASK_STACK_LISTENER = "android.app.ITaskStackListener"
+
+    /**
+     * An `android.app.ITaskStackListener` (AOSP 9, a oneway AIDL interface) without the hidden stub class: a Binder that
+     * answers to the interface's descriptor and treats every call as "the task stacks changed" ([onChange], on a
+     * binder thread). The arguments aren't read: the caller re-reads the stacks, which says more than any one event and
+     * survives the ROM reordering the interface's methods.
+     */
+    class TaskStackEvents(private val onChange: () -> Unit) : Binder() {
+        init {
+            attachInterface(null, TASK_STACK_LISTENER)
+        }
+
+        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+            if (code in FIRST_CALL_TRANSACTION..LAST_CALL_TRANSACTION) {
+                onChange()
+                return true
+            }
+            return super.onTransact(code, data, reply, flags)
+        }
+    }
+
+    private val taskStackListenerClass: Class<*>? by lazy { runCatching { Class.forName(TASK_STACK_LISTENER) }.getOrNull() }
+
+    /** `ITaskStackListener.Stub.asInterface(binder)`: the proxy the activity manager's register method takes. */
+    private fun asTaskStackListener(binder: IBinder): Any? = runCatching {
+        Class.forName("$TASK_STACK_LISTENER\$Stub").getMethod("asInterface", IBinder::class.java).invoke(null, binder)
+    }.getOrNull()
+
+    private fun callWithListener(method: String, listener: Any): Boolean {
+        val am = activityManager ?: return false
+        val type = taskStackListenerClass ?: return false
+        return try {
+            Class.forName("android.app.IActivityManager").getMethod(method, type).invoke(am, listener)
+            true
+        } catch (e: ReflectiveOperationException) {
+            false
+        } catch (e: RuntimeException) {
+            false // SecurityException without MANAGE_ACTIVITY_STACKS, or a ROM change.
+        }
+    }
+
+    /**
+     * Registers [events] with the activity manager (`IActivityManager.registerTaskStackListener`, needs
+     * MANAGE_ACTIVITY_STACKS). Returns the handle for [unregisterTaskStackListener], or null if this ROM won't.
+     */
+    fun registerTaskStackListener(events: TaskStackEvents): Any? {
+        val listener = asTaskStackListener(events) ?: return null
+        return if (callWithListener("registerTaskStackListener", listener)) listener else null
+    }
+
+    fun unregisterTaskStackListener(handle: Any) {
+        callWithListener("unregisterTaskStackListener", handle)
     }
 
     fun setLaunchWindowingMode(options: ActivityOptions, mode: Int): Boolean {
