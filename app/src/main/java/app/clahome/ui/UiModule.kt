@@ -499,7 +499,8 @@ private fun railIcon(p: Page) = when (p) {
  * The Waze panel. Its view lives as long as the activity: on other pages it is INVISIBLE and its container
  * draws nothing (A14), while the embedded display keeps running without a surface, so switching pages never
  * relaunches Waze. The panel rect is reported only while it is really on screen, and re-sent whenever the
- * panel comes back (the layout doesn't move, so a position callback alone wouldn't).
+ * panel comes back (the layout doesn't move, so a position callback alone wouldn't). On Home it also draws the
+ * search button next to HomePage's expand button.
  */
 @Composable
 private fun WazePanel(graph: AppServices, onHome: Boolean, night: Boolean) {
@@ -545,6 +546,8 @@ private fun WazePanel(graph: AppServices, onHome: Boolean, night: Boolean) {
                     drawRoundRect(Tokens.CardBorder, cornerRadius = CornerRadius(r), style = Stroke(1f))
                 },
             )
+            // Search, left of HomePage's expand button: Waze full screen, where its "Where to?" has room.
+            WazeSearchButton(graph.waze::openSearch, Modifier.offset(WAZE_SEARCH_X.px, WAZE_BUTTON_INSET.px))
         }
     }
 }

@@ -47,6 +47,12 @@ interface WazeHost {
 
     fun openFullScreen()
 
+    /**
+     * The panel's search button: Waze full screen with room for its "Where to?" search. Waze has no documented link
+     * that opens its search screen, so the default is full screen.
+     */
+    fun openSearch() = openFullScreen()
+
     /** Night (low beam): anything the host draws itself follows the night whites (A11). */
     fun setNightMode(night: Boolean) {}
 }
