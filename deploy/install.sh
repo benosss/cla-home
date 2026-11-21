@@ -101,9 +101,17 @@ check_device
 # this ROM marks privileged must be whitelisted, whatever ro.control_privapp_permissions says today.
 step "Privileged permissions (boot-loop guard)"
 info "ro.control_privapp_permissions=$(q getprop ro.control_privapp_permissions | sed 's/^$/<unset>/')"
-device_privileged="$(q pm list permissions -f | awk '
-  /^\+ permission:/ { name = substr($0, index($0, ":") + 1); next }
-  /protectionLevel:/ { if (name != "" && $0 ~ /privileged/) print name; name = "" }' | sort -u)"
+# Read the levels from `dumpsys package permissions` first. `pm list permissions -f` crashes on this unit's ROM partway
+# through its output (NullPointerException in PackageManagerShellCommand.getResources for a permission whose package
+# has no ApplicationInfo, com.autonavi.amapauto; seen on the car 2026-11-21), so it is only the fallback.
+device_privileged="$( { q dumpsys package permissions || true; } | awk '
+  /^  Permission \[/ { name = $2; gsub(/[][]/, "", name); next }
+  /^    .* prot=/ { if (name != "" && $0 ~ /prot=[^ ]*privileged/) print name; name = "" }' | sort -u)"
+if [[ -z "$device_privileged" ]]; then
+  device_privileged="$( { q pm list permissions -f || true; } | awk '
+    /^\+ permission:/ { name = substr($0, index($0, ":") + 1); next }
+    /protectionLevel:/ { if (name != "" && $0 ~ /privileged/) print name; name = "" }' | sort -u)"
+fi
 [[ -n "$device_privileged" ]] || die "Could not read protection levels from the device (pm list permissions -f); refusing to install blind"
 missing_privileged=""
 while IFS= read -r perm; do
