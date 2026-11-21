@@ -81,7 +81,7 @@ If a source and this file disagree, this file wins. Each item has an ID and an o
     - dedupe by message id;
     - never open arbitrary URLs.
   - **Action:** start navigation with a `waze://?ll=…&navigate=yes` or `waze://?q=…&navigate=yes` intent so it shows in the embedded panel. Show a short "Route from iPhone" feedback toast or banner.
-  - **Secret:** the topic must NOT be in the APK (owner decision, 2026-11-21). `deploy/install.sh` provisions it from `~/.config/cla-home/ntfy_topic` (32 chars, `[A-Za-z0-9_-]`) into the app's private device-protected storage, owned by the app's uid with mode 600. It never goes on a command line, and is never echoed, logged, committed or shown in screenshots. The app reads it at runtime. If it's missing or invalid, the relay is DISABLED and Settings says how to set it up.
+  - **Secret:** the topic must NOT be in the APK (owner decision, 2026-11-21). `deploy/install.sh` (and `deploy/provision-ntfy.sh` for re-provisioning) provisions it from `~/.config/cla-home/ntfy_topic` (24–64 chars of `[A-Za-z0-9_-]`; the owner's is 32) into the app's private device-protected storage, owned by the app's uid with mode 600. It never goes on a command line, and is never echoed, logged, committed or shown in screenshots. The app reads it at runtime. If it's missing or invalid, the relay is DISABLED and Settings says how to set it up.
   - **Owner setup:** Settings shows a QR code of the publish URL. docs/SEND-TO-CAR.md describes the iPhone Shortcut setup without the secret.
 
 ## D. Media [media + ui]

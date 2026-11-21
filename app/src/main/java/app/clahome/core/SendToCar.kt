@@ -5,7 +5,7 @@ import kotlinx.coroutines.flow.StateFlow
 
 /** State of the Waze "Send to CLA" relay (docs/REQUIREMENTS.md C6). */
 enum class RelayState {
-    /** No topic configured (BuildConfig.NTFY_TOPIC is empty). */
+    /** No valid topic provisioned on the unit (deploy/provision-ntfy.sh); lastError says why, null before the first read. */
     DISABLED,
     CONNECTING,
     LISTENING,
