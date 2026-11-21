@@ -57,7 +57,7 @@ internal class CarActions(val openOriginal: () -> Unit)
 
 private const val LEFT_W = 720
 private val RIGHT_X = Tokens.CONTENT_X + LEFT_W + Tokens.GAP
-private val RIGHT_W = Tokens.SCREEN_W - Tokens.PAD - RIGHT_X
+private val RIGHT_W = Tokens.CONTENT_RIGHT - RIGHT_X
 private const val HALF_H = 324
 
 /**

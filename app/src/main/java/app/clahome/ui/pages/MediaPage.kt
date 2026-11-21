@@ -93,7 +93,7 @@ private const val SOURCES_W = 360
 private const val NOW_W = 840
 private val NOW_X = Tokens.CONTENT_X + SOURCES_W + Tokens.GAP
 private val NEXT_X = NOW_X + NOW_W + Tokens.GAP
-private val NEXT_W = Tokens.SCREEN_W - Tokens.PAD - NEXT_X
+private val NEXT_W = Tokens.CONTENT_RIGHT - NEXT_X
 
 @Composable
 internal fun MediaPage(m: MediaModel, a: MediaActions) {

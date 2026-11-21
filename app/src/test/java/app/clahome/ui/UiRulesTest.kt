@@ -76,11 +76,19 @@ import org.junit.Test
 class UiRulesTest {
 
     @Test
-    fun layoutAddsUpTo1920() {
-        assertEquals(160, Tokens.CONTENT_X)
-        assertEquals(584, Tokens.MUSIC_X)
-        assertEquals(1168, Tokens.WAZE_X) // the call overlay dims only x < 1168
+    fun layoutAddsUpTo1920WithTheRailAtTheRightEdge() {
+        // Left to right: info column, music card, Waze panel, then the rail nearest the RHD driver (owner, 2026-11-21).
+        assertEquals(24, Tokens.CONTENT_X)
+        assertEquals(448, Tokens.MUSIC_X)
+        assertEquals(1032, Tokens.WAZE_X) // the call overlay dims only x < 1032
         assertEquals(728, Tokens.WAZE_W)
+        assertEquals(1760, Tokens.CONTENT_RIGHT)
+        assertEquals(1784, Tokens.RAIL_X)
+        assertEquals(Tokens.WAZE_X + Tokens.WAZE_W + Tokens.GAP, Tokens.RAIL_X)
+        assertEquals(Tokens.SCREEN_W, Tokens.RAIL_X + Tokens.RAIL_W + Tokens.PAD)
+        // Same widths as the v2 layout with the rail on the left: only the rail changed side.
+        assertEquals(1920 - 24 - 160, Tokens.CONTENT_W)
+        assertEquals(324, Tokens.INFO_CARD_H)
         assertEquals(672, Tokens.USABLE_H)
     }
 
@@ -259,9 +267,9 @@ class UiRulesTest {
 
     @Test
     fun theCallDimNeverCoversTheMap() {
-        assertEquals(1168, app.clahome.ui.overlay.callDimRight(wazeOnScreen = true))
+        assertEquals(1032, app.clahome.ui.overlay.callDimRight(wazeOnScreen = true))
         assertEquals(1920, app.clahome.ui.overlay.callDimRight(wazeOnScreen = false))
-        // The call UI keeps its place, left of the panel (G3).
+        // The call UI stays left of the panel (G3).
         assertTrue(app.clahome.ui.overlay.OverlayGeometry.CALL_X + app.clahome.ui.overlay.OverlayGeometry.CALL_W < Tokens.WAZE_X)
         assertTrue(app.clahome.ui.overlay.OverlayGeometry.CALL_BANNER_X + app.clahome.ui.overlay.OverlayGeometry.CALL_BANNER_W < Tokens.WAZE_X)
     }
@@ -269,9 +277,9 @@ class UiRulesTest {
     @Test
     fun alertPillsAreCentredOutsideTheMapAndClearOfTheClock() {
         val g = app.clahome.ui.overlay.OverlayGeometry
-        // Home: centred between the rail (ends 136, content from 160) and the Waze panel (from 1168), never over it (G3).
+        // Home: centred between the left padding (content from 24) and the Waze panel (from 1032), never over it (G3).
         val home = g.bannerX(wazeOnScreen = true)
-        assertEquals(272, home)
+        assertEquals(136, home)
         assertEquals((g.HOME_AREA_LEFT + g.HOME_AREA_RIGHT) / 2, home + g.BANNER_W / 2)
         assertTrue(home >= Tokens.CONTENT_X && home + g.BANNER_W <= Tokens.WAZE_X - Tokens.GAP)
         // No map: centred on the screen.
@@ -281,9 +289,10 @@ class UiRulesTest {
         // Compact, at the top, and above the Home clock's digits (y 104-167) so the time stays readable.
         assertEquals(80, g.BANNER_H)
         assertTrue(g.BANNER_TOP + g.BANNER_H < g.HOME_CLOCK_DIGITS_TOP)
-        // The volume pill and the call card are where they were.
-        assertEquals(1792, g.VOLUME_X)
-        assertEquals(520, g.CALL_X)
+        // The call card and its banner are centred in the same map-free part of Home.
+        assertEquals(196, g.CALL_X)
+        assertEquals((g.HOME_AREA_LEFT + g.HOME_AREA_RIGHT) / 2, g.CALL_X + g.CALL_W / 2)
+        assertEquals((g.HOME_AREA_LEFT + g.HOME_AREA_RIGHT) / 2, g.CALL_BANNER_X + g.CALL_BANNER_W / 2)
     }
 
     @Test

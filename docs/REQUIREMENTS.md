@@ -27,15 +27,16 @@ If a source and this file disagree, this file wins. Each item has an ID and an o
   - Tint behind text stays dark.
   - Glow opacity (owner decision, 2026-11-21: "at rest it is barely visible"): 39% parked, rising linearly with speed to 47% at 126 km/h and above (where DESIGN's min(0.6, 0.42 + v/700) curve tops out). Night is 0.75 × the day value: about 29% parked, 35% at most (A11).
 - **A4** Motion is always a gentle drift, even when parked, and gets livelier with speed using the DESIGN.md formulas (glow, phase rate, amplitude, visualiser energy). It never freezes while driving; the owner overrode the reviewer on this.
-- **A5** Left side rail, icons only with no labels, exactly 5 items: Home, Media, Phone, Car, Apps.
+- **A5** Right side rail, icons only with no labels, exactly 5 items top to bottom: Home, Media, Phone, Car, Apps.
+  - Owner decision 2026-11-21: rail on the right, nearest the RHD driver.
   - 112 px wide, 80×80 targets.
   - Clock at the top of the rail.
   - No camera item, because reverse is a hardware layer.
-- **A6** Home layout:
+- **A6** Home layout, left to right: info column, music card, Waze panel, rail at the right edge (same widths, gaps and padding as before; DESIGN.md "Global layout").
   - Left column, top: connection (SIM, hotspot or Wi-Fi), phone status, clock, outside temperature (from the car) and today's weather.
   - Left column, bottom: car card (doors, range, fuel, tyres if supported, climate). It turns red or amber when something needs attention.
   - Middle: music card, 560 px wide.
-  - Right: live Waze panel filling the rest.
+  - Right of the music card: live Waze panel (728 px), then the rail.
 - **A7** "Continued from iPhone" shows for a few seconds after a Spotify handoff.
 - **A8** Secondary text is at least 22–26 px. Targets are at least 80 px: previous/next 88, heart 80, map button 80. Shuffle and repeat are not on Home.
 - **A9** Outside temperature is shown once, from the car. Weather shows conditions, not a second temperature.
@@ -53,7 +54,7 @@ If a source and this file disagree, this file wins. Each item has an ID and an o
 - **B5** Seatbelt, handbrake, lights, ESP and Sport go on the Car page. Seatbelt and handbrake raise alerts while moving. ESP and Sport show only if the CAN box reports them.
 - **B6** Range, fuel, odometer, outside temperature, average speed and trip time appear live on the Home car card and the Car page. They come from the 0x35 running-info frame. This car's CAN box never reports fuel level, so the Home car card shows average speed in the fuel slot (owner decision, 2026-11-21). It never reports range either (0 even with the engine running), so the Home card's range slot shows the odometer in whole km with grouped digits ("70,129 km", the stock launcher's totalMileage / 10) and the Car page drops the Range cell; a nonzero range, if one ever arrives, shows again (owner decision, 2026-11-21). Average speed shows a value or a one-word reason ("Parked", "Starting", "No signal"), never a bare "—".
 - **B7** Climate status shows on Home and the Car page. The climate overlay appears when the climate panel is used and hides 4 s after the last change. The CAN box sends the climate frame only on a change, so the last state the car reported is kept with its time in device-protected storage and shown after an app restart or reboot; "—" only if the car never reported one.
-- **B8** Car volume: an overlay bar on the driver's side (right edge) while the volume changes, hiding after 1.5 s. It may overlap the right edge of the Waze map for that time but never dims it. This is an owner-approved exception to G3 (2026-11-21).
+- **B8** Car volume: an overlay bar on the driver's side (right edge) while the volume changes, hiding after 1.5 s. Since the rail moved right it slides in over the rail, so it no longer touches the map. The owner-approved G3 exception (2026-11-21: it may overlap the right edge of the Waze map but never dims it) still stands if it is ever needed.
 - **B9** Bluetooth calls and contacts live on the Phone page (stock BT via `main_phone`). The incoming-call overlay can appear on any page.
 - **B10** Bluetooth music is a Media source, showing track and artist from the phone.
 - **B11** Waze full screen: the expand button on the panel. Home puts it back in the panel.
@@ -123,7 +124,7 @@ If a source and this file disagree, this file wins. Each item has an ID and an o
   5. Feedback: the climate card (4 s) and the volume bar (1.5 s).
   6. Everything else.
 - **G2** One overlay shows at a time. The others queue and come back in order.
-- **G3** Nothing except reverse covers the Waze panel or dims the map; the only exceptions are the slim volume bar (B8) and the panel's own two buttons, expand and search (owner request 2026-11-21: search opens Waze full screen, where its "Where to?" has room). Alerts (safety, warnings, "Route from iPhone") and the climate card are one compact pill at the top, centred in the part of the screen without the map: on Home between the rail and the Waze panel, on the other pages across the whole screen, above the Home clock's digits (owner decision, 2026-11-21: "centered on the screen but not in the way of anything important"). The call card and the volume bar keep their places.
+- **G3** Nothing except reverse covers the Waze panel or dims the map; the only exceptions are the slim volume bar (B8) and the panel's own two buttons, expand and search (owner request 2026-11-21: search opens Waze full screen, where its "Where to?" has room). Alerts (safety, warnings, "Route from iPhone") and the climate card are one compact pill at the top, centred in the part of the screen without the map: on Home between the left screen padding and the Waze panel, on the other pages across the whole screen, above the Home clock's digits (owner decision, 2026-11-21: "centered on the screen but not in the way of anything important"). The call card (and the active-call banner) is centred in the same map-free part of Home; the volume bar sits over the rail at the right edge.
 - **G4** After reverse, you're back on the exact page you were on. Music ducks (stock behaviour).
 
 ## H. System and deploy [system]

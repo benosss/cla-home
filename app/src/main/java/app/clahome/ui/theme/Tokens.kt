@@ -36,19 +36,25 @@ object Tokens {
 
     val Metal: Brush = Brush.verticalGradient(listOf(MetalTop, MetalBottom))
 
-    // Fixed screen geometry (px).
+    // Fixed screen geometry (px). Left to right: the page content, then the icon rail at the RIGHT edge, nearest the
+    // driver in this right-hand-drive car (owner decision 2026-11-21). On Home the content is the info column, the
+    // music card and the Waze panel.
     const val SCREEN_W = 1920
     const val SCREEN_H = 720
     const val PAD = 24
     const val GAP = 24
-    const val RAIL_W = 112
-    const val CONTENT_X = PAD + RAIL_W + GAP // 160
-    const val INFO_W = 400
-    const val MUSIC_X = CONTENT_X + INFO_W + GAP // 584
-    const val MUSIC_W = 560
-    const val WAZE_X = MUSIC_X + MUSIC_W + GAP // 1168
-    const val WAZE_W = SCREEN_W - PAD - WAZE_X // 728
     const val USABLE_H = SCREEN_H - 2 * PAD // 672
+    const val RAIL_W = 112
+    const val RAIL_X = SCREEN_W - PAD - RAIL_W // 1784
+    const val CONTENT_X = PAD // 24
+    const val CONTENT_RIGHT = RAIL_X - GAP // 1760: every page's content ends here, one gap before the rail
+    const val CONTENT_W = CONTENT_RIGHT - CONTENT_X // 1736
+    const val INFO_W = 400
+    const val INFO_CARD_H = (USABLE_H - GAP) / 2 // 324: the time/weather card above, the car card below
+    const val MUSIC_X = CONTENT_X + INFO_W + GAP // 448
+    const val MUSIC_W = 560
+    const val WAZE_X = MUSIC_X + MUSIC_W + GAP // 1032
+    const val WAZE_W = CONTENT_RIGHT - WAZE_X // 728
 }
 
 /**

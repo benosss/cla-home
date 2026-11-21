@@ -133,7 +133,7 @@ internal fun PhonePage(m: PhoneModel, a: PhoneActions) {
             }
         }
         val recentX = Tokens.CONTENT_X + LEFT_W + Tokens.GAP
-        ClaCard(Modifier.offset(recentX.px, Tokens.PAD.px).size((Tokens.SCREEN_W - Tokens.PAD - recentX).px, Tokens.USABLE_H.px)) {
+        ClaCard(Modifier.offset(recentX.px, Tokens.PAD.px).size((Tokens.CONTENT_RIGHT - recentX).px, Tokens.USABLE_H.px)) {
             Column(Modifier.fillMaxSize()) {
                 BasicText("Recent calls", style = sub(22))
                 Spacer(Modifier.height(16.px))
