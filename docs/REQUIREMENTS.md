@@ -177,3 +177,14 @@ If a source and this file disagree, this file wins. Each item has an ID and an o
 - **K6** Same Waze account on both devices.
 - **K7** iPhone Shortcut setup.
 - **K8** Device hardening.
+
+## L. Motion [ui] (owner direction 2026-11-21: iOS-style, smooth and fluid; details in docs/MOTION.md)
+- **L1** Every UI movement is a spring from the token set in docs/MOTION.md. It is interruptible and keeps its velocity when retargeted. No fixed-duration tweens for movement; colour crossfades and the A4 glow drift are the only time-based animations.
+- **L2** Press feedback on finger-down within one frame, built into the shared tap modifier. Actions never wait for an animation.
+- **L3** Spatial continuity: the rail pill slides between items; pages shift along the rail direction; banners drop from the top; the volume bar slides in from the right edge; the call card morphs into the call banner; the artwork flies from the music card into Media; app launches zoom from their tile.
+- **L4** While moving: no overshoot, crossfades instead of travel for pages and tracks, halved overlay travel, no staggers. Safety alerts and warnings are legible within 150 ms, moving or parked. Values that update faster than once a second never animate.
+- **L5** Lists and grids: 1:1 drag, iOS deceleration and rubber-band edges.
+- **L6** The Waze panel never animates (G3, and it is a separate surface).
+- **L7** Smooth: transform and alpha only, draw-phase reads, bounded recomposition during transitions, 60 fps on the MT6771, and AOT compile at install.
+- **L8** Respects the system animator duration scale (0 = alpha-only crossfades).
+- **L9** Verified with recordings of the real app (GIF plus filmstrip per moment, parked and moving) for the owner's sign-off, and with goldens that are unchanged at rest.
