@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# TEST DOUBLE for the deploy scripts: a fake `adb` that never touches a device. Put its folder first on PATH only in
+# tests (DeployScriptsTest) and dry-run rehearsals; never in a real deploy session.
+#
+#   FAKE_ADB_DIR=<scratch dir> PATH="deploy/testing:$PATH" ANDROID_SERIAL=10.0.0.2:5555 deploy/<script>.sh --dry-run
+#
+# - Records every invocation's argv in $FAKE_ADB_DIR/argv.log (one line per call, arguments separated by 0x1f), so a
+#   test can prove a secret never reached a command line.
+# - Answers the read-only queries like the head unit (Android 9, root, stock launcher present).
+# - Emulates CLA Home's device-protected `files/` dir in $FAKE_ADB_DIR/device/: the stdin of `cat > …` lands there,
+#   so a test can check what went through stdin.
+# Environment: FAKE_ADB_OWNER (default 10057:10057; empty = CLA Home not installed), FAKE_ADB_FEATURES (default
+# shell_v2,cmd,stat_v2).
+set -euo pipefail
+
+dir="${FAKE_ADB_DIR:?FAKE_ADB_DIR must be set}"
+dev="$dir/device"
+mkdir -p "$dev"
+{
+  for a in "$@"; do printf '%s\037' "$a"; done
+  printf '\n'
+} >> "$dir/argv.log"
+
+sha1_of() { if command -v sha1sum > /dev/null 2>&1; then sha1sum < "$1"; else shasum -a 1 < "$1"; fi | awk '{print $1}'; }
+
+case "${1:-}" in
+  connect) echo "connected to ${2:-}"; exit 0 ;;
+  get-state) echo device; exit 0 ;;
+  features) echo "${FAKE_ADB_FEATURES-shell_v2,cmd,stat_v2}"; exit 0 ;;
+  shell) shift ;;
+  *) exit 0 ;; # root, wait-for-device, remount, push, pull, reboot: nothing to do
+esac
+
+cmd="$*"
+topic="$dev/ntfy_topic"
+case "$cmd" in
+  "getprop ro.build.version.sdk") echo 28 ;;
+  "id -u") echo 0 ;;
+  "pm path com.touchus.benchilauncher") echo "package:/system/app/BenzLauncher/BenzLauncher.apk" ;;
+  "pm path app.clahome") echo "package:/system/priv-app/ClaHome/ClaHome.apk" ;;
+  getprop*) echo fake ;;
+  "stat -c %u:%g /data/user_de/0/app.clahome")
+    owner="${FAKE_ADB_OWNER-10057:10057}"
+    if [[ -n "$owner" ]]; then echo "$owner"; else exit 1; fi ;;
+  *"cat > /data/user_de/0/app.clahome/files/.ntfy_topic.tmp"*) cat > "$dev/.ntfy_topic.tmp" ;;
+  chown*"mv -f /data/user_de/0/app.clahome/files/.ntfy_topic.tmp /data/user_de/0/app.clahome/files/ntfy_topic")
+    mv -f "$dev/.ntfy_topic.tmp" "$topic" ;;
+  "rm -f /data/user_de/0/app.clahome/files/ntfy_topic"*) rm -f "$topic" "$dev/.ntfy_topic.tmp" ;;
+  *"echo OK; else echo FAIL; fi")
+    # The provisioning's on-device check: OK only for a well-formed file (the real one also checks owner and modes).
+    if [[ -f "$topic" ]] && LC_ALL=C tr -d '\r\n' < "$topic" | LC_ALL=C grep -Eqx '[A-Za-z0-9_-]{24,64}'; then echo OK; else echo FAIL; fi ;;
+  "[ -f '/data/user_de/0/app.clahome/files/ntfy_topic' ] && sha1sum"*)
+    if [[ -f "$topic" ]]; then echo "$(sha1_of "$topic")  /data/user_de/0/app.clahome/files/ntfy_topic"; else exit 1; fi ;;
+  "[ -e /data/user_de/0/app.clahome/files/ntfy_topic ] && echo FAIL || echo OK")
+    if [[ -e "$topic" ]]; then echo FAIL; else echo OK; fi ;;
+  "[ -e /data/user_de/0/app.clahome/files/ntfy_topic ] && echo yes")
+    if [[ -e "$topic" ]]; then echo yes; else exit 1; fi ;;
+  "ls -Zd /data/user_de/0/app.clahome/files/ntfy_topic") echo "u:object_r:app_data_file:s0:c512,c768 /data/user_de/0/app.clahome/files/ntfy_topic" ;;
+  "cmd package resolve-activity"*) echo "app.clahome/.HomeActivity" ;;
+  "pm list permissions -f")
+    for p in READ_LOGS MEDIA_CONTENT_CONTROL ACTIVITY_EMBEDDING MANAGE_ACTIVITY_STACKS READ_NETWORK_USAGE_HISTORY; do
+      printf '+ permission:android.permission.%s\n  protectionLevel:signature|privileged\n' "$p"
+    done
+    printf '+ permission:android.permission.INTERNET\n  protectionLevel:normal\n' ;;
+  "pm list packages -u") printf 'package:com.touchus.benchilauncher\npackage:com.zjinnova.zlink\npackage:app.clahome\n' ;;
+  "pm list packages -d") echo "package:com.example.disabled" ;;
+  "pm list features") echo "feature:android.software.activities_on_secondary_displays" ;;
+  "settings get"*) echo null ;;
+  *) ;; # any other command: a state change (printed by --dry-run, recorded above) or an empty query
+esac
+exit 0

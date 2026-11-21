@@ -13,6 +13,7 @@ import app.clahome.core.InputKey
 import app.clahome.core.InputSource
 import app.clahome.core.Packages
 import app.clahome.core.RelayState
+import app.clahome.core.RelayStatus
 import app.clahome.core.StockEvent
 import app.clahome.core.StockEventSource
 import app.clahome.core.Page
@@ -22,8 +23,11 @@ import app.clahome.core.StockMenu
 import app.clahome.core.StockStatus
 import app.clahome.core.WazeStrategy
 import app.clahome.system.sendtocar.NtfySendToCarRelay
+import app.clahome.system.sendtocar.NtfyTopicStore
+import app.clahome.system.sendtocar.TopicLoad
 import app.clahome.system.waze.WazeHostImpl
 import app.clahome.ui.FakeServices
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
@@ -37,6 +41,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import java.io.File
 import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
@@ -278,16 +283,62 @@ class SystemAndroidTest {
     @Test
     fun relayIsDisabledWithoutATopicAndNeverInventsAPublishUrl() {
         val graph = FakeServices(app)
-        val off = NtfySendToCarRelay(graph, topic = "")
-        assertEquals(RelayState.DISABLED, off.status.value.state)
-        assertNull(off.publishUrl())
-        off.start() // no-op, no crash
-        assertEquals(RelayState.DISABLED, off.status.value.state)
-        assertNull(NtfySendToCarRelay(graph, topic = "bad topic with spaces 0123456789").publishUrl())
+        // Nothing provisioned in this app's device-protected storage: the real store finds no file.
+        val real = NtfySendToCarRelay(graph)
+        assertEquals("disabled before the first read", RelayState.DISABLED, real.status.value.state)
+        assertNull(real.publishUrl())
+        assertNull(real.reloadTopic())
+        assertEquals(RelayStatus(RelayState.DISABLED, lastError = "Not set up: run deploy/provision-ntfy.sh"), real.status.value)
+        assertNull(real.publishUrl())
 
-        val fake = "fake_topic_for_tests_0123456789a" // 32 chars (C6)
-        val on = NtfySendToCarRelay(graph, topic = fake)
-        assertEquals("https://ntfy.sh/$fake", on.publishUrl())
-        assertEquals(RelayState.CONNECTING, on.status.value.state)
+        val off = NtfySendToCarRelay(graph) { TopicLoad.Missing }
+        off.start() // reads the topic (inline IO in the fake graph), starts no stream
+        assertEquals(RelayState.DISABLED, off.status.value.state)
+        assertEquals(TopicLoad.Missing.disabledReason, off.status.value.lastError)
+        assertNull(off.publishUrl())
+        off.start() // idempotent
+        assertEquals(RelayState.DISABLED, off.status.value.state)
+
+        val bad = NtfySendToCarRelay(graph) { TopicLoad.Invalid }
+        assertNull(bad.reloadTopic())
+        assertEquals(TopicLoad.Invalid.disabledReason, bad.status.value.lastError)
+        assertNull(bad.publishUrl())
+
+        val broken = NtfySendToCarRelay(graph) { throw IllegalStateException("disk") }
+        assertNull(broken.reloadTopic())
+        assertEquals(TopicLoad.Unreadable.disabledReason, broken.status.value.lastError)
+        graph.env.scope.cancel() // stops the started relay's signal collectors
+    }
+
+    @Test
+    fun relayReadsTheProvisionedTopicFromDeviceProtectedStorage() {
+        val graph = FakeServices(app)
+        val fake = "fake_topic_for_tests_0123456789a" // 32 chars, never the real one
+        val file = File(app.createDeviceProtectedStorageContext().filesDir, NtfyTopicStore.FILE_NAME)
+        try {
+            file.writeText("$fake\n") // as deploy/provision-ntfy.sh leaves it
+            val relay = NtfySendToCarRelay(graph)
+            assertNull("nothing is read on construction", relay.publishUrl())
+            assertEquals(fake, relay.reloadTopic())
+            assertEquals("https://ntfy.sh/$fake", relay.publishUrl())
+            assertEquals(RelayStatus(RelayState.CONNECTING), relay.status.value)
+            val statusText = relay.status.value.toString()
+            assertTrue("status text must not hold the topic", !statusText.contains(fake))
+
+            // Removed (or broken) on the unit: disabled again at the next read, and the QR goes away.
+            file.writeText("not a topic")
+            assertNull(relay.reloadTopic())
+            assertNull(relay.publishUrl())
+            assertEquals(RelayState.DISABLED, relay.status.value.state)
+            assertEquals(TopicLoad.Invalid.disabledReason, relay.status.value.lastError)
+
+            // Provisioned again without a reinstall.
+            val rotated = "rotated_fake_topic_0123456789abcdef"
+            file.writeText(rotated)
+            assertEquals(rotated, relay.reloadTopic())
+            assertEquals("https://ntfy.sh/$rotated", relay.publishUrl())
+        } finally {
+            file.delete()
+        }
     }
 }
