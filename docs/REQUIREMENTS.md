@@ -57,12 +57,13 @@ If a source and this file disagree, this file wins. Each item has an ID and an o
 - **B9** Bluetooth calls and contacts live on the Phone page (stock BT via `main_phone`). The incoming-call overlay can appear on any page.
 - **B10** Bluetooth music is a Media source, showing track and artist from the phone.
 - **B11** Waze full screen: the expand button on the panel. Home puts it back in the panel.
-- **B12** CarPlay (ZLink) lives in Apps and opens only when tapped. It can open while moving, like Waze (owner decision, 2026-11-21).
+- **B12** CarPlay (ZLink) lives in Apps and opens only when tapped. It can open while moving, like Waze (owner decision, 2026-11-21). ZLink stays hidden: the tap unhides and opens it, and it is hidden again at standby and boot unless a CarPlay session is connected (owner decision, 2026-11-21).
 - **B13** Sound (bass, treble, balance, fader): Apps → Settings → Sound opens the stock sound settings. The "tuned EQ" is DEVICE-STAGE.
 - **B14** Screen off and brightness live in Apps → Settings. Long-pressing Home on the rail turns the screen off with the stock `main_close_screen` command.
 - **B15** Stock system settings: Apps → Settings → "Mercedes system" (`main_setting`).
 - **B16** Parking sensors: inside the reverse-camera view (stock) and on the Car page (radar frames 0x04/0x05).
 - **B17** The Apps page lists the launchable apps (Waze, Spotify, YT Music, Google Maps, etc.). Disabled bloatware is excluded. Full app screens open only when parked.
+  - Owner decision, 2026-11-21 (a clean UI): Waze, Spotify, YT Music, CarPlay, Google Maps, Radio (the car's own radio screen, `main_radio`), Play Store, the owner's own apps, then Settings. Stock-ROM apps never show (an allow-list for system apps, not a deny-list; rule in `ui/AppCatalog.kt`); UI only, nothing is disabled on the unit.
 - **B18** WhatsApp: not for now. The voice key is unused but must not break stock behaviour.
 
 ## C. Waze [system + ui]
@@ -139,7 +140,7 @@ If a source and this file disagree, this file wins. Each item has an ID and an o
     1. Back up first.
     2. Push the priv-app and the privapp-permissions XML.
     3. Set HOME.
-    4. Unhide ZLink.
+    4. Keep ZLink hidden (`--unhide-zlink` to opt out; B12).
     5. Keep the stock services.
   - `deploy/rollback.sh`:
     1. Restore the stock HOME.

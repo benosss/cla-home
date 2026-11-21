@@ -23,6 +23,10 @@
     <uses-permission
         android:name="android.permission.READ_NETWORK_USAGE_HISTORY"
         tools:ignore="ProtectedPermissions" />
+    <!-- CarPlay on demand (system/carplay): unhide ZLink on a tap, hide it again at standby/boot. -->
+    <uses-permission
+        android:name="android.permission.MANAGE_USERS"
+        tools:ignore="ProtectedPermissions" />
 
     <!-- Signature-only: granted by the platform certificate. -->
     <uses-permission

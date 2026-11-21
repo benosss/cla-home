@@ -231,7 +231,7 @@ map's right edge (B8/G3); the glow cap is 39 % (A3).
    - Checks the signer, the privapp whitelist against the unit's permission levels, and the device.
    - Stops if the unit holds a /data update (from `update.sh`) whose versionCode is >= the APK: use `update.sh`.
    - Backs up to `deploy/backups/<time>-install/`.
-   - Pushes the priv-app and the whitelist, verified, then unhides ZLink (unless `--keep-zlink-hidden`).
+   - Pushes the priv-app and the whitelist, verified, then keeps ZLink hidden (unless `--unhide-zlink`; CLA Home unhides it on a CarPlay tap).
    - Reboots, then AOT-compiles CLA Home (`cmd package compile -m speed -f`).
    - Provisions the Send-to-CLA topic from `~/.config/cla-home/ntfy_topic` (`deploy/provision-ntfy.sh`, through adb's
      stdin, never printed). Re-run that script alone for a new or rotated topic.

@@ -11,7 +11,8 @@
 #   --freeform        also enable freeform windows (Waze panel fallback 2; takes effect after the reboot)
 #   --multidisplay    add the activities_on_secondary_displays feature if this ROM lacks it (needed by the
 #                     embedded Waze panel, strategy 1). Our own XML in /system/etc/permissions; rollback removes it.
-#   --keep-zlink-hidden  don't unhide ZLink (CarPlay). Default: unhide it, so the Apps page can open it.
+#   --unhide-zlink    leave ZLink (CarPlay) unhidden, so it can open by itself whenever the iPhone connects. Default:
+#                     keep it hidden (the stock firmware's state); CLA Home unhides it only when CarPlay is tapped.
 #   --no-reboot       stop before the reboot (permissions, listener and HOME then need a second run)
 #
 # What it does, in order (idempotent: a second run converges and skips what is already in place):
@@ -26,7 +27,9 @@
 #      it changes, the notification listeners, any previous CLA Home files, the stock launcher APK hash.
 #   3. Pushes the APK to /system/priv-app/ClaHome/ and the privapp-permissions XML to /system/etc/permissions/, and
 #      verifies both on the device (SHA-1) before anything else changes or the unit reboots.
-#   4. Unhides ZLink; optionally enables freeform / multi-display.
+#   4. Keeps ZLink (CarPlay) hidden (pm hide, as the stock firmware ships it; --unhide-zlink to unhide it instead):
+#      CLA Home's CarPlay tile unhides it on a tap and hides it again at standby and boot (REQUIREMENTS B12).
+#      Optionally enables freeform / multi-display.
 #   5. Reboots so the package manager scans the new privileged app, then AOT-compiles it
 #      (cmd package compile -m speed -f app.clahome; skipped when it is already compiled with speed), so the first
 #      animations aren't interpreted (docs/MOTION.md). Undo: cmd package compile --reset (rollback.sh runs it).
@@ -48,10 +51,10 @@ PRIVAPP_XML="$DEPLOY_DIR/privapp-permissions-clahome.xml"
 MULTIDISPLAY_XML="$DEPLOY_DIR/clahome-multidisplay.xml"
 FREEFORM=0
 MULTIDISPLAY=0
-UNHIDE_ZLINK=1
+UNHIDE_ZLINK=0
 REBOOT=1
 
-usage() { sed -n '2,41p' "$0"; exit "${1:-0}"; }
+usage() { sed -n '2,44p' "$0"; exit "${1:-0}"; }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -60,12 +63,15 @@ while [[ $# -gt 0 ]]; do
     --yes) ASSUME_YES=1; shift ;;
     --freeform) FREEFORM=1; shift ;;
     --multidisplay) MULTIDISPLAY=1; shift ;;
-    --keep-zlink-hidden) UNHIDE_ZLINK=0; shift ;;
+    --unhide-zlink) UNHIDE_ZLINK=1; shift ;;
     --no-reboot) REBOOT=0; shift ;;
     -h|--help) usage 0 ;;
     *) echo "Unknown option: $1" >&2; usage 2 ;;
   esac
 done
+
+# ZLink's (CarPlay) `pm hide` state for user 0: true, false, or empty when unknown.
+zlink_hidden_state() { q dumpsys package "$ZLINK_PKG" | grep -m1 -o 'hidden=[a-z]*' | cut -d= -f2 || true; }
 
 RUNTIME_PERMISSIONS=(RECORD_AUDIO READ_PHONE_STATE ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION)
 
@@ -162,7 +168,8 @@ backup_put "$BACKUP" freeform "$(q settings get global enable_freeform_support)"
 backup_put "$BACKUP" screen_off_timeout "$(q settings get system screen_off_timeout)"
 backup_put "$BACKUP" stay_on_while_plugged_in "$(q settings get global stay_on_while_plugged_in)"
 backup_put "$BACKUP" notification_listeners "$(q settings get secure enabled_notification_listeners)"
-backup_put "$BACKUP" zlink_hidden "$(q dumpsys package "$ZLINK_PKG" | grep -m1 -o 'hidden=[a-z]*' | cut -d= -f2)"
+ZLINK_HIDDEN_BEFORE="$(zlink_hidden_state)"
+backup_put "$BACKUP" zlink_hidden "$ZLINK_HIDDEN_BEFORE"
 backup_put "$BACKUP" multidisplay_feature "$(q pm list features | grep -c 'android.software.activities_on_secondary_displays' || true)"
 backup_put "$BACKUP" stock_launcher_apk_sha1 "$(q "sha1sum /system/app/BenzLauncher/*.apk" | awk '{print $1}' | head -n 1)"
 if [[ $DRY_RUN -eq 0 ]]; then
@@ -220,12 +227,17 @@ fi
 
 # ---------------------------------------------------------------------------------------------------------
 step "4/8 ZLink and window settings"
-if [[ $UNHIDE_ZLINK -eq 1 ]]; then
-  if q pm list packages -u | grep -qx "package:$ZLINK_PKG"; then
-    mut "pm unhide $ZLINK_PKG"
-  else
-    warn "$ZLINK_PKG is not installed; CarPlay stays unavailable"
-  fi
+if ! q pm list packages -u | grep -qx "package:$ZLINK_PKG"; then
+  warn "$ZLINK_PKG is not installed; CarPlay stays unavailable"
+elif [[ $UNHIDE_ZLINK -eq 1 ]]; then
+  warn "--unhide-zlink: ZLink stays visible and may open CarPlay by itself whenever the iPhone connects"
+  mut "pm unhide $ZLINK_PKG"
+elif [[ "$ZLINK_HIDDEN_BEFORE" == "true" ]]; then
+  info "ZLink (CarPlay) already hidden; CLA Home unhides it when CarPlay is tapped"
+else
+  # Reversible: deploy/rollback.sh restores the state recorded in the backup (zlink_hidden).
+  mut "pm hide $ZLINK_PKG"
+  info "ZLink (CarPlay) hidden; CLA Home unhides it when CarPlay is tapped"
 fi
 if [[ $FREEFORM -eq 1 && "$(q settings get global enable_freeform_support)" != "1" ]]; then
   mut "settings put global enable_freeform_support 1"
@@ -306,6 +318,9 @@ step "8/8 Verify"
 if [[ $DRY_RUN -eq 0 ]]; then
   [[ "$(current_home)" == "$OUR_HOME" ]] || die "HOME is '$(current_home)', expected $OUR_HOME"
   q settings get secure enabled_notification_listeners | grep -q "$OUR_PKG" || warn "Notification listener not enabled (next-turn chip off)"
+  if [[ $UNHIDE_ZLINK -eq 0 ]] && ! q dumpsys package "$OUR_PKG" | grep -q 'android.permission.MANAGE_USERS: granted=true'; then
+    warn "MANAGE_USERS not granted: the CarPlay tile can't unhide ZLink. Check the privapp whitelist, or re-run with --unhide-zlink."
+  fi
   [[ "$(q "sha1sum /system/app/BenzLauncher/*.apk" | awk '{print $1}' | head -n 1)" == "$(backup_get "$BACKUP" stock_launcher_apk_sha1)" ]] ||
     warn "The stock launcher APK hash changed (this script never touches it; investigate)"
 fi

@@ -239,8 +239,10 @@ Pull over safely if anything needs the driver.
 
 ### 3.2 CarPlay (ZLink, K2)
 
-- [ ] Apps → CarPlay opens ZLink (wired first, then wireless).
-- [ ] Plug in / connect the iPhone without tapping: note if ZLink jumps to the front by itself (it should be sent back behind Home).
+- [ ] After the install (and after every ignition cycle) ZLink is hidden: connect the iPhone without tapping anything; CarPlay must NOT open by itself.
+- [ ] Apps → CarPlay: the tile says "Starting CarPlay…" for a moment, then ZLink opens (wired first, then wireless). `logcat -s CarPlay`: `ZLink unhidden for CarPlay`, `CarPlay opened`.
+- [ ] Switch the ignition off with no phone connected: `ZLink hidden again (standby)` in the log; after the next start CarPlay doesn't open by itself.
+- [ ] With CarPlay connected, switch off and on again: CarPlay stays usable (not hidden while CONNECTED).
 - [ ] Change volume during CarPlay: the volume bar shows over it.
 - [ ] Home brings our Home back.
 

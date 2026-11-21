@@ -291,6 +291,48 @@ class ScreenshotTest {
     }
 
     @Test
+    fun appsWithOwnerApps() {
+        // The owner's own apps keep their icons, drawn on one standard plate (AppCatalog.iconBitmap): an adaptive icon
+        // loses its own background, a legacy one keeps its shape at the same size. ROM utilities never show.
+        installApps()
+        val pm = shadowOf(RuntimeEnvironment.getApplication().packageManager)
+        val glyph = Bitmap.createBitmap(108, 108, Bitmap.Config.ARGB_8888).also { b ->
+            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt(); style = Paint.Style.STROKE; strokeWidth = 7f }
+            Canvas(b).apply { drawCircle(54f, 54f, 22f, p); drawCircle(54f, 54f, 8f, p) }
+        }
+        val res = RuntimeEnvironment.getApplication().resources
+        val adaptive = android.graphics.drawable.AdaptiveIconDrawable(
+            android.graphics.drawable.ColorDrawable(0xFFF43E37.toInt()),
+            android.graphics.drawable.BitmapDrawable(res, glyph),
+        )
+        val legacy = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888).also { b ->
+            val c = Canvas(b)
+            c.drawCircle(48f, 48f, 46f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF2563EB.toInt() })
+            c.drawCircle(48f, 48f, 16f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() })
+        }
+        listOf(
+            Triple("au.com.shiftyjelly.pocketcasts", "Pocket Casts", adaptive),
+            Triple("com.owner.weather", "Weather", android.graphics.drawable.BitmapDrawable(res, legacy)),
+            Triple("com.android.calculator2", "Calculator", android.graphics.drawable.ColorDrawable(0xFF888888.toInt())),
+        ).forEach { (pkg, label, icon) ->
+            val info = ResolveInfo().apply {
+                activityInfo = ActivityInfo().apply {
+                    packageName = pkg
+                    name = "$pkg.Main"
+                    applicationInfo = ApplicationInfo().apply {
+                        packageName = pkg
+                        flags = if (pkg.startsWith("com.android.")) ApplicationInfo.FLAG_SYSTEM else 0
+                    }
+                }
+                nonLocalizedLabel = label
+            }
+            pm.addResolveInfoForIntent(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), info)
+            pm.setUnbadgedApplicationIcon(pkg, icon)
+        }
+        shoot("apps_owner_apps", Page.APPS)
+    }
+
+    @Test
     fun settings() {
         fake.lastRoute.value = SharedRoute("Borough Market, London", fake.now - 300_000)
         shoot("settings", Page.SETTINGS)
@@ -396,8 +438,8 @@ class ScreenshotTest {
 
     private fun installApps() {
         val pm = shadowOf(RuntimeEnvironment.getApplication().packageManager)
-        // ZLink (CarPlay) installed and unhidden, as deploy/install.sh leaves it.
-        listOf(Packages.WAZE, Packages.SPOTIFY, Packages.YT_MUSIC, Packages.ZLINK, Packages.GOOGLE_MAPS, Packages.PLAY_STORE).forEach { pkg ->
+        // ZLink (CarPlay) hidden, as deploy/install.sh leaves it: no launcher entry, and its tile is still there.
+        listOf(Packages.WAZE, Packages.SPOTIFY, Packages.YT_MUSIC, Packages.GOOGLE_MAPS, Packages.PLAY_STORE).forEach { pkg ->
             val info = ResolveInfo().apply {
                 activityInfo = ActivityInfo().apply {
                     packageName = pkg

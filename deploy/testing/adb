@@ -20,6 +20,8 @@
 #   FAKE_ADB_PRIVAPP_XML=missing  the unit has no privapp whitelist for CLA Home
 #   FAKE_ADB_PERM_SOURCE where protection levels can be read: both (default) | pm (`dumpsys package permissions` prints
 #                        nothing) | none (`pm list permissions -f` also crashes, like on the unit)
+#   FAKE_ADB_ZLINK_HIDDEN  ZLink's (CarPlay) `pm hide` state in `dumpsys package com.zjinnova.zlink`: true (default,
+#                        as the stock firmware ships it) | false
 # Every answer is canned: the log, the dumps and the props hold FAKE data only.
 set -euo pipefail
 
@@ -56,7 +58,7 @@ deploy_dir="$(cd "$(dirname "$0")/.." && pwd)"
 
 # `dumpsys package app.clahome` as Android 9 prints it (trimmed to the parts the scripts read).
 package_dump() {
-  local perms=(READ_LOGS MEDIA_CONTENT_CONTROL ACTIVITY_EMBEDDING MANAGE_ACTIVITY_STACKS READ_NETWORK_USAGE_HISTORY)
+  local perms=(READ_LOGS MEDIA_CONTENT_CONTROL ACTIVITY_EMBEDDING MANAGE_ACTIVITY_STACKS MANAGE_USERS READ_NETWORK_USAGE_HISTORY)
   echo "Activity Resolver Table:"
   echo "  Non-Data Actions:"
   echo "      android.intent.action.MAIN:"
@@ -203,6 +205,11 @@ case "$cmd" in
   "date -d @"*) echo "11-21 09:20:00.000" ;;
   uptime) echo " 09:30:00 up 0:42,  0 users,  load average: 1.00, 1.10, 1.20" ;;
   "dumpsys package app.clahome") package_dump ;;
+  "dumpsys package com.zjinnova.zlink")
+    echo "Packages:"
+    echo "  Package [com.zjinnova.zlink] (6b2c1d0):"
+    echo "    codePath=/system/app/Zlink5"
+    echo "    User 0: ceDataInode=5151 installed=true hidden=${FAKE_ADB_ZLINK_HIDDEN:-true} suspended=false stopped=false notLaunched=false enabled=0 instant=false virtual=false" ;;
   "[ -d /system/priv-app/ClaHome ] && echo yes")
     if [[ "$install_state" == "none" ]]; then exit 1; else echo yes; fi ;;
   "cat /system/etc/permissions/privapp-permissions-clahome.xml")
@@ -264,7 +271,7 @@ case "$cmd" in
   "dumpsys package permissions")
     if [[ "${FAKE_ADB_PERM_SOURCE:-both}" == "both" ]]; then
       echo "Permissions:"
-      for p in READ_LOGS MEDIA_CONTENT_CONTROL ACTIVITY_EMBEDDING MANAGE_ACTIVITY_STACKS READ_NETWORK_USAGE_HISTORY; do
+      for p in READ_LOGS MEDIA_CONTENT_CONTROL ACTIVITY_EMBEDDING MANAGE_ACTIVITY_STACKS MANAGE_USERS READ_NETWORK_USAGE_HISTORY; do
         printf '  Permission [android.permission.%s] (3e1f0a2):\n    sourcePackage=android\n    uid=1000 gids=null type=0 prot=signature|privileged\n' "$p"
       done
       printf '  Permission [android.permission.INTERNET] (4f2a1b3):\n    sourcePackage=android\n    uid=1000 gids=null type=0 prot=normal\n'
@@ -274,7 +281,7 @@ case "$cmd" in
       echo "Exception occurred while executing: java.lang.NullPointerException" >&2
       exit 255
     fi
-    for p in READ_LOGS MEDIA_CONTENT_CONTROL ACTIVITY_EMBEDDING MANAGE_ACTIVITY_STACKS READ_NETWORK_USAGE_HISTORY; do
+    for p in READ_LOGS MEDIA_CONTENT_CONTROL ACTIVITY_EMBEDDING MANAGE_ACTIVITY_STACKS MANAGE_USERS READ_NETWORK_USAGE_HISTORY; do
       printf '+ permission:android.permission.%s\n  protectionLevel:signature|privileged\n' "$p"
     done
     printf '+ permission:android.permission.INTERNET\n  protectionLevel:normal\n' ;;

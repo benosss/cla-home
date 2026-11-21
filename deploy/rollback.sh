@@ -7,7 +7,6 @@
 #   --backup DIR          the install backup to restore settings from (default: the newest *-install backup)
 #   --dry-run             print every device change instead of making it
 #   --yes                 don't ask for confirmation
-#   --restore-zlink-hidden  re-hide ZLink if it was hidden before the install (default: leave CarPlay usable)
 #   --no-reboot           skip the final reboot (the package manager forgets CLA Home only after one)
 #
 # What it does (idempotent):
@@ -21,14 +20,14 @@
 #      (The package manager wipes /data/data/app.clahome and /data/user_de/0/app.clahome itself when it no longer
 #      finds the APK at boot; the explicit delete also covers --no-reboot.)
 #   4. Restores the settings: screen_off_timeout=60000 and stay_on_while_plugged_in=0 (the stock values),
-#      enable_freeform_support as before the install, and our notification-listener grant removed.
+#      enable_freeform_support as before the install, our notification-listener grant removed, and ZLink's (CarPlay)
+#      hidden state as the install backup recorded it (zlink_hidden; left as it is when the backup has no value).
 #   5. Reboots and checks the stock launcher is HOME again.
 set -euo pipefail
 # shellcheck source=deploy/common.sh
 source "$(cd "$(dirname "$0")" && pwd)/common.sh"
 
 INSTALL_BACKUP=""
-RESTORE_ZLINK_HIDDEN=0
 REBOOT=1
 
 usage() { sed -n '2,25p' "$0"; exit "${1:-0}"; }
@@ -38,12 +37,14 @@ while [[ $# -gt 0 ]]; do
     --backup) [[ $# -ge 2 ]] || die "--backup needs a folder"; INSTALL_BACKUP="$2"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     --yes) ASSUME_YES=1; shift ;;
-    --restore-zlink-hidden) RESTORE_ZLINK_HIDDEN=1; shift ;;
     --no-reboot) REBOOT=0; shift ;;
     -h|--help) usage 0 ;;
     *) echo "Unknown option: $1" >&2; usage 2 ;;
   esac
 done
+
+# ZLink's (CarPlay) `pm hide` state for user 0: true, false, or empty when unknown.
+zlink_hidden_state() { q dumpsys package "$ZLINK_PKG" | grep -m1 -o 'hidden=[a-z]*' | cut -d= -f2 || true; }
 
 require_serial
 [[ -n "$INSTALL_BACKUP" ]] || INSTALL_BACKUP="$(latest_backup install)"
@@ -69,6 +70,7 @@ backup_put "$BACKUP" freeform "$(q settings get global enable_freeform_support)"
 backup_put "$BACKUP" screen_off_timeout "$(q settings get system screen_off_timeout)"
 backup_put "$BACKUP" stay_on_while_plugged_in "$(q settings get global stay_on_while_plugged_in)"
 backup_put "$BACKUP" notification_listeners "$(q settings get secure enabled_notification_listeners)"
+backup_put "$BACKUP" zlink_hidden "$(zlink_hidden_state)"
 backup_file "$BACKUP" "$PRIVAPP_APK"
 backup_file "$BACKUP" "$PRIVAPP_XML_DEVICE"
 backup_file "$BACKUP" "$MULTIDISPLAY_XML_DEVICE"
@@ -117,8 +119,17 @@ if [[ -z "$freeform" || "$freeform" == "null" ]]; then
 elif [[ "$freeform" =~ ^[01]$ ]]; then
   mut "settings put global enable_freeform_support $freeform"
 fi
-if [[ $RESTORE_ZLINK_HIDDEN -eq 1 && "$(backup_get "${INSTALL_BACKUP:-/nonexistent}" zlink_hidden)" == "true" ]]; then
+# ZLink (CarPlay): back to the hidden state the install backup recorded. CLA Home hides and unhides it at runtime, so
+# whatever it is now says nothing about the stock state.
+zlink_recorded="$(backup_get "${INSTALL_BACKUP:-/nonexistent}" zlink_hidden)"
+if ! q pm list packages -u | grep -qx "package:$ZLINK_PKG"; then
+  info "$ZLINK_PKG is not installed; nothing to restore"
+elif [[ "$zlink_recorded" == "true" ]]; then
   mut "pm hide $ZLINK_PKG"
+elif [[ "$zlink_recorded" == "false" ]]; then
+  mut "pm unhide $ZLINK_PKG"
+else
+  warn "The install backup has no ZLink state; ZLink (CarPlay) left as it is ($(zlink_hidden_state | sed 's/^$/unknown/'))"
 fi
 
 # ---------------------------------------------------------------------------------------------------------

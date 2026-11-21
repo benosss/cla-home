@@ -23,6 +23,8 @@ import app.clahome.core.AppServices
 import app.clahome.core.CallLogEntry
 import app.clahome.core.CallSource
 import app.clahome.core.CallState
+import app.clahome.core.CarPlay
+import app.clahome.core.CarPlayState
 import app.clahome.core.CarDataSource
 import app.clahome.core.CarState
 import app.clahome.core.Clock
@@ -249,6 +251,16 @@ internal class FakeServices(context: Context) : AppServices {
         override fun openCarPlay(): Boolean {
             if (carPlayAvailable) carPlayOpened++
             return carPlayAvailable
+        }
+    }
+
+    /** CarPlay on demand (B12): the tile's state, and the taps that reached it. */
+    val carPlayState = MutableStateFlow(CarPlayState())
+    var carPlayTaps = 0
+    override val carPlay = object : CarPlay {
+        override val state = carPlayState
+        override fun open() {
+            carPlayTaps++
         }
     }
 

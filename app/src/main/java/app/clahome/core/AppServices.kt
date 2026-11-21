@@ -48,6 +48,9 @@ interface AppServices {
     /** SIM data used this month (H9). Defaults to unavailable for fakes; AppGraph overrides. */
     val dataUsage: DataUsageProvider get() = DataUsageProvider.Unavailable
 
+    /** CarPlay on demand: ZLink unhidden on a tap, hidden again at standby/boot (B12). Inert for fakes; AppGraph overrides. */
+    val carPlay: CarPlay get() = CarPlay.None
+
     // ui/
     val navigator: Navigator
 }
