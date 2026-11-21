@@ -118,8 +118,9 @@ class ScreenshotTest {
 
     @Test
     fun homeParkedEngineOff() {
-        // What this car really reports parked with the engine off: no fuel at all, range 0 ("—"), no trip yet.
-        fake.withCar(Samples.carParked.copy(outsideTempC = 26f, fuelL100 = null, rangeKm = null, avgSpeedKmh = null, tripTimeMin = 0))
+        // What this car really reports parked (2026-11-21): no fuel, range 0 even with the engine running, so the
+        // odometer takes the range slot; no average speed yet ("Parked").
+        fake.withCar(Samples.carParked.copy(outsideTempC = 26f, fuelL100 = null, rangeKm = null, odometerKm = 70_129L, avgSpeedKmh = null, tripTimeMin = 0))
         shoot("home_engine_off")
     }
 
@@ -270,8 +271,16 @@ class ScreenshotTest {
     @Test
     fun carKnobFocus() {
         render(Page.CAR)
-        knob(UiAction.FocusNext, UiAction.ScrollDown, UiAction.ScrollDown, UiAction.ScrollDown, UiAction.ScrollDown) // → Cameras
+        knob(UiAction.FocusNext) // → Original screen, the only action (no cameras on this car)
         capture("car_focus")
+    }
+
+    @Test
+    fun carEngineOff() {
+        // What this car really reports (2026-11-21): range 0 even at 702 rpm (no Range cell), the odometer, no
+        // average speed yet ("Parked"), no trip yet.
+        fake.withCar(Samples.carParked.copy(outsideTempC = 26f, rangeKm = null, rpm = 702, odometerKm = 70_129L, avgSpeedKmh = null, tripTimeMin = 0))
+        shoot("car_engine_off", Page.CAR)
     }
 
     @Test
@@ -403,6 +412,13 @@ class ScreenshotTest {
     fun lowTyreWarning() {
         fake.overlays.post(OverlayEvent.Warning("tyre", WarningKind.LOW_TYRE, "Low tyre pressure", "Front right 1.8 bar"))
         shoot("overlay_warning")
+    }
+
+    @Test
+    fun lowTyreWarningOnAPageWithoutTheMap() {
+        // No map on the Car page: the alert is centred on the whole screen.
+        fake.overlays.post(OverlayEvent.Warning("tyre", WarningKind.LOW_TYRE, "Low tyre pressure", "Front right 1.8 bar"))
+        shoot("overlay_warning_car", Page.CAR)
     }
 
     @Test

@@ -34,7 +34,7 @@ The accent colour NEVER changes with the song. Only the music card tint, the vis
 - **Background:** `#060608` plus three soft blobs in the song's colours (c1, c2, c1) drifting slowly behind the cards.
   - Blob sizes 760 / 680 / 560 px, base positions as in the mock (top-centre-left, middle-right, lower-left).
   - Soft edge equivalent to blur 140 px.
-  - Opacity `glow = min(0.6, 0.42 + v/700)` for blob 1, ×0.75 for blob 2, ×0.45 for blob 3 (v = speed km/h).
+  - Opacity for blob 1: 0.39 parked, rising linearly to 0.47 at 126 km/h and above (owner decision 2026-11-21, REQUIREMENTS A3; the mock's `min(0.6, 0.42 + v/700)` was too faint on the panel); ×0.75 for blob 2, ×0.45 for blob 3 (v = speed km/h).
   - Motion: phase `p += 0.045 × (1 + v/30)` per 120 ms (implement as continuous time: dp/dt = 0.375 × (1 + v/30) per second).
     - blob1 offset = (sin p · 240, cos 0.78p · 130) · amp
     - blob2 offset = (cos 0.9p · 280, sin 1.1p · 150) · amp
@@ -42,7 +42,7 @@ The accent colour NEVER changes with the song. Only the music card tint, the vis
     - amp = 1 + v/160
   - Colour change on track change = 1.5 s crossfade.
   - Parked = gentle drift (it never stops while the screen is on).
-  - Night (low beam on): glow capped at 0.15.
+  - Night (low beam on): glow = 0.75 × the day value (0.29 parked, 0.35 at most).
   - No real blur on API 28: draw radial gradients with alpha falloff into a small offscreen bitmap (e.g. 1/8 scale) and scale up. Keep it under ~2 ms/frame.
 - **Text is never tinted by album colours.** Tint behind text stays dark (relative luminance ≤ 0.06).
 
@@ -61,7 +61,7 @@ Order left→right: rail 112 · info column 400 · music card 560 · Waze panel 
 2. **Car card**:
    - Header: "CLA 180" 24/600 + status pill on the right (20 px). States: green "All closed" / red "Door open" (+ which) / amber "Low tyre".
    - Body: top-down car outline 62×142 (doors highlighted red when open) + 2×2 stats grid.
-   - Stats: label 22 sub, value 30/600, unit 20 sub. Range `512 km` · Fuel `6.4 L/100` · Climate `21.5°` · 4th slot: Tyres `OK` if TPMS is supported, else Trip time.
+   - Stats: label 22 sub, value 30/600, unit 20 sub. Odometer `70,129 km` (Range `512 km` instead if the car ever reports one) · Fuel `6.4 L/100` (Avg speed `34 km/h`, or a 24/600 grey reason such as `Parked`, when there is no fuel field) · Climate `21.5°` · 4th slot: Tyres `OK` if TPMS is supported, else Trip time.
 
 **Music card** (560 wide):
 - Background `linear-gradient(165°, c1@33% 0%, c2@12% 42%, rgba(14,14,18,0.92) 72%)`, border 1 px `rgba(255,255,255,0.10)`.
@@ -98,9 +98,9 @@ Rail · Sources card 360 · Now-playing card 840 · Up-next card (rest).
   - Status lines 24 px: green check "Doors, boot and bonnet closed", or a red list of what is open; amber items for warnings.
   - Large top-down car (172×360) with doors, boot and bonnet highlighted when open.
   - Tyre values only if TPMS is supported.
-  - Bottom row: two buttons (84 tall, radius 24, `rgba(255,255,255,0.07)`): **Cameras** (opens 360 views: front/left/right/rear via `changeMenu open360`, `360left`, …) and **Original screen** (`main_original`).
+  - Bottom: one full-width button (84 tall, radius 24, `rgba(255,255,255,0.07)`): **Original screen** (`main_original`). No camera buttons: this car has no accessible cameras (owner decision 2026-11-21, REQUIREMENTS B2).
 - **Right column:**
-  - **Trip card:** a 3×2 grid of label 22 sub / value 44/600 / unit 20 sub. Range km, Average fuel L/100 km, Average speed km/h, Odometer km, Outside °C, Trip time h:mm.
+  - **Trip card:** a 3-column grid of label 22 sub / value 44/600 / unit 20 sub. Range km (only once a nonzero range is reported), Odometer km (grouped digits), Average fuel L/100 km (only if reported), Average speed km/h (or a one-word reason in 30/600 grey, e.g. "Parked"), Outside °C, Trip time h:mm.
   - **Status card:** 3×2 flat, read-only rows (no tile background): icon in a 52 px soft square, label 22 sub, value 28/600. Seatbelt, Handbrake, Lights, ESP, Gear (P/R/D from CAN), Sport.
   - Hide rows the car doesn't report.
 
@@ -126,15 +126,14 @@ Grid of large tiles (icon 96, label 24, tile ≥ 200×180):
   - Buttons 110 tall, radius 28: Decline (`#EF4444`, left) and Answer (`#22C55E`, right).
   - Dim only x < 1168 (`rgba(0,0,0,0.5)`). **Never dim or cover the Waze panel.**
   - The buttons trigger the stock BT service (simulate via the stock key path, or `changeMenu main_phone` if direct control isn't available). Document what's possible.
-- **Safety alert while moving** (door/boot/bonnet open, belt off, handbrake on):
-  - Banner from x=160 to x=1144, top 24, height 112, radius 28.
-  - Surface `#3A0D0D`, 2 px red border plus a 10 px red left edge. Red warning icon 56; text 40/700 white ("Rear left door open"); subline 24 ("You're moving at 32 km/h").
-  - Stays until resolved. No flashing.
-- **Warning** (low tyre, lights left on when parked): same position, surface `rgba(40,28,6,0.96)`, 2 px amber border, text 34/700 + 24 sub, dismiss ✕ 84×84. After dismissal, the Home car card stays amber.
-- **Climate feedback:**
-  - Read-only card covering the info column (x 160–560, top/bottom 24).
-  - "Left"/"Right" 22 sub with temps 64/400; fan icon + 5 bars; text line 26 silver "AUTO · A/C on · Recirc off".
-  - Hides 4 s after the last change.
+- **Alerts and the climate card** (owner decision 2026-11-21: "centered on the screen but not in the way of anything important"): one compact pill, 760 × 80, fully rounded, top 16.
+  - Centred horizontally in the part of the screen without the map: on Home between the rail and the Waze panel (x 272–1032), on every other page across the whole screen (x 580–1340). It ends at y 96, above the Home clock's digits (y 104), and on Home it never reaches the Waze panel (G3).
+  - Over another app in front (Waze or CarPlay full screen) the safety pill uses the screen-centred slot, clear of Waze's next-turn card (top left) and ETA bar (bottom).
+- **Safety alert while moving** (door/boot/bonnet open, belt off, handbrake on): surface `#3A0D0D`, 3 px red border, red warning icon 44, text 32/700 white ("Rear left door open"), speed 26/600 pink at the right end ("32 km/h"). Stays until resolved. No flashing.
+- **Warning** (low tyre, lights left on when parked): surface `rgba(40,28,6,0.96)`, 2 px amber border, amber icon 40, "Title · detail" on one line (30/700 + 24 sub), dismiss ✕ 56 circle inside an 80 × 80 target at the right end. After dismissal, the Home car card stays amber.
+- **Route from iPhone**: green 2 px border, navigation icon in a 52 circle, "Route from iPhone · destination" on one line.
+- **Climate feedback:** read-only, in the same pill: fan icon + 5 bars, "L 21.5°  R 22°" (36/600; grey when the system is off), then a 24 silver line "AUTO · A/C on · Recirc off". Hides 4 s after the last change.
+- **Active call banner:** keeps its slot (x 160–1144, top 24, height 112).
 - **Volume:** a vertical pill 104 wide on the right edge (top/bottom 110), with value 34/700, a metal fill bar and a speaker icon. Hides 1.5 s after the last change.
 - **One overlay at a time; queue by priority** (see SPEC §7).
 

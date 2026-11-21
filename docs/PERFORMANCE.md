@@ -33,6 +33,19 @@ What was checked at the merge of the audited areas (2026-11-21), what each area 
 - The theme's window background is `#060608`, so there is no white flash.
 - The stock-launcher check runs from `CarCoreService` after a 6 s grace period, so the boot-time flash of the stock `Launcher` never competes with Home's first frame.
 
+## Display and frame budget
+
+The head unit's panel refreshes at **47.35 Hz**, not 60 Hz (read on the car, 2026-11-21: 1920x720 at density 240).
+One vsync is therefore **21.1 ms** (1000 / 47.35), and that is the budget for a frame from input to the end of
+RenderThread work; "full rate" in J2/L7 means 47.35 fps. Consequences:
+
+- Choreographer, Compose animations and `withFrameNanos` tick at 47.35 Hz, so springs and the A4 drift sample at
+  21.1 ms steps. Motion is time-based (dp/dt per second), so speeds are the same as at 60 Hz; only the sampling is
+  coarser.
+- `gfxinfo` judges jank against the reported refresh period: a "janky" frame here is one over 21.1 ms. When reading
+  `deploy/collect.sh` output, compare the 90th/95th percentiles with 21.1 ms, not 16.7 ms.
+- Per-frame costs measured as "under 2 ms" (blob background) are under a tenth of the budget.
+
 ## Rendering
 
 ### Background blobs (`ui/components/BlobBackground.kt`)

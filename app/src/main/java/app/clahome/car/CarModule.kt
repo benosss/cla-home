@@ -51,6 +51,8 @@ object CarModule {
                 dispatcher = graph.env.dispatchers.default,
                 clock = graph.env.clock,
                 source = LogcatReader(graph.env.dispatchers.io),
+                // B7: the last climate the car reported, shown after a restart until it reports again.
+                climateStore = DeviceClimateStore(graph.env.context),
             )
         }
     }

@@ -45,11 +45,20 @@ internal object OutsideOverlayRules {
         else -> null
     }
 
-    /** Window rect in screen px (x, y, width, height): exactly the element, so it never covers more (G3). */
+    /**
+     * Window rect in screen px (x, y, width, height): exactly the element, so it never covers more (G3). The safety
+     * pill is centred on the screen, as on our pages without the map: over full-screen Waze that is the top centre,
+     * clear of Waze's own next-turn card (top left) and its ETA bar (bottom).
+     */
     fun bounds(event: OverlayEvent): IntArray = when (event) {
         is OverlayEvent.VolumeFeedback ->
             intArrayOf(OverlayGeometry.VOLUME_X, OverlayGeometry.VOLUME_TOP, OverlayGeometry.VOLUME_W, OverlayGeometry.VOLUME_H)
-        else -> intArrayOf(OverlayGeometry.BANNER_X, OverlayGeometry.BANNER_TOP, OverlayGeometry.BANNER_W, OverlayGeometry.BANNER_H)
+        else -> intArrayOf(
+            OverlayGeometry.bannerX(wazeOnScreen = false),
+            OverlayGeometry.BANNER_TOP,
+            OverlayGeometry.BANNER_W,
+            OverlayGeometry.BANNER_H,
+        )
     }
 }
 

@@ -168,7 +168,8 @@ internal class CarOverlayProducer(private val graph: AppServices) {
         }
 
         // Climate card when the panel is used (B7): a change of anything the driver sets, after the first report.
-        // In AUTO the system steps the fan by itself; that alone never pops the card over the info column.
+        // In AUTO the system steps the fan by itself; that alone never pops the card. A climate restored from storage after
+        // a restart (ClimateStore) is the first value and is dropped too: only the car reporting a change pops it.
         scope.launch {
             graph.carData.state.map { it.climate }.filterNotNull()
                 .distinctUntilChanged { a, b -> CarRules.climateControls(a) == CarRules.climateControls(b) }

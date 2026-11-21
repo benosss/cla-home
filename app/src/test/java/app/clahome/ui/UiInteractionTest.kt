@@ -180,21 +180,18 @@ class UiInteractionTest {
     }
 
     @Test
-    fun cameraViewsAndTheOriginalScreenOpenFromTheCarPage() {
+    fun theCarPageOpensTheOriginalScreenAndOffersNoCameras() {
         show(Page.CAR)
-        compose.onNodeWithText("Front").performClick()
-        compose.onNodeWithText("Cameras").performClick()
-        compose.waitForIdle()
-        assertEquals(listOf(StockMenu.CAMERA_FRONT, StockMenu.OPEN_360), fake.stockCommands)
-        // Closing the view with knob Back/star is the car area's KeyPolicy (KeyPolicyTest); the UI never sends a
-        // second close360 and Back here is plain page navigation.
-        knob(UiAction.Back)
-        assertEquals(Page.HOME, page())
-        assertEquals(2, fake.stockCommands.size)
-        compose.onNodeWithContentDescription("Car").performClick()
+        // No accessible cameras on this car (owner decision 2026-11-21, REQUIREMENTS B2).
+        for (label in listOf("Cameras", "Camera views", "Front", "Left", "Right", "Rear")) {
+            compose.onAllNodesWithText(label).assertCountEquals(0)
+        }
         compose.onNodeWithText("Original screen").performClick()
         compose.waitForIdle()
-        assertEquals(StockMenu.ORIGINAL, fake.stockCommands.last())
+        assertEquals(listOf(StockMenu.ORIGINAL), fake.stockCommands)
+        // The knob: the first push shows the focus on Original screen (the only action), the second opens it.
+        knob(UiAction.Activate, UiAction.Activate)
+        assertEquals(listOf(StockMenu.ORIGINAL, StockMenu.ORIGINAL), fake.stockCommands)
     }
 
     @Test
@@ -228,10 +225,10 @@ class UiInteractionTest {
     fun backDismissesAWarningAndTheCarCardStaysAmber() {
         fake.overlays.post(OverlayEvent.Warning("lights", WarningKind.LIGHTS_ON_PARKED, "Lights are on", "The engine is off"))
         show(Page.HOME)
-        compose.onNodeWithText("Lights are on").assertExists()
+        compose.onNodeWithText("Lights are on", substring = true).assertExists()
         compose.onNodeWithText("Lights on").assertExists() // the car card pill
         knob(UiAction.Back)
-        compose.onAllNodesWithText("Lights are on").assertCountEquals(0)
+        compose.onAllNodesWithText("Lights are on", substring = true).assertCountEquals(0)
         compose.onNodeWithText("Lights on").assertExists()
         compose.onAllNodesWithText("All closed").assertCountEquals(0)
         compose.runOnIdle { fake.overlays.resolve(OverlayEvent.Warning.keyFor("lights")) }
@@ -296,17 +293,17 @@ class UiInteractionTest {
     fun routeFromIphoneShowsBrieflyAndNeverOverAnAlert() {
         fake.lastRoute.value = SharedRoute("Queen Victoria Street", fake.now - 1_000)
         show(Page.HOME)
-        compose.onNodeWithText("Route from iPhone").assertExists()
+        compose.onNodeWithText("Route from iPhone", substring = true).assertExists()
         compose.runOnIdle { fake.overlays.post(OverlayEvent.SafetyAlert(listOf(SafetyIssue.BOOT), 20)) }
         compose.waitForIdle()
-        compose.onAllNodesWithText("Route from iPhone").assertCountEquals(0)
+        compose.onAllNodesWithText("Route from iPhone", substring = true).assertCountEquals(0)
     }
 
     @Test
     fun anOldRouteIsNotAnnounced() {
         fake.lastRoute.value = SharedRoute("Queen Victoria Street", fake.now - 60_000)
         show(Page.HOME)
-        compose.onAllNodesWithText("Route from iPhone").assertCountEquals(0)
+        compose.onAllNodesWithText("Route from iPhone", substring = true).assertCountEquals(0)
     }
 
     @Test

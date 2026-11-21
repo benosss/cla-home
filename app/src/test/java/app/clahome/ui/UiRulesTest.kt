@@ -56,6 +56,9 @@ import app.clahome.ui.pages.callButtons
 import app.clahome.ui.pages.mediaSources
 import app.clahome.ui.pages.redactTopic
 import app.clahome.ui.pages.relayText
+import app.clahome.ui.pages.avgSpeedReason
+import app.clahome.ui.pages.avgSpeedStat
+import app.clahome.ui.pages.distanceStat
 import app.clahome.ui.pages.statusRows
 import app.clahome.ui.pages.transportControls
 import app.clahome.ui.pages.tripCells
@@ -87,11 +90,12 @@ class UiRulesTest {
         assertEquals(0.75f, BlobMotion.phaseRate(30), 1e-6f)
         assertEquals(1f, BlobMotion.amplitude(0), 1e-6f)
         assertEquals(1.5f, BlobMotion.amplitude(80), 1e-6f)
-        // DESIGN's 0.42 → 0.6 curve rescaled to REQUIREMENTS A3's 39 % ceiling (owner decision 2026-11-21).
-        assertEquals(0.273f, BlobMotion.glow(0, night = false), 1e-6f)
-        assertEquals(0.39f, BlobMotion.glow(200, night = false), 1e-6f)
-        assertEquals(0.15f, BlobMotion.glow(50, night = true), 1e-6f)
-        // Livelier with speed (A4), never above 35 % (A3), never frozen: the phase always advances.
+        // REQUIREMENTS A3/A11 (owner decision 2026-11-21): 0.39 parked to 0.47 from 126 km/h; night is 0.75 x day.
+        assertEquals(0.39f, BlobMotion.glow(0, night = false), 1e-6f)
+        assertEquals(0.47f, BlobMotion.glow(200, night = false), 1e-6f)
+        assertEquals(0.75f * BlobMotion.glow(50, night = false), BlobMotion.glow(50, night = true), 1e-6f)
+        assertTrue(BlobMotion.glow(126, night = true) <= BlobMotion.NIGHT_GLOW_MAX + 1e-6f)
+        // Livelier with speed (A4), never above 47 % (A3), never frozen: the phase always advances.
         var last = 0f
         for (v in 0..250 step 10) {
             val g = BlobMotion.glow(v, night = false)
@@ -178,12 +182,12 @@ class UiRulesTest {
 
     @Test
     fun carPageGrids() {
-        val cells = tripCells(Samples.carParked).associate { it.first to it.second }
+        val cells = tripCells(Samples.carParked).associate { it.label to it.value }
         assertEquals("512", cells["Range"])
         assertEquals("48,213", cells["Odometer"])
         assertEquals("0:42", cells["Trip time"])
-        // This car's CAN box reports range 0: shown as "—", not "0 km".
-        assertNull(tripCells(Samples.carParked.copy(rangeKm = 0)).first().second)
+        // This car's CAN box reports range 0: the Range cell is hidden, not "0 km" or "—".
+        assertTrue(tripCells(Samples.carParked.copy(rangeKm = 0)).none { it.label == "Range" })
         // Gear unknown, ESP and Sport not reported: hidden. Climate shows once reported (B7).
         val rows = statusRows(Samples.carParked.copy(gear = Gear.UNKNOWN)).map { it.label }
         assertEquals(listOf("Seatbelt", "Handbrake", "Lights", "Climate"), rows)
@@ -191,6 +195,36 @@ class UiRulesTest {
         assertEquals(listOf("Seatbelt", "Handbrake", "Lights", "Climate", "ESP", "Gear", "Sport"), all)
         assertEquals("21.5° Auto", statusRows(Samples.carParked).first { it.label == "Climate" }.value)
         assertTrue(statusRows(CarState()).isEmpty())
+    }
+
+    @Test
+    fun theOdometerStandsInForTheRangeThisCarNeverReports() {
+        // The car on 2026-11-21: engine running (RPM 702), CarRunInfo mileage (range) 0, totalMileage 701296 (0.1 km).
+        val real = Samples.carParked.copy(rangeKm = null, rpm = 702, odometerKm = 70_129L, avgSpeedKmh = null, speedKmh = 0)
+        assertEquals(app.clahome.ui.pages.CarStat("Odometer", "70,129", "km"), distanceStat(real))
+        // A nonzero range takes the slot back.
+        assertEquals(app.clahome.ui.pages.CarStat("Range", "512", "km"), distanceStat(real.copy(rangeKm = 512)))
+        assertEquals(app.clahome.ui.pages.CarStat("Odometer", null, "km"), distanceStat(CarState()))
+        // Car page: no Range cell without a range; the odometer always.
+        val labels = tripCells(real).map { it.label }
+        assertEquals(listOf("Odometer", "Average speed", "Outside", "Trip time"), labels)
+        assertEquals("Range", tripCells(real.copy(rangeKm = 480)).first().label)
+        assertEquals("70,129", tripCells(real).first().value)
+    }
+
+    @Test
+    fun theAverageSpeedShowsAValueOrAShortReason() {
+        val parked = Samples.carParked.copy(avgSpeedKmh = null, speedKmh = 0)
+        assertEquals("Parked", avgSpeedReason(parked))
+        assertEquals("Starting", avgSpeedReason(parked.copy(speedKmh = 20)))
+        assertEquals("No signal", avgSpeedReason(parked.copy(stale = true)))
+        assertEquals("No data", avgSpeedReason(CarState()))
+        assertNull(avgSpeedReason(Samples.carParked))
+        assertEquals(app.clahome.ui.pages.CarStat("Avg speed", "34", "km/h"), avgSpeedStat(Samples.carParked))
+        assertEquals(app.clahome.ui.pages.CarStat("Avg speed", "Parked", ""), avgSpeedStat(parked))
+        val cell = tripCells(parked).single { it.label == "Average speed" }
+        assertNull(cell.value)
+        assertEquals("Parked", cell.hint)
     }
 
     @Test
@@ -227,9 +261,29 @@ class UiRulesTest {
     fun theCallDimNeverCoversTheMap() {
         assertEquals(1168, app.clahome.ui.overlay.callDimRight(wazeOnScreen = true))
         assertEquals(1920, app.clahome.ui.overlay.callDimRight(wazeOnScreen = false))
-        // Banners end left of the panel (G3).
-        assertTrue(app.clahome.ui.overlay.OverlayGeometry.BANNER_RIGHT < Tokens.WAZE_X)
+        // The call UI keeps its place, left of the panel (G3).
         assertTrue(app.clahome.ui.overlay.OverlayGeometry.CALL_X + app.clahome.ui.overlay.OverlayGeometry.CALL_W < Tokens.WAZE_X)
+        assertTrue(app.clahome.ui.overlay.OverlayGeometry.CALL_BANNER_X + app.clahome.ui.overlay.OverlayGeometry.CALL_BANNER_W < Tokens.WAZE_X)
+    }
+
+    @Test
+    fun alertPillsAreCentredOutsideTheMapAndClearOfTheClock() {
+        val g = app.clahome.ui.overlay.OverlayGeometry
+        // Home: centred between the rail (ends 136, content from 160) and the Waze panel (from 1168), never over it (G3).
+        val home = g.bannerX(wazeOnScreen = true)
+        assertEquals(272, home)
+        assertEquals((g.HOME_AREA_LEFT + g.HOME_AREA_RIGHT) / 2, home + g.BANNER_W / 2)
+        assertTrue(home >= Tokens.CONTENT_X && home + g.BANNER_W <= Tokens.WAZE_X - Tokens.GAP)
+        // No map: centred on the screen.
+        val page = g.bannerX(wazeOnScreen = false)
+        assertEquals(580, page)
+        assertEquals(Tokens.SCREEN_W / 2, page + g.BANNER_W / 2)
+        // Compact, at the top, and above the Home clock's digits (y 104-167) so the time stays readable.
+        assertEquals(80, g.BANNER_H)
+        assertTrue(g.BANNER_TOP + g.BANNER_H < g.HOME_CLOCK_DIGITS_TOP)
+        // The volume pill and the call card are where they were.
+        assertEquals(1792, g.VOLUME_X)
+        assertEquals(520, g.CALL_X)
     }
 
     @Test

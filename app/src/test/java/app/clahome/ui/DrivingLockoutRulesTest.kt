@@ -34,10 +34,10 @@ class DrivingLockoutRulesTest {
         assertNull("Home draws its own", OutsideOverlayRules.shown(safety, homeVisible = true, standby = false))
         assertNull(OutsideOverlayRules.shown(safety, homeVisible = false, standby = true))
         assertNull("the stock call window covers calls outside Home", OutsideOverlayRules.shown(OverlayEvent.Call(CallState.Ringing("A", null)), false, false))
-        // The window is exactly the banner, left of the map (G3).
+        // The window is exactly the safety pill, centred at the top of the screen like on the pages without the map.
         val b = OutsideOverlayRules.bounds(safety)
-        assertEquals(listOf(160, 24, 984, 112), b.toList())
-        assertTrue(b[0] + b[2] <= 1168)
+        assertEquals(listOf(580, 16, 760, 80), b.toList())
+        assertEquals(960, b[0] + b[2] / 2)
     }
 
     @Test
