@@ -34,6 +34,11 @@ data class CarState(
     val originalScreenActive: Boolean = false,
     /** Reverse gear / reverse camera layer is up (drawn by hardware above Android). */
     val reverseActive: Boolean = false,
+    /**
+     * The car's own audio source (Audio 20), from CAN 0x12 byte 4 or the stock `onOriginalCarView` line. The unit's
+     * sound only reaches the speakers while this is [CarAudioSource.AUX]. null = not reported yet / unknown code.
+     */
+    val audioSource: CarAudioSource? = null,
     val canboxVersion: String? = null,
     /** [Clock] time of the last decoded frame; null = no data yet (don't show "All closed" before this). */
     val lastFrameAtMs: Long? = null,
@@ -67,6 +72,45 @@ data class Lights(
 )
 
 enum class Gear { P, R, N, D, UNKNOWN }
+
+/**
+ * The car's own audio source: the stock driver's `PublicEnum.EControlSource`, whose [code] is byte 4 of CAN frame 0x12
+ * and whose [logName] appears in the stock `onOriginalCarView: source--NAME` line.
+ *
+ * [label] is what the owner reads ("The car is on Radio"). It is null for the codes that name a head-unit screen
+ * rather than a source the Audio 20 can play (navigation, camera, menu...): we can't say what the car is playing then.
+ */
+enum class CarAudioSource(val code: Int, val logName: String, val label: String?) {
+    POWER_OFF(0, "POWER_OFF", "Off"),
+    RADIO(1, "RADIO", "Radio"),
+    DISC(2, "DISC", "CD"),
+    TV(3, "TV", null),
+    GPS(4, "GPS", null),
+    BT(5, "BT", "Bluetooth"),
+    IPOD(6, "iPod", "iPod"),
+    AUX(7, "AUX", "AUX"),
+    USB(8, "USB", "USB"),
+    SD(9, "SD", "SD card"),
+    DVR(10, "DVR", null),
+    MENU(11, "MENU", null),
+    CAMERA(12, "CAMERA", null),
+    TPMS(13, "TPMS", null),
+    MOBILE_WEB(14, "MOBLIE_WEB", null), // sic: the stock enum's spelling, as it appears in the log
+    FM(15, "FM", "FM radio"),
+    AM(16, "AM", "AM radio"),
+    ;
+
+    companion object {
+        /**
+         * The source for a 0x12 code. Unknown codes are null (no guess): the stock driver reports them as RADIO, which
+         * would ask the owner to switch away from a source we can't actually name.
+         */
+        fun fromCode(code: Int): CarAudioSource? = entries.firstOrNull { it.code == code }
+
+        /** The source for the name in a stock `onOriginalCarView: source--NAME` line; null for anything else. */
+        fun fromLogName(name: String?): CarAudioSource? = entries.firstOrNull { it.logName == name }
+    }
+}
 
 /** Tyre pressures as reported by the CAN box (raw units; 260 = 2.6 bar). */
 @Immutable

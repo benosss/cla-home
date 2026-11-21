@@ -116,6 +116,9 @@ Goal: install, first boot, everything works while parked.
 - [ ] Previous / play-pause / next work.
 - [ ] Spotify on the unit (if installed): the card follows it.
 - [ ] Visualiser moves. Diagnostics says `real` or `synthetic`.
+- [ ] Car on Radio, Spotify playing on the unit: the card says "The car is on Radio. Switch it to AUX to hear this." "Open the car's radio" brings up the Audio 20 screen; switch to AUX there and the hint goes away within a few seconds. Paused: no hint. (`logcat.txt`: `MediaRepository: Car audio source RADIO, unit playing true`.)
+- [ ] Tap the artwork when parked: Spotify / YT Music opens at the current song. While moving: "Opens when you're parked" on the art, nothing opens.
+- [ ] Media → Up next (Spotify, then YT Music): the songs after the current one show; tap one and it plays. (`logcat.txt`: `Up next: N shown of M queued, current item at X` and `Up next tap: sent`.)
 
 **Car card and Car page** (engine running)
 - [ ] Outside temperature matches the cluster.

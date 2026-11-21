@@ -24,12 +24,28 @@ data class MediaColors(val c1: Color, val c2: Color, val glow1: Color = c1, val 
     }
 }
 
+/** One "Up next" entry from the session queue. */
 @Immutable
 data class QueueItem(
     val title: String,
     val artist: String?,
     val art: ImageBitmap? = null,
-)
+    /** The session's queue id (`MediaSession.QueueItem.queueId`), for [MediaRepository.skipToQueueItem]; [NO_ID] = not playable. */
+    val id: Long = NO_ID,
+) {
+    val playable: Boolean get() = id != NO_ID
+
+    companion object {
+        /** Same value as `MediaSession.QueueItem.UNKNOWN_ID`. */
+        const val NO_ID = -1L
+    }
+}
+
+/** Pseudo packages [MediaRepository.openApp] understands besides real apps (see also `Packages.BT_AUDIO`). */
+object MediaTargets {
+    /** The car's own audio: the stock launcher's original-screen hook (Audio 20 radio), where the source is switched. */
+    const val CAR_AUDIO = "app.clahome.source.car_audio"
+}
 
 enum class RepeatMode { OFF, ALL, ONE }
 
@@ -52,8 +68,10 @@ data class MediaState(
     val colors: MediaColors = MediaColors.Neutral,
     /** Show "Continued from iPhone" while [Clock.nowMs] < this. */
     val handoffNoticeUntilMs: Long = 0L,
-    /** Up next, if the session exposes a queue. */
+    /** Up next: the session queue after the current item, at most a few entries. */
     val queue: List<QueueItem> = emptyList(),
+    /** The app shares a queue at all; false = "the app doesn't share its queue" (true with an empty [queue] = end of it). */
+    val queueShared: Boolean = queue.isNotEmpty(),
     /** null = unknown / not controllable for this app. */
     val shuffle: Boolean? = null,
     val repeat: RepeatMode? = null,
@@ -84,8 +102,18 @@ interface MediaRepository {
 
     fun seekTo(positionMs: Long)
 
-    /** Opens (or brings forward) a media app, e.g. [Packages.SPOTIFY] or [Packages.YT_MUSIC]. */
+    /**
+     * Opens (or brings forward) a media app, e.g. [Packages.SPOTIFY] or [Packages.YT_MUSIC]. When it is the app on the
+     * music card, at the current song: its session's `sessionActivity`, else the package's launch intent.
+     * [Packages.BT_AUDIO] opens the stock BT music screen and [MediaTargets.CAR_AUDIO] the car's own audio screen.
+     */
     fun openApp(packageName: String)
+
+    /**
+     * Plays [item] from Up next (`skipToQueueItem`) on the session on the card. Ignored when the item is no longer in
+     * that session's queue or the card shows something else; an app that ignores the command changes nothing here.
+     */
+    fun skipToQueueItem(item: QueueItem) {}
 
     // Optional capabilities: no-ops unless the active app supports them (see MediaState.shuffle/repeat/liked).
     fun toggleShuffle() {}
