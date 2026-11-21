@@ -20,6 +20,9 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import app.clahome.core.CallState
+import app.clahome.core.CarPlayFailure
+import app.clahome.core.CarPlayPhase
+import app.clahome.core.CarPlayState
 import app.clahome.core.DrivingState
 import app.clahome.core.OverlayEvent
 import app.clahome.core.Packages
@@ -152,10 +155,12 @@ class UiInteractionTest {
     fun knobMovesBySelectionAndByRowOnTheAppsGrid() {
         installApps()
         show(Page.APPS)
+        // Waze, Spotify, YT Music, CarPlay / Google Maps, Radio, Play Store, Podcasts / Settings
         knob(UiAction.FocusNext) // first use: Waze
         knob(UiAction.ScrollDown) // one row down: Google Maps
+        knob(UiAction.ScrollUp, UiAction.ScrollDown) // and back
+        knob(UiAction.ScrollDown) // the last row: Settings
         knob(UiAction.ScrollDown) // no row below: stays
-        knob(UiAction.FocusNext, UiAction.FocusNext, UiAction.FocusNext) // → Settings (last tile)
         knob(UiAction.Activate)
         assertEquals(Page.SETTINGS, page())
         knob(UiAction.Back)
@@ -334,36 +339,65 @@ class UiInteractionTest {
     }
 
     @Test
-    fun carPlayOpensOnlyThroughSystemControls() {
-        installApps(Packages.ZLINK)
+    fun carPlayIsOfferedWhileZlinkIsHiddenAndATapGoesToCarPlayOnDemand() {
+        installApps() // ZLink hidden: no launcher entry, as on the unit
         show(Page.APPS)
         compose.onNodeWithText("CarPlay").performClick()
         compose.waitForIdle()
-        assertEquals(1, fake.carPlayOpened) // the tap is recorded, so ZLink isn't sent back (B12)
+        assertEquals(1, fake.carPlayTaps)
+        assertEquals("never straight to ZLink", 0, fake.carPlayOpened)
     }
 
     @Test
     fun carPlayOpensWhileMovingLikeWaze() {
         // A12/B12 (owner decision 2026-11-21): CarPlay and Waze are driving interfaces; other app screens lock.
-        installApps(Packages.ZLINK) // Spotify is in the default set
+        installApps() // Spotify is in the default set
         fake.drivingState.value = DrivingState(speedKmh = 40, moving = true)
         show(Page.APPS)
         compose.onNodeWithText("Spotify").performClick()
         compose.onNodeWithText("CarPlay").performClick()
         compose.waitForIdle()
         assertTrue(fake.mediaCommands.isEmpty())
-        assertEquals(1, fake.carPlayOpened)
+        assertEquals(1, fake.carPlayTaps)
     }
 
     @Test
-    fun hiddenCarPlayIsNotOffered() {
-        installApps(Packages.ZLINK)
-        fake.carPlayAvailable = false
+    fun theCarPlayTileShowsStartingAndWhyItFailed() {
+        installApps()
         show(Page.APPS)
-        compose.onNodeWithText("Not enabled yet").assertExists()
+        compose.runOnIdle { fake.carPlayState.value = CarPlayState(CarPlayPhase.STARTING) }
+        compose.onNodeWithText("Starting CarPlay\u2026").assertExists()
+        compose.runOnIdle { fake.carPlayState.value = CarPlayState(CarPlayPhase.FAILED, CarPlayFailure.DIDNT_APPEAR) }
+        compose.onNodeWithText("Didn't start, tap to retry").assertExists()
+        compose.onNodeWithText("CarPlay").performClick() // a retry
+        compose.runOnIdle { fake.carPlayState.value = CarPlayState(CarPlayPhase.FAILED, CarPlayFailure.NOT_ALLOWED) }
+        compose.onNodeWithText("Can't enable CarPlay").assertExists()
+        compose.runOnIdle { fake.carPlayState.value = CarPlayState(CarPlayPhase.CONNECTED) }
+        compose.onNodeWithText("iPhone connected").assertExists()
+        assertEquals(1, fake.carPlayTaps)
+    }
+
+    @Test
+    fun withoutZlinkTheCarPlayTileSaysNotInstalled() {
+        installApps()
+        fake.carPlayState.value = CarPlayState(CarPlayPhase.MISSING)
+        show(Page.APPS)
+        compose.onAllNodesWithText("Not installed").assertCountEquals(1)
         compose.onNodeWithText("CarPlay").performClick()
         compose.waitForIdle()
-        assertEquals(0, fake.carPlayOpened)
+        assertEquals(0, fake.carPlayTaps)
+    }
+
+    @Test
+    fun radioOpensTheCarsOwnRadioScreenEvenWhileMoving() {
+        installApps("com.android.fmradio")
+        fake.drivingState.value = DrivingState(speedKmh = 40, moving = true)
+        show(Page.APPS)
+        compose.onNodeWithText("Radio").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(StockMenu.RADIO), fake.stockCommands) // the stock launcher's main_radio, never an app
+        assertNull(shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity)
+        compose.onAllNodesWithText("com.android.fmradio").assertCountEquals(0)
     }
 
     @Test

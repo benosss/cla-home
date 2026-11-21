@@ -25,6 +25,8 @@ class ManifestPolicyTest {
         "android.permission.MANAGE_ACTIVITY_STACKS",
         "android.permission.READ_NETWORK_USAGE_HISTORY",
         "android.permission.MODIFY_PHONE_STATE",
+        // CarPlay on demand: PackageManager.setApplicationHiddenSettingAsUser (ZLink) on Android 9.
+        "android.permission.MANAGE_USERS",
     )
     private val signatureOnly = setOf(
         "android.permission.INJECT_EVENTS",

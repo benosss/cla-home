@@ -312,7 +312,8 @@ class UiRulesTest {
             LaunchableApp(Packages.SPOTIFY, "Spotify"),
         )
         assertEquals(
-            listOf(Packages.WAZE, Packages.SPOTIFY, Packages.PLAY_STORE, "com.android.settings", "com.example.zed"),
+            // Android's own Settings is a stock-ROM utility: our Settings tile replaces it (AppCatalogTest has the rule).
+            listOf(Packages.WAZE, Packages.SPOTIFY, Packages.PLAY_STORE, "com.example.zed"),
             AppCatalog.arrange(installed).map { it.packageName },
         )
         assertEquals(324, appTileHeight(8))
