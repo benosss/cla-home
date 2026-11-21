@@ -131,8 +131,14 @@ latest_backup() {
 # /system read-write. adbd already runs as root on this unit; remount needs no reboot (SELinux permissive).
 remount_system() {
   [[ $DRY_RUN -eq 1 ]] && { info "[dry-run] adb remount"; return 0; }
-  adb root >/dev/null 2>&1 || true
-  adb wait-for-device
+  # Only ask for root when adbd isn't root already. On this unit `adb root` restarts adbd even when it already runs as
+  # root, which drops a Wi-Fi (TCP) connection for good: `adb wait-for-device` never returns for a TCP device that
+  # isn't re-connected (seen on the car 2026-11-21). So reconnect instead of waiting.
+  if [[ "$(q id -u)" != "0" ]]; then
+    adb root >/dev/null 2>&1 || true
+    sleep 2
+  fi
+  connect_device_retry
   if ! adb remount >/dev/null 2>&1; then
     adb shell mount -o rw,remount /system >/dev/null 2>&1 || adb shell mount -o rw,remount / >/dev/null 2>&1 || true
   fi
