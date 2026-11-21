@@ -9,9 +9,13 @@
 # - Answers the read-only queries like the head unit (Android 9, root, stock launcher present).
 # - Emulates CLA Home's device-protected `files/` dir in $FAKE_ADB_DIR/device/: the stdin of `cat > …` lands there,
 #   so a test can check what went through stdin.
+# - Emulates provision-ntfy.sh's push path (adbd without shell_v2): `adb push <file> /data/local/tmp/…` copies the
+#   file to $FAKE_ADB_DIR/device/localtmp/, and the device command that moves it in moves it to device/ntfy_topic.
 # Environment:
 #   FAKE_ADB_OWNER       uid:gid of CLA Home's data dir (default 10057:10057; empty = CLA Home not installed)
 #   FAKE_ADB_FEATURES    adbd features (default shell_v2,cmd,stat_v2)
+#   FAKE_ADB_PUSH_FAIL=1 `adb push` fails
+#   FAKE_ADB_PLACE_FAIL=1 provision-ntfy.sh's device command (push path) fails: no PLACED, its trap removes the copy
 #   FAKE_ADB_INSTALL     CLA Home on the unit: none | system (default) | update (a /data update of the /system app)
 #   FAKE_ADB_SYSTEM_VC   versionCode of the /system copy (default 1010); FAKE_ADB_DATA_VC of the /data update (1020)
 #   FAKE_ADB_SETUP_CODE  what the service dump says about the setup QR: hidden (default) | possible | revealed
@@ -46,7 +50,15 @@ case "${1:-}" in
     # Backups: an empty placeholder where the real file would land.
     if [[ -n "${3:-}" ]]; then : > "$3"; fi
     exit 0 ;;
-  *) exit 0 ;; # root, wait-for-device, remount, push, install, reboot: nothing to do
+  push)
+    if [[ "${FAKE_ADB_PUSH_FAIL:-0}" == "1" ]]; then echo "adb: error: failed to copy" >&2; exit 1; fi
+    # provision-ntfy.sh's push path; other pushes (the APK, the privapp XML) change nothing here.
+    if [[ "${3:-}" == /data/local/tmp/* && -f "${2:-}" ]]; then
+      mkdir -p "$dev/localtmp"
+      cp "$2" "$dev/localtmp/$(basename "$3")"
+    fi
+    exit 0 ;;
+  *) exit 0 ;; # root, wait-for-device, remount, install, reboot: nothing to do
 esac
 
 install_state="${FAKE_ADB_INSTALL:-system}"
@@ -247,6 +259,19 @@ case "$cmd" in
     owner="${FAKE_ADB_OWNER-10057:10057}"
     if [[ -n "$owner" ]]; then echo "$owner"; else exit 1; fi ;;
   *"cat > /data/user_de/0/app.clahome/files/.ntfy_topic.tmp"*) cat > "$dev/.ntfy_topic.tmp" ;;
+  "t=/data/local/tmp/clahome-ntfy-"*)
+    # provision-ntfy.sh's push path: move the pushed copy into place (owner and modes aren't emulated). On failure
+    # the real command's trap removes the copy, and it prints no PLACED (adb shell's status is 0 without shell_v2).
+    pushed="${cmd#t=}"
+    pushed="$dev/localtmp/$(basename "${pushed%%;*}")"
+    if [[ "${FAKE_ADB_PLACE_FAIL:-0}" == "1" || ! -f "$pushed" ]]; then
+      rm -f "$pushed"
+    else
+      mv -f "$pushed" "$topic"
+      echo PLACED
+      echo LABELED
+    fi ;;
+  "rm -f /data/local/tmp/clahome-ntfy-"*) rm -f "$dev"/localtmp/clahome-ntfy-* ;;
   chown*"mv -f /data/user_de/0/app.clahome/files/.ntfy_topic.tmp /data/user_de/0/app.clahome/files/ntfy_topic")
     mv -f "$dev/.ntfy_topic.tmp" "$topic" ;;
   "rm -f /data/user_de/0/app.clahome/files/ntfy_topic"*) rm -f "$topic" "$dev/.ntfy_topic.tmp" ;;
