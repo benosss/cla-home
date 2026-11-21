@@ -26,8 +26,11 @@ internal const val WAZE_BUTTON = 80
 internal const val WAZE_BUTTON_INSET = 24
 internal const val WAZE_BUTTON_GAP = 16
 
-/** Search's x inside the panel: left of the expand button (which sits at WAZE_W - 24 - 80). */
-internal const val WAZE_SEARCH_X = Tokens.WAZE_W - WAZE_BUTTON_INSET - WAZE_BUTTON - WAZE_BUTTON_GAP - WAZE_BUTTON
+/** The expand button's x inside the panel: its top-right corner, inset [WAZE_BUTTON_INSET] (HomePage). */
+internal const val WAZE_EXPAND_X = Tokens.WAZE_W - WAZE_BUTTON_INSET - WAZE_BUTTON
+
+/** Search's x inside the panel: left of the expand button. */
+internal const val WAZE_SEARCH_X = WAZE_EXPAND_X - WAZE_BUTTON_GAP - WAZE_BUTTON
 
 /** Lucide "search" on the 24-unit grid, like the other icons. */
 private val SearchIcon: ImageVector = ImageVector.Builder("search", 24.dp, 24.dp, 24f, 24f).also { b ->

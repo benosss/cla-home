@@ -64,14 +64,16 @@ internal class OverlayActions(val answer: () -> Unit, val hangUp: () -> Unit, va
  *
  * Alerts (safety, warning, "Route from iPhone") and the climate card are one compact pill at the top, centred in the
  * part of the screen that isn't the map (owner, 2026-11-21: "centered on the screen but not in the way of anything
- * important"): on Home between the rail and the Waze panel, on the other pages across the whole screen. The pill
- * ends above the Home clock's digits, so the time stays readable under an alert, and on Home it never reaches the
- * Waze panel (G3). The call card, the active-call banner and the volume pill keep their places.
+ * important"): on Home between the left screen padding and the Waze panel, on the other pages across the whole
+ * screen. The pill ends above the Home clock's digits, so the time stays readable under an alert, and on Home it
+ * never reaches the Waze panel (G3). The call card and the active-call banner are centred in that same map-free part
+ * of Home (one slot on every page). The volume pill covers the rail at the right edge (driver's side, B8), so it
+ * never touches the map.
  */
 internal object OverlayGeometry {
-    /** The area left of the Waze panel on Home: from the rail's right gap to the panel's left gap. */
-    const val HOME_AREA_LEFT = Tokens.CONTENT_X // 160
-    const val HOME_AREA_RIGHT = Tokens.WAZE_X - Tokens.GAP // 1144
+    /** The part of Home without the map: from the left screen padding to one gap before the Waze panel. */
+    const val HOME_AREA_LEFT = Tokens.CONTENT_X // 24
+    const val HOME_AREA_RIGHT = Tokens.WAZE_X - Tokens.GAP // 1008
 
     const val BANNER_W = 760
     const val BANNER_H = 80
@@ -80,25 +82,30 @@ internal object OverlayGeometry {
     /** Top of the Home clock's digits (88 px SemiBold in the info card, measured on the golden: y 104-167). */
     const val HOME_CLOCK_DIGITS_TOP = 104
 
-    /** The answered-call banner keeps the original banner slot (the call UI doesn't move). */
-    const val CALL_BANNER_X = Tokens.CONTENT_X // 160
+    /** The answered-call banner spans the map-free part of Home exactly (x 24-1008). */
+    const val CALL_BANNER_X = HOME_AREA_LEFT
     const val CALL_BANNER_TOP = Tokens.PAD
-    const val CALL_BANNER_W = 1144 - CALL_BANNER_X
+    const val CALL_BANNER_W = HOME_AREA_RIGHT - HOME_AREA_LEFT // 984
     const val CALL_BANNER_H = 112
 
-    const val CALL_X = 520
-    const val CALL_TOP = 48
+    /** The call card, centred in the map-free part of Home (x 196-836), over the info column and the music card. */
     const val CALL_W = 640
-    const val DIM_RIGHT = Tokens.WAZE_X // 1168
+    const val CALL_X = (HOME_AREA_LEFT + HOME_AREA_RIGHT - CALL_W) / 2 // 196
+    const val CALL_TOP = 48
+    const val DIM_RIGHT = Tokens.WAZE_X // 1032
+
+    /**
+     * The volume pill slides in over the rail at the right edge (the driver's side, B8): 104 wide, centred on the
+     * 112 px rail (x 1788-1892) and 16 px inside its card at the top and bottom, so it hides every rail item while it
+     * shows and never touches the Waze map (G3 needs no exception). It doesn't take touches: the rail stays usable.
+     */
     const val VOLUME_W = 104
-    const val VOLUME_X = Tokens.SCREEN_W - Tokens.PAD - VOLUME_W // 1792
+    const val VOLUME_X = Tokens.RAIL_X + (Tokens.RAIL_W - VOLUME_W) / 2 // 1788
+    const val VOLUME_TOP = Tokens.PAD + 16 // 40
+    const val VOLUME_BOTTOM_MARGIN = Tokens.PAD + 16
+    const val VOLUME_H = Tokens.SCREEN_H - VOLUME_TOP - VOLUME_BOTTOM_MARGIN // 640
 
-    /** Below Home's Waze expand button (x 1792-1872, y 48-128), so the pill never overlaps it. */
-    const val VOLUME_TOP = 152
-    const val VOLUME_BOTTOM_MARGIN = 110
-    const val VOLUME_H = Tokens.SCREEN_H - VOLUME_TOP - VOLUME_BOTTOM_MARGIN
-
-    /** Left edge of the alert pill: centred between the rail and the map on Home (272), on the screen elsewhere (580). */
+    /** Left edge of the alert pill: centred in the map-free part of Home (136), on the screen elsewhere (580). */
     fun bannerX(wazeOnScreen: Boolean): Int =
         if (wazeOnScreen) (HOME_AREA_LEFT + HOME_AREA_RIGHT - BANNER_W) / 2 else (Tokens.SCREEN_W - BANNER_W) / 2
 }
@@ -238,7 +245,7 @@ private fun CallCard(call: CallState, nowMs: State<Long>, a: OverlayActions, foc
 }
 
 /**
- * An answered call (G1/G3): a compact banner in the original banner slot (the call UI keeps its place), with no dim and no touch swallowing, so the rail,
+ * An answered call (G1/G3): a compact banner across the map-free part of Home, with no dim and no touch swallowing, so the rail,
  * the pages and the music transport stay usable for the whole call. Hang up is a touch target here and on the wheel.
  */
 @Composable
@@ -435,7 +442,7 @@ private fun ClimateCard(c: Climate, x: Int) {
     }
 }
 
-/** Vertical volume pill at the right edge (driver's side), hidden 1.5 s after the last change. */
+/** Vertical volume pill over the rail at the right edge (driver's side), hidden 1.5 s after the last change. */
 @Composable
 private fun VolumePill(e: OverlayEvent.VolumeFeedback) {
     VolumePillBody(e, Modifier.offset(OverlayGeometry.VOLUME_X.px, OverlayGeometry.VOLUME_TOP.px))
@@ -450,7 +457,8 @@ internal fun VolumePillBody(e: OverlayEvent.VolumeFeedback, modifier: Modifier =
     Column(
         modifier
             .size(OverlayGeometry.VOLUME_W.px, OverlayGeometry.VOLUME_H.px)
-            .background(Color(0xF518181C), shape)
+            // Opaque: it sits over the rail, whose metal item and icons would otherwise ghost through.
+            .background(Color(0xFF18181C), shape)
             .border(1.px, Tokens.CardBorder, shape)
             .padding(vertical = 28.px),
         horizontalAlignment = Alignment.CenterHorizontally,

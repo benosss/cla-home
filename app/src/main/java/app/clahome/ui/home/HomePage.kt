@@ -55,6 +55,9 @@ import app.clahome.ui.Attention
 import app.clahome.ui.CarStatus
 import app.clahome.ui.Format
 import app.clahome.ui.STALE_ALPHA
+import app.clahome.ui.WAZE_BUTTON
+import app.clahome.ui.WAZE_BUTTON_INSET
+import app.clahome.ui.WAZE_EXPAND_X
 import app.clahome.ui.carStatus
 import app.clahome.ui.lowTyre
 import app.clahome.ui.components.CarOutline
@@ -109,14 +112,14 @@ internal class HomeActions(
 @Composable
 internal fun HomePage(m: HomeModel, a: HomeActions) {
     Box(Modifier.fillMaxSize()) {
-        TimeWeatherCard(m, Modifier.offset(Tokens.CONTENT_X.px, Tokens.PAD.px).size(Tokens.INFO_W.px, 324.px))
-        CarCard(m.car, m.status, Modifier.offset(Tokens.CONTENT_X.px, (Tokens.PAD + 324 + Tokens.GAP).px).size(Tokens.INFO_W.px, 324.px))
+        TimeWeatherCard(m, Modifier.offset(Tokens.CONTENT_X.px, Tokens.PAD.px).size(Tokens.INFO_W.px, Tokens.INFO_CARD_H.px))
+        CarCard(m.car, m.status, Modifier.offset(Tokens.CONTENT_X.px, (Tokens.PAD + Tokens.INFO_CARD_H + Tokens.GAP).px).size(Tokens.INFO_W.px, Tokens.INFO_CARD_H.px))
         MusicCard(m, a, Modifier.offset(Tokens.MUSIC_X.px, Tokens.PAD.px).size(Tokens.MUSIC_W.px, Tokens.USABLE_H.px))
-        // The only thing we draw over Waze: expand to full screen (top-right, inset 24).
+        // The only thing we draw over Waze: expand to full screen (the panel's top-right corner, inset 24).
         Box(
             Modifier
-                .offset((Tokens.WAZE_X + Tokens.WAZE_W - 24 - 80).px, (Tokens.PAD + 24).px)
-                .size(80.px)
+                .offset((Tokens.WAZE_X + WAZE_EXPAND_X).px, (Tokens.PAD + WAZE_BUTTON_INSET).px)
+                .size(WAZE_BUTTON.px)
                 .background(Color(0xE00A0A0C), RoundedCornerShape(24.px))
                 .semantics { contentDescription = "Waze full screen" }
                 .tap(onClick = a.expandWaze),

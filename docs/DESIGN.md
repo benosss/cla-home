@@ -25,7 +25,15 @@ The accent colour NEVER changes with the song. Only the music card tint, the vis
 ## Global layout
 
 - Screen padding 24, gaps 24, height 672 usable.
-- **Left side rail** (left edge, owner decision): width 112, a card container.
+- Every page, left to right: the page content (x 24–1760, 1736 wide), then the rail (x 1784–1896). The geometry lives in `ui/theme/Tokens.kt` (`CONTENT_X`, `CONTENT_RIGHT`, `RAIL_X`, `WAZE_X`, …).
+
+```
+x: 24        424 448        1008 1032                 1760 1784  1896
+   | info col |   | music card |   | Waze panel       |   | rail |
+   |   400    |24 |    560     |24 |      728         |24 | 112  |
+```
+
+- **Right side rail** (right edge, nearest the driver in this right-hand-drive car; owner decision 2026-11-21, it was on the left before): width 112, a card container.
   - **Five icon-only items**, no labels: Home, Media, Phone, Car, Apps.
   - Each item 80×80, radius 26, icon 34 px, stroke 2.
   - The active item is a metal pill with a `#0B0B0D` icon. Inactive icons are silver.
@@ -48,7 +56,7 @@ The accent colour NEVER changes with the song. Only the music card tint, the vis
 
 ## Home (default HOME screen)
 
-Order left→right: rail 112 · info column 400 · music card 560 · Waze panel (fills the rest ≈ 728).
+Order left→right: info column 400 (x 24) · music card 560 (x 448) · Waze panel 728 (x 1032–1760) · rail 112 (x 1784).
 
 **Info column**, two cards each (672−24)/2 = 324 tall:
 1. **Time and weather card** (padding-top 26):
@@ -74,11 +82,11 @@ Order left→right: rail 112 · info column 400 · music card 560 · Waze panel 
 - After a Spotify handoff: show "Continued from iPhone" in the source row for 4 s.
 - Empty state (nothing playing): neutral grey card with "Nothing playing" and buttons to open Spotify and YT Music.
 
-**Waze panel**: card radius 28, padding 0, hosting the live Waze app. Our only overlay is an expand button (80×80, radius 24, `rgba(10,10,12,0.88)`, top-right inset 24) that opens Waze full screen. Waze draws its own banner, ETA and controls.
+**Waze panel**: card radius 28, padding 0, hosting the live Waze app; screen rect (1032, 24)–(1760, 696), which is exactly what `setPanelBounds` reports. Our only overlays are the expand button (80×80, radius 24, `rgba(10,10,12,0.88)`, top-right inset 24) that opens Waze full screen, and the search button left of it (gap 16). Waze draws its own banner, ETA and controls.
 
 ## Media page (rail: Media active)
 
-Rail · Sources card 360 · Now-playing card 840 · Up-next card (rest).
+Sources card 360 · Now-playing card 840 · Up-next card (rest, up to x 1760) · rail.
 - **Sources:**
   - Rows 88+ tall, icon tile 60 (metal when active), label 24/600, subtitle 20 sub.
   - Sources: Spotify, YT Music, Car radio (opens the original Audio 20 screen via `changeMenu main_original`), Bluetooth (opens stock BT music via `media_bluetoothmusic`).
@@ -93,13 +101,13 @@ Rail · Sources card 360 · Now-playing card 840 · Up-next card (rest).
 
 ## Car page (rail: Car active)
 
-- **Left card (720 wide):**
+- **Left card (720 wide, at the left screen padding):**
   - "CLA 180" 30/600.
   - Status lines 24 px: green check "Doors, boot and bonnet closed", or a red list of what is open; amber items for warnings.
   - Large top-down car (172×360) with doors, boot and bonnet highlighted when open.
   - Tyre values only if TPMS is supported.
   - Bottom: one full-width button (84 tall, radius 24, `rgba(255,255,255,0.07)`): **Original screen** (`main_original`). No camera buttons: this car has no accessible cameras (owner decision 2026-11-21, REQUIREMENTS B2).
-- **Right column:**
+- **Right column** (up to x 1760, left of the rail):
   - **Trip card:** a 3-column grid of label 22 sub / value 44/600 / unit 20 sub. Range km (only once a nonzero range is reported), Odometer km (grouped digits), Average fuel L/100 km (only if reported), Average speed km/h (or a one-word reason in 30/600 grey, e.g. "Parked"), Outside °C, Trip time h:mm.
   - **Status card:** 3×2 flat, read-only rows (no tile background): icon in a 52 px soft square, label 22 sub, value 28/600. Seatbelt, Handbrake, Lights, ESP, Gear (P/R/D from CAN), Sport.
   - Hide rows the car doesn't report.
@@ -121,20 +129,20 @@ Grid of large tiles (icon 96, label 24, tile ≥ 200×180):
 ## Overlays (Home and every page)
 
 - **Incoming/active call:**
-  - A card over the music column (left 520 px from the screen edge, top 48, width 640, radius 32, `rgba(24,24,28,0.97)`).
+  - A card centred in the part of Home without the map (x 196–836, between the left padding and the Waze panel; top 48, width 640, radius 32, `rgba(24,24,28,0.97)`). The same slot on every page.
   - Avatar 112 metal circle with initials · "Incoming call · Mobile" 22 sub · name 48/700.
   - Buttons 110 tall, radius 28: Decline (`#EF4444`, left) and Answer (`#22C55E`, right).
-  - Dim only x < 1168 (`rgba(0,0,0,0.5)`). **Never dim or cover the Waze panel.**
+  - On Home dim only x < 1032 (`rgba(0,0,0,0.5)`); the other pages have no map and dim fully. **Never dim or cover the Waze panel.**
   - The buttons trigger the stock BT service (simulate via the stock key path, or `changeMenu main_phone` if direct control isn't available). Document what's possible.
 - **Alerts and the climate card** (owner decision 2026-11-21: "centered on the screen but not in the way of anything important"): one compact pill, 760 × 80, fully rounded, top 16.
-  - Centred horizontally in the part of the screen without the map: on Home between the rail and the Waze panel (x 272–1032), on every other page across the whole screen (x 580–1340). It ends at y 96, above the Home clock's digits (y 104), and on Home it never reaches the Waze panel (G3).
+  - Centred horizontally in the part of the screen without the map: on Home between the left screen padding and the Waze panel (x 136–896, centred on 24–1008), on every other page across the whole screen (x 580–1340). It ends at y 96, above the Home clock's digits (y 104), and on Home it never reaches the Waze panel (G3).
   - Over another app in front (Waze or CarPlay full screen) the safety pill uses the screen-centred slot, clear of Waze's next-turn card (top left) and ETA bar (bottom).
 - **Safety alert while moving** (door/boot/bonnet open, belt off, handbrake on): surface `#3A0D0D`, 3 px red border, red warning icon 44, text 32/700 white ("Rear left door open"), speed 26/600 pink at the right end ("32 km/h"). Stays until resolved. No flashing.
 - **Warning** (low tyre, lights left on when parked): surface `rgba(40,28,6,0.96)`, 2 px amber border, amber icon 40, "Title · detail" on one line (30/700 + 24 sub), dismiss ✕ 56 circle inside an 80 × 80 target at the right end. After dismissal, the Home car card stays amber.
 - **Route from iPhone**: green 2 px border, navigation icon in a 52 circle, "Route from iPhone · destination" on one line.
 - **Climate feedback:** read-only, in the same pill: fan icon + 5 bars, "L 21.5°  R 22°" (36/600; grey when the system is off), then a 24 silver line "AUTO · A/C on · Recirc off". Hides 4 s after the last change.
-- **Active call banner:** keeps its slot (x 160–1144, top 24, height 112).
-- **Volume:** a vertical pill 104 wide on the right edge (top/bottom 110), with value 34/700, a metal fill bar and a speaker icon. Hides 1.5 s after the last change.
+- **Active call banner:** spans the map-free part of Home (x 24–1008, top 24, height 112), centred like the call card.
+- **Volume:** a vertical pill 104 wide, opaque `#18181C`, over the rail at the right edge (the driver's side, B8): x 1788–1892, y 40–680, i.e. centred on the rail and 16 px inside its card, so it hides every rail item while it shows and never touches the Waze map. Value 34/700, a metal fill bar and a speaker icon. Hides 1.5 s after the last change. It takes no touches, so the rail stays usable underneath. (Chosen over the map's right edge because it fits the 112 px rail: G3 then needs no exception at all.)
 - **One overlay at a time; queue by priority** (see SPEC §7).
 
 ## Motion and lockouts

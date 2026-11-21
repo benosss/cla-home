@@ -12,6 +12,7 @@ import android.view.View
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
@@ -112,9 +113,29 @@ class UiInteractionTest {
     }
 
     @Test
+    fun theRailSitsAtTheRightEdgeInItsOrderOnEveryPage() {
+        // Owner decision 2026-11-21: the rail is nearest the RHD driver, right of the Waze panel; order unchanged.
+        val px = { v: androidx.compose.ui.unit.Dp -> Math.round(with(androidx.compose.ui.unit.Density(1.5f)) { v.toPx() }) }
+        show(Page.HOME)
+        for (p in listOf(Page.HOME, Page.CAR)) {
+            compose.runOnIdle { fake.navigator.navigate(p) }
+            compose.waitForIdle()
+            val tops = listOf("Home", "Media", "Phone", "Car", "Apps").map { label ->
+                val b = compose.onNodeWithContentDescription(label).getBoundsInRoot()
+                // 80 px items centred in the 112 px rail at x 1784-1896.
+                assertEquals(label, app.clahome.ui.theme.Tokens.RAIL_X + 16, px(b.left))
+                assertEquals(label, app.clahome.ui.theme.Tokens.RAIL_X + 16 + 80, px(b.right))
+                px(b.top)
+            }
+            assertEquals(tops.sorted(), tops)
+        }
+    }
+
+    @Test
     fun wazePanelIsHiddenOffHomeAndItsBoundsComeBack() {
         show(Page.HOME)
-        val panel = Rect(1168, 24, 1896, 696)
+        // Left of the rail at the right edge: x 1032-1760 (Tokens.WAZE_X, Tokens.CONTENT_RIGHT).
+        val panel = Rect(1032, 24, 1760, 696)
         assertEquals(View.VISIBLE, fake.wazeView!!.visibility)
         assertEquals(panel, fake.wazeBounds.last())
 

@@ -9,7 +9,7 @@
 1. **Springs, not timers.** Every UI movement is a spring described by a *response* (how long it feels) and a *damping* (how much it overshoots). No linear easing and no fixed-duration tweens for movement. The only time-based animations are colour crossfades (song colours) and the A4 glow drift, which is its own continuous system.
 2. **Interruptible, with momentum.** Any animation can be retargeted halfway. It continues from where it is, at the speed it has, and never jumps or restarts. A fast double press, a quick knob turn or a volume wheel spun quickly all glide to the latest target.
 3. **Immediate response.** The press state shows on finger-down, within one frame. The action happens right away; animation is never a wait before the action. Navigation commits instantly and the content animates in.
-4. **Spatial continuity.** Things come from where they live and go back there. The volume bar slides in from the right edge. Banners drop from the top. The active rail item slides to the new item. The artwork flies from the music card into Media. The call card turns into the call banner.
+4. **Spatial continuity.** Things come from where they live and go back there. The rail lives at the right edge, nearest the driver. The volume bar slides in from the right edge, over the rail. Banners drop from the top. The active rail item slides to the new item. The artwork flies from the music card into Media. The call card turns into the call banner.
 5. **Enter softly, leave quickly.** Things arrive with a decelerating spring. They leave faster, about 60% of the arrival time, without overshoot.
 6. **One thing moves at a time.** A single primary movement per change. Secondary items follow by at most 30 ms each and never more than 4 in a row.
 7. **Direct manipulation.** Anything that scrolls or drags follows the finger 1:1. On release it keeps the finger's velocity, with iOS deceleration, and it rubber-bands at the edges.
@@ -71,7 +71,7 @@ Visibility thresholds: 0.5 px for offsets, 0.002 for alpha, 0.0005 for scale.
 | Call answered | The card morphs into the active-call banner (shared bounds); its contents crossfade. | gentle |
 | Call ends, alert dismissed | Fades out with scale 0.96, or slides back up for banners. | exit |
 | Banners (warning, safety, route, active call) | Drop from the top edge and slide back up when done. | snappy in, exit out |
-| Volume | The bar slides in from the right edge. The level follows each wheel click with a spring (fast clicks glide). It slides out after 1.5 s. | snappy / exit |
+| Volume | The bar slides in from the right edge, over the rail. The level follows each wheel click with a spring (fast clicks glide). It slides out after 1.5 s. | snappy / exit |
 | Climate change | The card slides in from its edge; changed values roll. | snappy |
 | Overlay replaced | The old one leaves (exit) while the new one arrives (smooth). Updates to the same overlay animate in place and never re-enter. | |
 | Track change | The artwork crossfades with scale 0.98 to 1. Title and artist slide 24 px in the skip direction and crossfade. Card tint 900 ms, glow 1.5 s. | smooth |

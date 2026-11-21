@@ -15,6 +15,7 @@ import app.clahome.ui.pages.enabled
 import app.clahome.ui.pages.phoneOpensWhile
 import app.clahome.ui.pages.seekPosition
 import app.clahome.ui.theme.Icons
+import app.clahome.ui.theme.Tokens
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -41,11 +42,16 @@ class DrivingLockoutRulesTest {
     }
 
     @Test
-    fun theVolumePillStartsBelowTheWazeExpandButton() {
-        // Expand button: x 1792-1872, y 48-128 (HomePage). The pill: x 1792-1896.
-        assertTrue(OverlayGeometry.VOLUME_TOP >= 128 + 16)
-        assertEquals(1792, OverlayGeometry.VOLUME_X)
-        assertTrue(OverlayGeometry.VOLUME_TOP + OverlayGeometry.VOLUME_H <= 720 - 100)
+    fun theVolumePillCoversTheRailAndNeverTheMap() {
+        // B8: the driver's side is the right edge, where the rail is. The pill (x 1788-1892) sits inside the rail card
+        // (x 1784-1896, y 24-696), so it never touches the Waze panel (which ends at x 1760) or its buttons.
+        val g = OverlayGeometry
+        assertEquals(1788, g.VOLUME_X)
+        assertTrue(g.VOLUME_X >= Tokens.RAIL_X && g.VOLUME_X + g.VOLUME_W <= Tokens.RAIL_X + Tokens.RAIL_W)
+        assertTrue(g.VOLUME_X > Tokens.WAZE_X + Tokens.WAZE_W)
+        assertTrue(g.VOLUME_TOP >= Tokens.PAD && g.VOLUME_TOP + g.VOLUME_H <= Tokens.PAD + Tokens.USABLE_H)
+        // Tall enough to hide every rail item (they run from y 60 to y 660 inside the card's padding).
+        assertTrue(g.VOLUME_TOP <= Tokens.PAD + 36 && g.VOLUME_TOP + g.VOLUME_H >= Tokens.SCREEN_H - Tokens.PAD - 36)
     }
 
     @Test

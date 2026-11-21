@@ -112,7 +112,7 @@ private const val SETTINGS_W = 600
 private const val SEND_W = 480
 private val SEND_X = Tokens.CONTENT_X + SETTINGS_W + Tokens.GAP
 private val ABOUT_X = SEND_X + SEND_W + Tokens.GAP
-private val ABOUT_W = Tokens.SCREEN_W - Tokens.PAD - ABOUT_X
+private val ABOUT_W = Tokens.CONTENT_RIGHT - ABOUT_X
 
 /** Relay state as the owner reads it, and its status colour. */
 internal fun relayText(s: RelayState): Pair<String, Color> = when (s) {
@@ -474,7 +474,7 @@ internal fun pinnedLocally(devices: List<ConnectDevice>, id: String?): List<Conn
 
 private const val ACCOUNT_W = 1000
 private val PICKER_X = Tokens.CONTENT_X + ACCOUNT_W + Tokens.GAP
-private val PICKER_W = Tokens.SCREEN_W - Tokens.PAD - PICKER_X
+private val PICKER_W = Tokens.CONTENT_RIGHT - PICKER_X
 
 /**
  * "This car in Spotify Connect" (D4, SPEC section 5): pin the device the handoff moves playback to, or leave it on

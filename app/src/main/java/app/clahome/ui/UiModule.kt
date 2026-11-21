@@ -475,14 +475,15 @@ private fun startSafely(context: Context, intent: Intent) {
 }
 
 /**
- * Left rail: five icon-only items; the clock sits on top on every page except Home (A5).
+ * The rail at the right edge, nearest the driver (right-hand drive; owner decision 2026-11-21): five icon-only items,
+ * Home to Apps top to bottom; the clock sits on top on every page except Home (A5).
  * Long-pressing Home turns the screen off through the stock `main_close_screen` command (B14).
  */
 @Composable
 private fun Rail(page: Page, onSelect: (Page) -> Unit, onHomeLongPress: () -> Unit) {
     val ink = LocalInk.current
     val railPage = NavigatorImpl.railPageOf(page)
-    ClaCard(Modifier.offset(Tokens.PAD.px, Tokens.PAD.px).size(Tokens.RAIL_W.px, Tokens.USABLE_H.px), padding = 16, paddingTop = 36) {
+    ClaCard(Modifier.offset(Tokens.RAIL_X.px, Tokens.PAD.px).size(Tokens.RAIL_W.px, Tokens.USABLE_H.px), padding = 16, paddingTop = 36) {
         Column(
             // DESIGN: vertical padding 36 (the card's own bottom padding is 16).
             Modifier.fillMaxSize().padding(bottom = 20.px),

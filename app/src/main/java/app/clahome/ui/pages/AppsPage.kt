@@ -128,7 +128,7 @@ internal fun AppsPage(all: List<AppTile>, moving: Boolean) {
             focused > last -> grid.animateScrollToItem((row - 2).coerceAtLeast(0) * APPS_COLUMNS)
         }
     }
-    val w = Tokens.SCREEN_W - Tokens.PAD - Tokens.CONTENT_X
+    val w = Tokens.CONTENT_W
     // The grid is 6 px larger on every side, with 6 px content padding, so knob focus rings aren't clipped.
     // In a Box: the page root gets tight full-screen constraints, which would override the grid's size.
     Box(Modifier.fillMaxSize()) {
