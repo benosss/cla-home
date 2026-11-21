@@ -161,7 +161,13 @@ object UiModule {
         SetupCodeTimeout(ui, page, moving)
 
         val toHome = remember(graph) { { graph.navigator.navigate(Page.HOME) } }
-        CompositionLocalProvider(LocalInk provides if (night) Ink.Night else Ink.Day, LocalNextTurnClick provides toHome) {
+        // The Home status line opens the quick controls (system area); safety, call and warning overlays close them.
+        val quickControls = remember(graph) { app.clahome.ui.components.QuickControlsBinding(graph.systemControls.quickToggles, graph.overlays.visible) }
+        CompositionLocalProvider(
+            LocalInk provides if (night) Ink.Night else Ink.Day,
+            LocalNextTurnClick provides toHome,
+            app.clahome.ui.components.LocalQuickControls provides quickControls,
+        ) {
             Box(
                 Modifier
                     .fillMaxSize()

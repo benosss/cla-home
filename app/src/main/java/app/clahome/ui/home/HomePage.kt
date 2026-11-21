@@ -133,14 +133,8 @@ private fun TimeWeatherCard(m: HomeModel, modifier: Modifier) {
     val ink = LocalInk.current
     ClaCard(modifier, paddingTop = 26) {
         Column(Modifier.fillMaxSize()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                SignalBars(if (m.connectivity.kind == ConnectionKind.OFFLINE) 0 else m.connectivity.bars, Tokens.Sub)
-                Spacer(Modifier.width(10.px))
-                BasicText(connectionLabel(m.connectivity), style = sub(22))
-                m.connectivity.phoneName?.let { phone ->
-                    BasicText("  ·  $phone", style = sub(22), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
+            // Connection and phone; a tap opens the quick controls (Wi-Fi, mobile data, phone Bluetooth).
+            app.clahome.ui.components.QuickControlsStatusLine(m.connectivity)
             Spacer(Modifier.height(10.px))
             BasicText(Format.time(m.wallMs, is24Hour()), style = text(88, FontWeight.SemiBold, letterSpacing = -3f))
             Spacer(Modifier.height(4.px))

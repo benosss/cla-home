@@ -14,8 +14,8 @@ import java.util.concurrent.TimeUnit
 
 /**
  * The deploy scripts (REQUIREMENTS H6, C6, I1), run through bash against the fake adb in `deploy/testing/adb`, never a
- * device. Above all: the Send-to-CLA topic reaches the unit only through adb's stdin, never on a command line or on
- * screen. Uses a fake topic; the real one is never read here (HOME points at a scratch folder).
+ * device. Above all: the Send-to-CLA topic reaches the unit only as a file (adb's stdin, or `adb push` when adbd has no
+ * shell_v2), never on a command line or on screen. Uses a fake topic; the real one is never read here (HOME points at a scratch folder).
  */
 class DeployScriptsTest {
 
@@ -199,24 +199,114 @@ class DeployScriptsTest {
         assertFalse(root.shellCommands().any { it.contains("cat > ") })
     }
 
-    @Test
-    fun withoutShellV2TheTopicIsNotSent() {
-        writeTopic(topic)
-        val pb = ProcessBuilder("bash", File(deploy, "provision-ntfy.sh").path, "--yes").redirectErrorStream(true)
+    /** provision-ntfy.sh against an adbd WITHOUT shell_v2 (like the head unit's), plus any extra fake-adb settings. */
+    private fun runWithoutShellV2(vararg args: String, extraEnv: Map<String, String> = emptyMap()): Run {
+        val pb = ProcessBuilder(listOf("bash", File(deploy, "provision-ntfy.sh").path) + args).redirectErrorStream(true)
         pb.environment().apply {
             put("HOME", home.path)
             put("FAKE_ADB_DIR", adbDir.path)
             put("FAKE_ADB_FEATURES", "cmd,stat_v2")
             put("ANDROID_SERIAL", "10.0.0.2:5555")
-            put("PATH", File(deploy, "testing").path + File.pathSeparator + System.getenv("PATH"))
+            put("PATH", File(deploy, "testing").path + File.pathSeparator + (System.getenv("PATH") ?: "/usr/bin:/bin"))
+            putAll(extraEnv)
         }
         val p = pb.start()
         p.outputStream.close()
         val out = p.inputStream.bufferedReader().readText()
-        assertTrue(p.waitFor(60, TimeUnit.SECONDS))
-        assertNotEquals(0, p.exitValue())
-        assertTrue(out.contains("shell_v2"))
+        assertTrue("provision-ntfy.sh timed out", p.waitFor(60, TimeUnit.SECONDS))
+        val log = File(adbDir, "argv.log")
+        val argv = if (log.isFile) log.readLines().map { it.split('\u001f').dropLast(1) } else emptyList()
+        return Run(p.exitValue(), out, argv)
+    }
+
+    private val pushedLeftovers: List<String> get() = File(adbDir, "device/localtmp").list().orEmpty().toList()
+
+    private val pushTarget = Regex("/data/local/tmp/clahome-ntfy-[0-9a-f]{32}")
+
+    @Test
+    fun withoutShellV2TheTopicGoesThroughAdbPushNeverOnACommandLine() {
+        writeTopic("$topic\n")
+        val r = runWithoutShellV2("--yes")
+        assertEquals(r.output, 0, r.exit)
+        assertTopicNeverExposed(r)
+        assertEquals("$topic\n", deviceTopic.readText())
+        assertTrue("the pushed copy was left behind", pushedLeftovers.isEmpty())
+
+        // The Mac FILE is pushed (its path, never its value) to a random name in /data/local/tmp.
+        val push = r.argv.single { it.firstOrNull() == "push" }
+        assertEquals(File(home, ".config/cla-home/ntfy_topic").path, push[1])
+        assertTrue(push[2], pushTarget.matches(push[2]))
+        val shell = r.shellCommands()
+        assertFalse("no stdin write without shell_v2", shell.any { it.contains("cat > ") })
+
+        // Leftovers of an interrupted run go first; then one device command moves it in, with a trap for the temp files.
+        val cleanup = r.argv.indexOfFirst { it == listOf("shell", "rm -f /data/local/tmp/clahome-ntfy-*") }
+        assertTrue("leftover cleanup before the push", cleanup in 0 until r.argv.indexOf(push))
+        val dir = "/data/user_de/0/app.clahome/files"
+        val place = shell.single { it.startsWith("t=${push[2]};") }
+        assertTrue(place, place.contains("trap 'rm -f \"\$t\" \"\$s\"' EXIT"))
+        assertTrue(place, place.contains("s=$dir/.ntfy_topic.tmp; f=$dir/ntfy_topic;"))
+        assertTrue(place, place.contains("chmod 600 \"\$t\" && mkdir -p \"\$d\" && mv -f \"\$t\" \"\$s\" && chown 10057:10057 \"\$d\" \"\$s\""))
+        assertTrue(place, place.contains("chmod 700 \"\$d\" && chmod 600 \"\$s\" && mv -f \"\$s\" \"\$f\" && echo PLACED"))
+        assertTrue(place, place.contains("restorecon -R \"\$d\" && echo LABELED"))
+        assertTrue("verified on the device", r.output.contains("On-device check: OK"))
+        assertTrue(r.output.contains("Matches the Mac file"))
+        assertTrue(shell.indexOf(place) < shell.indexOf("am force-stop app.clahome"))
+
+        // A rotated topic goes the same way, under a new random name.
+        val rotated = "rotated_fake_topic_0123456789abcdef"
+        writeTopic(rotated)
+        File(adbDir, "argv.log").delete()
+        val again = runWithoutShellV2("--yes")
+        assertEquals(again.output, 0, again.exit)
+        assertEquals(rotated, deviceTopic.readText())
+        assertFalse(again.argv.flatten().any { it.contains(rotated) } || again.output.contains(rotated))
+        assertNotEquals(push[2], again.argv.single { it.firstOrNull() == "push" }[2])
+    }
+
+    @Test
+    fun withShellV2TheTopicStillGoesThroughStdinAndNothingIsPushed() {
+        writeTopic(topic)
+        val r = run("provision-ntfy.sh", "--yes")
+        assertEquals(r.output, 0, r.exit)
+        assertFalse(r.argv.any { it.firstOrNull() == "push" })
+        assertTrue(r.shellCommands().any { it.contains("cat > /data/user_de/0/app.clahome/files/.ntfy_topic.tmp") })
+    }
+
+    @Test
+    fun withoutShellV2AFailedPushOrMoveLeavesNothingBehind() {
+        writeTopic(topic)
+        val pushFails = runWithoutShellV2("--yes", extraEnv = mapOf("FAKE_ADB_PUSH_FAIL" to "1"))
+        assertNotEquals(0, pushFails.exit)
+        assertTrue(pushFails.output, pushFails.output.contains("adb push of the topic file failed"))
         assertFalse(deviceTopic.exists())
+        assertFalse(pushFails.shellCommands().any { it.startsWith("t=") })
+        assertTopicNeverExposed(pushFails)
+
+        File(adbDir, "argv.log").delete()
+        val moveFails = runWithoutShellV2("--yes", extraEnv = mapOf("FAKE_ADB_PLACE_FAIL" to "1"))
+        assertNotEquals(0, moveFails.exit)
+        assertTrue(moveFails.output, moveFails.output.contains("not put in place"))
+        assertFalse(deviceTopic.exists())
+        assertTrue("the pushed copy was left behind", pushedLeftovers.isEmpty())
+        // A dropped connection could skip the device's trap: the script removes its own copy from here too.
+        val pushed = moveFails.argv.single { it.firstOrNull() == "push" }[2]
+        assertTrue(moveFails.shellCommands().any { it.startsWith("rm -f $pushed ") })
+        assertFalse("never restarted after a failure", moveFails.shellCommands().contains("am force-stop app.clahome"))
+        assertTopicNeverExposed(moveFails)
+    }
+
+    @Test
+    fun withoutShellV2DryRunPushesNothing() {
+        writeTopic("$topic\n")
+        val r = runWithoutShellV2("--dry-run")
+        assertEquals(r.output, 0, r.exit)
+        assertTopicNeverExposed(r)
+        assertFalse(r.argv.any { it.firstOrNull() == "push" })
+        assertFalse(deviceTopic.exists())
+        assertFalse(r.shellCommands().any { it.startsWith("t=") || it.startsWith("rm -f") })
+        assertTrue(r.output, r.output.contains("[dry-run] adb push ${File(home, ".config/cla-home/ntfy_topic").path} /data/local/tmp/clahome-ntfy-"))
+        assertTrue(r.output.contains("no shell_v2"))
     }
 
     @Test

@@ -12,16 +12,22 @@
 #
 # The topic is a secret, kept out of the APK. It comes from ~/.config/cla-home/ntfy_topic and:
 #   - is checked on the Mac without being printed: 24-64 characters of A-Z a-z 0-9 _ -, optionally one line ending;
-#   - reaches the unit only through adb's STDIN, never on a command line (argv is visible in `ps` on both ends);
+#   - never goes on a command line (argv is visible in `ps` on both ends): it travels as a FILE, either through adb's
+#     STDIN (adbd with shell_v2) or with `adb push` of the Mac file (adbd without shell_v2, like the head unit's);
 #   - is never echoed, logged or copied into deploy/backups. Nothing is backed up: the Mac file is the source of truth.
 #
 # What it does (idempotent: an identical, verified topic already on the unit is left alone):
-#   1. Checks: ANDROID_SERIAL set, the Mac topic file valid, the rooted Android 9 unit, adbd with shell_v2 (so stdin
-#      reaches the device command and ends), and CLA Home's device-protected data dir /data/user_de/0/app.clahome
-#      (its uid:gid will own the topic).
-#   2. Writes the topic through stdin into /data/user_de/0/app.clahome/files/ (umask 077; a temp file renamed into
-#      place, so the app never reads half a file), chowns the dir and the file to the app's uid:gid, sets mode 700 on
-#      the dir and 600 on the file, and restores the SELinux labels (restorecon -R).
+#   1. Checks: ANDROID_SERIAL set, the Mac topic file valid, the rooted Android 9 unit, and CLA Home's
+#      device-protected data dir /data/user_de/0/app.clahome (its uid:gid will own the topic). Picks the transport
+#      from `adb features`: shell_v2 = stdin; otherwise adb push (without shell_v2, `adb shell` can't end a remote
+#      command's stdin, and its exit status is always 0, so that path checks the device's own output instead).
+#   2. Puts the topic into /data/user_de/0/app.clahome/files/ (umask 077; a temp file renamed into place, so the app
+#      never reads half a file), chowns the dir and the file to the app's uid:gid, sets mode 700 on the dir and 600
+#      on the file, and restores the SELinux labels (restorecon -R).
+#      - stdin: `cat > files/.ntfy_topic.tmp` reads it from adb's stdin.
+#      - push: `adb push <Mac file> /data/local/tmp/clahome-ntfy-<random>`, then ONE device command moves it in
+#        (mode 600 first) and removes the pushed temp file on any exit, failure included (trap). Leftovers of an
+#        interrupted earlier run (clahome-ntfy-*) are removed first; a failed run removes its own from here too.
 #   3. Verifies ON the device, printing only OK or FAIL: owner, modes, and 24-64 characters of [A-Za-z0-9_-]. Then
 #      checks the bytes match the Mac file (SHA-1s compared here, never printed).
 #   4. Restarts CLA Home (am force-stop, then HOME) so the relay reads the topic at once. Apps > Settings >
@@ -34,7 +40,7 @@ source "$(cd "$(dirname "$0")" && pwd)/common.sh"
 RESTART=1
 REMOVE=0
 
-usage() { sed -n '2,29p' "$0"; exit "${1:-0}"; }
+usage() { sed -n '2,37p' "$0"; exit "${1:-0}"; }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -58,6 +64,17 @@ verify_on_device() {
   cmd="${cmd//@DIR@/$NTFY_DIR_DEVICE}"
   cmd="${cmd//@OWNER@/$1}"
   q "$cmd" || true
+}
+
+# Where adb push drops the topic before it is moved in: a random name in /data/local/tmp (not listable by apps).
+NTFY_PUSH_PREFIX="/data/local/tmp/clahome-ntfy-"
+
+# 32 random hex characters for the pushed file's name (not a secret, just unguessable and unique per run).
+random_suffix() {
+  local hex
+  hex="$(LC_ALL=C od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+  [[ "$hex" =~ ^[0-9a-f]{32}$ ]] || die "Could not read /dev/urandom for a temp file name"
+  printf '%s' "$hex"
 }
 
 restart_app() {
@@ -86,10 +103,14 @@ fi
 step "Connecting to $ANDROID_SERIAL"
 connect_device
 check_device
-# Without shell_v2, `adb shell` can't tell the device command that stdin ended, and the write would hang.
+# Without shell_v2, `adb shell` can't tell the device command that stdin ended (the write would hang): adb push then.
 features="$(adb features 2>/dev/null | tr -d '\r\n' || true)"
-[[ ",$features," == *",shell_v2,"* ]] ||
-  die "adbd on $ANDROID_SERIAL lacks shell_v2 (needed to pass the topic through stdin); nothing was changed"
+if [[ ",$features," == *",shell_v2,"* ]]; then
+  TRANSPORT=stdin
+else
+  TRANSPORT=push
+  info "adbd on $ANDROID_SERIAL has no shell_v2: the topic goes over with adb push (a file, never a command line)"
+fi
 
 owner="$(q "stat -c %u:%g $NTFY_DATA_DIR_DEVICE" || true)"
 app_uid="${owner%%:*}"
@@ -113,7 +134,7 @@ if [[ $DRY_RUN -eq 1 ]]; then info "DRY RUN: nothing on the device will change";
 if [[ $REMOVE -eq 1 ]]; then
   confirm "Delete the Send to CLA topic from $ANDROID_SERIAL? [y/N]"
   step "2/4 Removing the topic"
-  mut "rm -f $NTFY_FILE_DEVICE $NTFY_TMP_DEVICE"
+  mut "rm -f $NTFY_FILE_DEVICE $NTFY_TMP_DEVICE $NTFY_PUSH_PREFIX*"
   step "3/4 Verify"
   if [[ $DRY_RUN -eq 1 ]]; then
     info "[dry-run] check that $NTFY_FILE_DEVICE is gone"
@@ -139,19 +160,44 @@ fi
 confirm "Write the Send to CLA topic to $ANDROID_SERIAL and restart CLA Home? [y/N]"
 
 # ---------------------------------------------------------------------------------------------------------
-step "2/4 Writing the topic (through stdin, never on a command line)"
-write_cmd="umask 077 && mkdir -p $NTFY_DIR_DEVICE && cat > $NTFY_TMP_DEVICE"
-if [[ $DRY_RUN -eq 1 ]]; then
-  printf "    [dry-run] adb shell '%s' < %s\n" "$write_cmd" "$NTFY_TOPIC_HOST"
-elif ! adb shell "$write_cmd" < "$NTFY_TOPIC_HOST" > /dev/null; then
-  mut "rm -f $NTFY_TMP_DEVICE" || true
-  die "Writing the topic to the unit failed; nothing was put in place"
+if [[ "$TRANSPORT" == stdin ]]; then
+  step "2/4 Writing the topic (through stdin, never on a command line)"
+  write_cmd="umask 077 && mkdir -p $NTFY_DIR_DEVICE && cat > $NTFY_TMP_DEVICE"
+  if [[ $DRY_RUN -eq 1 ]]; then
+    printf "    [dry-run] adb shell '%s' < %s\n" "$write_cmd" "$NTFY_TOPIC_HOST"
+  elif ! adb shell "$write_cmd" < "$NTFY_TOPIC_HOST" > /dev/null; then
+    mut "rm -f $NTFY_TMP_DEVICE" || true
+    die "Writing the topic to the unit failed; nothing was put in place"
+  fi
+  if ! mut "chown $owner $NTFY_DIR_DEVICE $NTFY_TMP_DEVICE && chmod 700 $NTFY_DIR_DEVICE && chmod 600 $NTFY_TMP_DEVICE && mv -f $NTFY_TMP_DEVICE $NTFY_FILE_DEVICE"; then
+    mut "rm -f $NTFY_TMP_DEVICE" || true
+    die "Setting the owner/mode of the topic failed; the new topic was not put in place"
+  fi
+  mut "restorecon -R $NTFY_DIR_DEVICE" || warn "restorecon failed on $NTFY_DIR_DEVICE (SELinux is permissive here; the label is checked below)"
+else
+  step "2/4 Copying the topic (adb push of the file, never on a command line)"
+  push_tmp="$NTFY_PUSH_PREFIX$(random_suffix)"
+  # One device command, so the trap covers every step: the pushed copy (and the staging file) go on any exit.
+  # Without shell_v2 the exit status of `adb shell` is always 0: PLACED / LABELED in the output are the result.
+  place_cmd="t=$push_tmp; d=$NTFY_DIR_DEVICE; s=$NTFY_TMP_DEVICE; f=$NTFY_FILE_DEVICE; trap 'rm -f \"\$t\" \"\$s\"' EXIT; umask 077; chmod 600 \"\$t\" && mkdir -p \"\$d\" && mv -f \"\$t\" \"\$s\" && chown $owner \"\$d\" \"\$s\" && chmod 700 \"\$d\" && chmod 600 \"\$s\" && mv -f \"\$s\" \"\$f\" && echo PLACED && restorecon -R \"\$d\" && echo LABELED"
+  mut "rm -f $NTFY_PUSH_PREFIX*" || true
+  if [[ $DRY_RUN -eq 1 ]]; then
+    printf "    [dry-run] adb push %s %s\n" "$NTFY_TOPIC_HOST" "$push_tmp"
+    printf "    [dry-run] adb shell '%s'\n" "$place_cmd"
+  else
+    if ! adb push "$NTFY_TOPIC_HOST" "$push_tmp" > /dev/null 2>&1; then
+      adb shell "rm -f $push_tmp" > /dev/null 2>&1 || true
+      die "adb push of the topic file failed; nothing was put in place"
+    fi
+    placed="$(adb shell "$place_cmd" 2>&1 | tr -d '\r' || true)"
+    if [[ "$placed" != *PLACED* ]]; then
+      # The device-side trap normally removed it already; this covers a dropped connection.
+      adb shell "rm -f $push_tmp $NTFY_TMP_DEVICE" > /dev/null 2>&1 || true
+      die "Moving the topic into place (owner/mode) failed on the unit; the new topic was not put in place"
+    fi
+    [[ "$placed" == *LABELED* ]] || warn "restorecon failed on $NTFY_DIR_DEVICE (SELinux is permissive here; the label is checked below)"
+  fi
 fi
-if ! mut "chown $owner $NTFY_DIR_DEVICE $NTFY_TMP_DEVICE && chmod 700 $NTFY_DIR_DEVICE && chmod 600 $NTFY_TMP_DEVICE && mv -f $NTFY_TMP_DEVICE $NTFY_FILE_DEVICE"; then
-  mut "rm -f $NTFY_TMP_DEVICE" || true
-  die "Setting the owner/mode of the topic failed; the new topic was not put in place"
-fi
-mut "restorecon -R $NTFY_DIR_DEVICE" || warn "restorecon failed on $NTFY_DIR_DEVICE (SELinux is permissive here; the label is checked below)"
 
 # ---------------------------------------------------------------------------------------------------------
 step "3/4 Verify on the unit"
