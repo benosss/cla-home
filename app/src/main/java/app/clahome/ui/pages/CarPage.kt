@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -13,12 +14,13 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -31,14 +33,15 @@ import app.clahome.ui.Attention
 import app.clahome.ui.BindKnobFocus
 import app.clahome.ui.Format
 import app.clahome.ui.LocalKnobFocus
-import app.clahome.ui.STALE_ALPHA
+import app.clahome.ui.animatedAttentionColor
+import app.clahome.ui.animatedStatusColor
 import app.clahome.ui.climateValue
 import app.clahome.ui.components.CarOutline
 import app.clahome.ui.components.ClaCard
 import app.clahome.ui.components.NextTurnChip
 import app.clahome.ui.components.focusRing
 import app.clahome.ui.components.tap
-import app.clahome.ui.home.attentionColor
+import app.clahome.ui.motion.RollingText
 import app.clahome.ui.statusLines
 import app.clahome.ui.theme.Icon
 import app.clahome.ui.theme.Icons
@@ -82,21 +85,26 @@ internal fun CarPage(car: CarState, warnings: List<OverlayEvent.Warning>, nextTu
                         }
                     }
                     Spacer(Modifier.width(24.px))
-                    Column(Modifier.weight(1f)) {
+                    // The status list: iOS drag, fling and rubber band (docs/MOTION.md "Lists and grids").
+                    Column(Modifier.weight(1f).fillMaxHeight().iosList(rememberScrollState())) {
                         if (nextTurn != null) {
                             NextTurnChip(nextTurn, Modifier.fillMaxWidth(), maxWidth = 412)
                             Spacer(Modifier.height(20.px))
                         }
                         statusLines(car, warnings).forEach { line ->
-                            Row(Modifier.padding(vertical = 6.px), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(if (line.attention == Attention.OK) Icons.Check else Icons.Alert, 28, attentionColor(line.attention))
-                                Spacer(Modifier.width(12.px))
-                                BasicText(
-                                    line.text,
-                                    style = text(24, color = if (line.attention == Attention.NONE) Tokens.Sub else LocalInk.current.primary),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                            // Keyed by the line, so a line whose level changes (an obstacle getting closer) turns
+                            // amber or red over 300 ms, and a new line arrives in its own colour.
+                            key(line.text) {
+                                Row(Modifier.padding(vertical = 6.px), verticalAlignment = Alignment.CenterVertically) {
+                                    TintIcon(if (line.attention == Attention.OK) Icons.Check else Icons.Alert, 28, animatedAttentionColor(line.attention))
+                                    Spacer(Modifier.width(12.px))
+                                    BasicText(
+                                        line.text,
+                                        style = text(24, color = if (line.attention == Attention.NONE) Tokens.Sub else LocalInk.current.primary),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                         val t = car.tpms
@@ -113,11 +121,11 @@ internal fun CarPage(car: CarState, warnings: List<OverlayEvent.Warning>, nextTu
                 BigButton("Original screen", Icons.Monitor, Modifier.fillMaxWidth(), focus.isFocused(0), a.openOriginal)
             }
         }
-        // Stale values (E6) stay readable but dimmed; the status lines say why. (alpha clips to its bounds, so it
-        // goes after the offset and size.)
-        val live = if (car.stale) Modifier.alpha(STALE_ALPHA) else Modifier
-        TripCard(car, Modifier.offset(RIGHT_X.px, Tokens.PAD.px).size(RIGHT_W.px, HALF_H.px).then(live))
-        StatusCard(car, Modifier.offset(RIGHT_X.px, (Tokens.PAD + HALF_H + Tokens.GAP).px).size(RIGHT_W.px, HALF_H.px).then(live))
+        // Stale values (E6) stay readable but dimmed, greying over 300 ms; the status lines say why. (The layer clips
+        // to its bounds while faded, so it goes after the offset and size.)
+        val live = rememberStaleAlpha(car.stale)
+        TripCard(car, Modifier.offset(RIGHT_X.px, Tokens.PAD.px).size(RIGHT_W.px, HALF_H.px).staleLayer(live))
+        StatusCard(car, Modifier.offset(RIGHT_X.px, (Tokens.PAD + HALF_H + Tokens.GAP).px).size(RIGHT_W.px, HALF_H.px).staleLayer(live))
     }
 }
 
@@ -214,14 +222,16 @@ private fun TripCard(car: CarState, modifier: Modifier) {
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
             cells.chunked(3).forEach { row ->
                 Row(Modifier.fillMaxWidth()) {
-                    row.forEach { cell ->
+                    row.forEach { cell -> key(cell.label) {
                         Column(Modifier.weight(1f)) {
                             BasicText(cell.label, style = sub(22))
                             Spacer(Modifier.height(6.px))
                             Row(verticalAlignment = Alignment.Bottom) {
                                 when {
                                     cell.value != null -> {
-                                        BasicText(cell.value, style = text(44, FontWeight.SemiBold))
+                                        // Trip values change at most once a second: their changed digits roll
+                                        // (docs/MOTION.md "Slow value changes"). Speed is not on this card.
+                                        RollingText(cell.value, text(44, FontWeight.SemiBold))
                                         Spacer(Modifier.width(8.px))
                                         BasicText(cell.unit, style = sub(20), modifier = Modifier.padding(bottom = 5.px))
                                     }
@@ -237,7 +247,7 @@ private fun TripCard(car: CarState, modifier: Modifier) {
                                 }
                             }
                         }
-                    }
+                    } }
                     // A short last row keeps the three-column grid.
                     repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                 }
@@ -284,10 +294,11 @@ private fun StatusCard(car: CarState, modifier: Modifier) {
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceEvenly) {
             rows.chunked(3).forEach { chunk ->
                 Row(Modifier.fillMaxWidth()) {
-                    chunk.forEach { r ->
+                    chunk.forEach { r -> key(r.label) {
                         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(52.px).background(Color(0x14FFFFFF), RoundedCornerShape(16.px)), contentAlignment = Alignment.Center) {
-                                Icon(r.icon, 28, if (r.alert) Tokens.Warning else ink.silver)
+                                // An alert (seatbelt unfastened, ESP off) turns the icon amber over 300 ms.
+                                TintIcon(r.icon, 28, animatedStatusColor(if (r.alert) Tokens.Warning else ink.silver))
                             }
                             Spacer(Modifier.width(16.px))
                             Column {
@@ -296,7 +307,7 @@ private fun StatusCard(car: CarState, modifier: Modifier) {
                                 BasicText(r.value, style = text(28, FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
-                    }
+                    } }
                     repeat(3 - chunk.size) { Spacer(Modifier.weight(1f)) }
                 }
             }

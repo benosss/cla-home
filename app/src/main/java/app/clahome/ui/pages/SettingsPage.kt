@@ -1,5 +1,7 @@
 package app.clahome.ui.pages
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,12 +16,30 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.semantics.SemanticsPropertyKey
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -46,6 +66,15 @@ import app.clahome.ui.components.ProgressBar
 import app.clahome.ui.components.QrCode
 import app.clahome.ui.components.focusRing
 import app.clahome.ui.components.tap
+import app.clahome.ui.motion.LocalMotion
+import app.clahome.ui.motion.MotionMode
+import app.clahome.ui.motion.Springs
+import app.clahome.ui.motion.animateToLeading
+import app.clahome.ui.motion.Thresholds
+import app.clahome.ui.motion.motionAlpha
+import app.clahome.ui.motion.motionLayer
+import app.clahome.ui.motion.motionScale
+import app.clahome.ui.motion.rememberMotionAnimatable
 import app.clahome.ui.theme.Icon
 import app.clahome.ui.theme.Icons
 import app.clahome.ui.theme.LocalInk
@@ -53,6 +82,8 @@ import app.clahome.ui.theme.Tokens
 import app.clahome.ui.theme.px
 import app.clahome.ui.theme.sub
 import app.clahome.ui.theme.text
+import kotlin.math.floor
+import kotlin.math.roundToInt
 
 internal class SettingsModel(
     val carHealth: SourceHealth,
@@ -208,13 +239,16 @@ internal fun SettingsPage(rows: List<SettingsRow>, m: SettingsModel, a: Settings
     }
     Box(Modifier.fillMaxSize()) {
         ClaCard(Modifier.offset(Tokens.CONTENT_X.px, Tokens.PAD.px).size(SETTINGS_W.px, Tokens.USABLE_H.px), padding = 24) {
-            Column {
+            Column(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxWidth().height(88.px).padding(start = 8.px), verticalAlignment = Alignment.CenterVertically) {
                     BasicText("Settings", style = text(30, FontWeight.SemiBold), modifier = Modifier.weight(1f))
                     m.nextTurn?.let { NextTurnChip(it, maxWidth = 380) }
                 }
                 Spacer(Modifier.height(8.px))
-                rows.forEachIndexed { i, r -> RowItem(r, focus.isFocused(i), r.enabled(m.moving)) }
+                // iOS drag, fling and rubber band (docs/MOTION.md "Lists and grids").
+                Column(Modifier.weight(1f).fillMaxWidth().iosList(rememberScrollState())) {
+                    rows.forEachIndexed { i, r -> RowItem(r, focus.isFocused(i), r.enabled(m.moving)) }
+                }
             }
         }
         SendToCarCard(send, m.nowMs, focus.isFocused(rows.size), a, Modifier.offset(SEND_X.px, Tokens.PAD.px).size(SEND_W.px, Tokens.USABLE_H.px))
@@ -235,27 +269,7 @@ internal fun SettingsPage(rows: List<SettingsRow>, m: SettingsModel, a: Settings
                 Spacer(Modifier.height(20.px))
                 BasicText(if (m.moving) "Waze panel strategy · when parked" else "Waze panel strategy", style = sub(22))
                 Spacer(Modifier.height(12.px))
-                Row(horizontalArrangement = Arrangement.spacedBy(16.px)) {
-                    strategies.forEachIndexed { i, s ->
-                        val active = m.waze.preferred == s
-                        Box(
-                            Modifier
-                                .weight(1f)
-                                .tap(enabled = !m.moving) { a.onWazeStrategy(s) }
-                                .focusRing(focus.isFocused(strategyBase + i), 24)
-                                .height(80.px)
-                                .background(if (active) LocalInk.current.metal else SolidColor(Tokens.Button), RoundedCornerShape(24.px)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            val color = when {
-                                active -> Tokens.OnMetal
-                                m.moving -> Tokens.Sub
-                                else -> LocalInk.current.primary
-                            }
-                            BasicText(strategyLabel(s), style = text(22, FontWeight.SemiBold, color = color))
-                        }
-                    }
-                }
+                StrategySegments(strategies, m.waze.preferred, m.moving, { focus.isFocused(strategyBase + it) }, a.onWazeStrategy)
             }
         }
     }
@@ -296,6 +310,7 @@ private fun SimData(u: DataUsage?, focused: Boolean, moving: Boolean, a: Setting
 @Composable
 private fun SendToCarCard(m: SendToCarModel, nowMs: Long, focused: Boolean, a: SettingsActions, modifier: Modifier) {
     val ink = LocalInk.current
+    val motion = LocalMotion.current
     ClaCard(modifier) {
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.Start) {
             BasicText("Send to CLA", style = text(30, FontWeight.SemiBold))
@@ -314,20 +329,32 @@ private fun SendToCarCard(m: SendToCarModel, nowMs: Long, focused: Boolean, a: S
                 m.status.lastMessageAtMs != null -> "Last message ${ago(nowMs, m.status.lastMessageAtMs!!)}"
                 else -> "Share a Waze link or a place on the iPhone"
             }
-            // While the QR is up its setup steps need the room; the status line above stays.
-            if (!m.revealed || m.publishUrl == null) BasicText(detail, style = sub(22), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            // While the QR is up (or still leaving) its setup steps need the room; the status line above stays. The
+            // detail comes back with a fade once the QR has gone.
+            val reveal = rememberRevealProgress(m.revealed)
+            val qrUp by remember { derivedStateOf { reveal.value > 0f } }
+            AnimatedVisibility(m.publishUrl == null || !(m.revealed || qrUp), enter = motion.fadeIn(Springs.Smooth), exit = ExitTransition.None) {
+                BasicText(detail, style = sub(22), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
             if (m.publishUrl == null) return@Column
             Spacer(Modifier.weight(1f))
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                if (m.revealed) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            // A fade through in place: the button panel fades out, then the QR fades in and settles from 0.96 (smooth);
+            // hiding runs it back on the exit token. Both keep their bottom edge where it is, and only the side that
+            // is drawn is composed, so the rest state lays out exactly as without the reveal.
+            val panelUp by remember { derivedStateOf { reveal.value <= REVEAL_SWAP } }
+            val codeUp by remember { derivedStateOf { reveal.value >= REVEAL_SWAP } }
+            val scaled = motion.mode == MotionMode.FULL || motion.mode == MotionMode.MOVING
+            Box(Modifier.fillMaxWidth().semantics { this[RevealProgress] = { reveal.value } }, contentAlignment = Alignment.BottomCenter) {
+                if (codeUp) {
+                    Column(Modifier.revealIn(reveal, scaled), horizontalAlignment = Alignment.CenterHorizontally) {
                         QrCode(m.publishUrl, 280)
                         Spacer(Modifier.height(16.px))
-                        SmallPill("Hide", focused, a.hideSetupCode)
+                        SmallPill("Hide", focused && m.revealed, a.hideSetupCode, enabled = m.revealed)
                     }
-                } else {
+                }
+                if (panelUp) {
                     Column(
-                        Modifier.size(280.px, 300.px).background(Tokens.Button, RoundedCornerShape(24.px)).padding(24.px),
+                        Modifier.revealOut(reveal).size(280.px, 300.px).background(Tokens.Button, RoundedCornerShape(24.px)).padding(24.px),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
@@ -335,8 +362,8 @@ private fun SendToCarCard(m: SendToCarModel, nowMs: Long, focused: Boolean, a: S
                         Spacer(Modifier.height(24.px))
                         Box(
                             Modifier
-                                .tap(enabled = !m.moving, onClick = a.revealSetupCode)
-                                .focusRing(focused, 24)
+                                .tap(enabled = !m.moving && !m.revealed, onClick = a.revealSetupCode)
+                                .focusRing(focused && !m.revealed, 24)
                                 .fillMaxWidth()
                                 .height(80.px)
                                 .background(if (m.moving) SolidColor(Tokens.Button) else ink.metal, RoundedCornerShape(24.px)),
@@ -358,6 +385,132 @@ private fun SendToCarCard(m: SendToCarModel, nowMs: Long, focused: Boolean, a: S
     }
 }
 
+/** Test hook: where the strategy pill is, in segments (0 = the first; fractional while it slides). Never read by the UI. */
+internal val SegmentPosition = SemanticsPropertyKey<() -> Float>("SegmentPosition")
+
+/** The segments' laid-out bounds (px, in the row), for the sliding pill. */
+private class SegmentBounds(n: Int) {
+    private val left = FloatArray(n)
+    private val width = FloatArray(n)
+
+    /** Bumped when a bound changes, so the pill redraws after a relayout. */
+    var version by mutableIntStateOf(0)
+        private set
+
+    fun set(i: Int, l: Float, w: Float) {
+        if (left[i] != l || width[i] != w) {
+            left[i] = l
+            width[i] = w
+            version++
+        }
+    }
+
+    fun left(i: Int) = left[i]
+
+    /** Left edge and width at fractional segment [p], linear between neighbours (and past the ends, for overshoot). */
+    fun leftAt(p: Float) = along(left, p)
+    fun widthAt(p: Float) = along(width, p)
+
+    private fun along(a: FloatArray, p: Float): Float {
+        if (a.size == 1) return a[0]
+        val i = floor(p).toInt().coerceIn(0, a.size - 2)
+        return a[i] + (a[i + 1] - a[i]) * (p - i)
+    }
+}
+
+/**
+ * The Waze strategy choice (an iOS segmented control): one metal pill slides from the old choice to the new one and
+ * confirms with the bouncy token when parked (smooth while moving, docs/MOTION.md); each label turns dark as the pill
+ * covers it. The pill and the label tints are drawn from the animated position, so the slide never recomposes. At
+ * rest it draws exactly the old per-segment backgrounds: metal for the choice, grey for the others.
+ */
+@Composable
+private fun StrategySegments(strategies: List<WazeStrategy>, preferred: WazeStrategy, moving: Boolean, focusedAt: (Int) -> Boolean, onPick: (WazeStrategy) -> Unit) {
+    val motion = LocalMotion.current
+    val ink = LocalInk.current
+    val target = strategies.indexOf(preferred).coerceAtLeast(0)
+    val pos = rememberMotionAnimatable(target.toFloat())
+    // Started one frame ahead, so the frame right after the pick already shows the pill on its way.
+    LaunchedEffect(target) { pos.animateToLeading(target.toFloat(), motion.move(Springs.Bouncy, Thresholds.PROGRESS)) }
+    val bounds = remember(strategies.size) { SegmentBounds(strategies.size) }
+    val probe: () -> Float = remember(pos) { { pos.value } }
+    val metal = ink.metal
+    val base = if (moving) Tokens.Sub else ink.primary
+    Box(
+        Modifier
+            .semantics { this[SegmentPosition] = probe }
+            .drawBehind {
+                bounds.version
+                val p = pos.value
+                val w = bounds.widthAt(p)
+                if (w > 0f) drawRoundRect(metal, Offset(bounds.leftAt(p), 0f), Size(w, size.height), CornerRadius(SEGMENT_RADIUS.toFloat()))
+            },
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(16.px)) {
+            strategies.forEachIndexed { i, s ->
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .onPlaced { bounds.set(i, it.positionInParent().x, it.size.width.toFloat()) }
+                        .tap(enabled = !moving) { onPick(s) }
+                        .focusRing(focusedAt(i), SEGMENT_RADIUS)
+                        .height(80.px)
+                        .drawBehind {
+                            // The grey track, except where the pill is (it shows through from behind).
+                            bounds.version
+                            val p = pos.value
+                            val pl = bounds.leftAt(p) - bounds.left(i)
+                            val pr = pl + bounds.widthAt(p)
+                            val radius = CornerRadius(SEGMENT_RADIUS.toFloat())
+                            if (pr <= 0f || pl >= size.width) {
+                                drawRoundRect(Tokens.Button, cornerRadius = radius)
+                            } else {
+                                clipRect(pl, 0f, pr, size.height, ClipOp.Difference) { drawRoundRect(Tokens.Button, cornerRadius = radius) }
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    BasicText(
+                        strategyLabel(s),
+                        style = text(22, FontWeight.SemiBold, color = base),
+                        color = {
+                            bounds.version
+                            lerp(base, Tokens.OnMetal, coverage(bounds, i, pos.value))
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+private const val SEGMENT_RADIUS = 24
+
+/** How much of segment [i] the pill at [p] covers, 0..1. */
+private fun coverage(bounds: SegmentBounds, i: Int, p: Float): Float {
+    val w = bounds.widthAt(i.toFloat())
+    if (w <= 0f) return if (i == p.roundToInt()) 1f else 0f
+    val l = bounds.left(i)
+    val pl = bounds.leftAt(p)
+    val overlap = minOf(l + w, pl + bounds.widthAt(p)) - maxOf(l, pl)
+    return (overlap / w).coerceIn(0f, 1f)
+}
+
+/**
+ * The picker's check mark: when a device is pinned it pops in (scale 0.8 to 1 on the bouncy token parked, smooth
+ * moving) and fades in; unpinned it fades out. Drawn in a layer, so the pop never recomposes.
+ */
+@Composable
+private fun PinCheck(pinned: Boolean, color: Color) {
+    val scale = motionScale(if (pinned) 1f else CHECK_FROM_SCALE, Springs.Bouncy, "pin-check-scale")
+    val alpha = motionAlpha(if (pinned) 1f else 0f, if (pinned) Springs.Smooth else Springs.Exit, "pin-check-alpha")
+    Box(Modifier.size(40.px), contentAlignment = Alignment.Center) {
+        Icon(Icons.Check, 30, color, Modifier.motionLayer(alpha = { alpha.value }, scale = { scale.value }))
+    }
+}
+
+private const val CHECK_FROM_SCALE = 0.8f
+
 /** The iPhone Shortcut setup in three steps (docs/SEND-TO-CAR.md has the full guide). */
 internal val SETUP_STEPS = listOf(
     "1. Scan, long-press the link, tap Copy.",
@@ -366,9 +519,9 @@ internal val SETUP_STEPS = listOf(
 )
 
 @Composable
-private fun SmallPill(label: String, focused: Boolean, onClick: () -> Unit) {
+private fun SmallPill(label: String, focused: Boolean, onClick: () -> Unit, enabled: Boolean = true) {
     Box(
-        Modifier.tap(onClick = onClick).focusRing(focused, 24).height(80.px).width(160.px).background(Tokens.Button, RoundedCornerShape(24.px)),
+        Modifier.tap(enabled = enabled, onClick = onClick).focusRing(focused, 24).height(80.px).width(160.px).background(Tokens.Button, RoundedCornerShape(24.px)),
         contentAlignment = Alignment.Center,
     ) {
         BasicText(label, style = text(24, FontWeight.SemiBold))
@@ -493,7 +646,7 @@ private fun ConnectPicker(m: SpotifyAccountModel, rows: List<ConnectDevice?>, fo
             when {
                 m.moving -> BasicText("Choose when parked.", style = sub(22))
                 m.devices == null -> BasicText("Looking for devices…", style = sub(22))
-                else -> {
+                else -> Column(Modifier.weight(1f).fillMaxWidth().iosList(rememberScrollState())) {
                     rows.forEachIndexed { i, d ->
                         val pinned = if (d == null) m.devices.none { it.isPinned } else d.isPinned
                         Row(
@@ -505,9 +658,7 @@ private fun ConnectPicker(m: SpotifyAccountModel, rows: List<ConnectDevice?>, fo
                                 .padding(horizontal = 12.px),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Box(Modifier.size(40.px), contentAlignment = Alignment.Center) {
-                                if (pinned) Icon(Icons.Check, 30, ink.primary)
-                            }
+                            PinCheck(pinned, ink.primary)
                             Spacer(Modifier.width(12.px))
                             Column(Modifier.weight(1f)) {
                                 BasicText(d?.name ?: "Automatic", style = text(24, FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)

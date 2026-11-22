@@ -1,6 +1,10 @@
 package app.clahome.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.State
+import androidx.compose.ui.graphics.Color
 import app.clahome.core.CarState
 import app.clahome.core.Climate
 import app.clahome.core.OverlayEvent
@@ -11,6 +15,8 @@ import app.clahome.ui.components.RADAR_NONE
 import app.clahome.ui.components.anyObstacle
 import app.clahome.ui.components.frontLevels
 import app.clahome.ui.components.rearLevels
+import app.clahome.ui.home.attentionColor
+import app.clahome.ui.motion.LocalMotion
 
 /** How urgently the car needs attention; drives the Home car card's border and pill (REQUIREMENTS A6, G1). */
 enum class Attention { NONE, OK, WARNING, CRITICAL }
@@ -73,6 +79,19 @@ internal fun lowTyre(car: CarState): Boolean {
     val t = car.tpms ?: return false
     return car.tpmsSupported && listOf(t.frontLeft, t.frontRight, t.rearLeft, t.rearRight).any { it in 1 until 200 }
 }
+
+/**
+ * [attention]'s status colour (ok green, amber, red, grey), changing over 300 ms when the level changes (docs/MOTION.md
+ * "Colour": status colours, the car card turning amber or red). Read `.value` in a draw lambda so the crossfade never
+ * recomposes; tests snap it.
+ */
+@Composable
+internal fun animatedAttentionColor(attention: Attention): State<Color> = animatedStatusColor(attentionColor(attention))
+
+/** Any status colour (an icon turning amber, a value greying) crossfading to [target] over 300 ms. */
+@Composable
+internal fun animatedStatusColor(target: Color): State<Color> =
+    animateColorAsState(target, LocalMotion.current.statusColorSpec(), label = "status-colour")
 
 /** Opacity of car values that are no longer live (E6). */
 internal const val STALE_ALPHA = 0.45f
