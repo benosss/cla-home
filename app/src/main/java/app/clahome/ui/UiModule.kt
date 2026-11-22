@@ -72,7 +72,6 @@ import app.clahome.core.ConnectDevice
 import app.clahome.core.Clock
 import app.clahome.core.DrivingState
 import app.clahome.core.HandoffReason
-import app.clahome.core.MediaColors
 import app.clahome.core.Navigator
 import app.clahome.core.NextTurn
 import app.clahome.core.OverlayEvent
@@ -88,6 +87,8 @@ import app.clahome.ui.components.LocalNextTurnClick
 import app.clahome.ui.home.HomeActions
 import app.clahome.ui.home.HomeModel
 import app.clahome.ui.home.HomePage
+import app.clahome.ui.home.MusicCardMemory
+import app.clahome.ui.home.glowColors
 import app.clahome.ui.motion.LocalMotion
 import app.clahome.ui.motion.NoOverscrollGlow
 import app.clahome.ui.motion.ProvideMotion
@@ -201,7 +202,7 @@ object UiModule {
                             // A touch anywhere ends the knob highlight on the page (F4); the touch itself goes on as usual.
                             .clearFocusOnTouch(focus),
                     ) {
-                        BlobBackground(media?.colors ?: MediaColors.Neutral, speed, night, active = !stock.standby && !screenOff)
+                        BlobBackground(glowColors(media), speed, night, active = !stock.standby && !screenOff)
                         KnobRail(page, tabs, graph, Modifier.settleLayer(boot.rail))
                         // A direct child of this Box, outside the pages' shared-element layout: the Waze panel hosts a
                         // separate surface and never animates (L6, G3). MotionRulesTest keeps it that way.
@@ -283,6 +284,9 @@ private val CONTENT_ORIGIN = TransformOrigin((Tokens.CONTENT_X + Tokens.CONTENT_
 internal class UiState {
     /** The secret setup QR is on screen (Settings, parked, for at most a minute). */
     var setupCodeRevealed by mutableStateOf(false)
+
+    /** The Home music card's chip pick and recent covers, kept while other pages show. */
+    val music = MusicCardMemory()
 }
 
 /** How long the setup code stays on screen once revealed. */
@@ -353,6 +357,8 @@ private fun PageContent(graph: AppServices, page: Page, now: State<Long>, drivin
             HomePage(
                 HomeModel(car, media, connectivity, weather, wall, now, levels, speed, night, carStatus(car, warnings), moving),
                 HomeActions(graph.media::previous, graph.media::playPause, graph.media::next, graph.media::openApp),
+                picks = graph.musicPicks,
+                music = ui.music,
             )
         }
         Page.MEDIA -> MediaPage(

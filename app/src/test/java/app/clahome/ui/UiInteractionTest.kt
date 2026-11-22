@@ -366,7 +366,7 @@ class UiInteractionTest {
         fake.mediaState.value = null
         fake.drivingState.value = DrivingState(speedKmh = 40, moving = true)
         show(Page.HOME)
-        compose.onNodeWithText("Spotify").performClick()
+        compose.onNodeWithContentDescription("Open Spotify").performClick()
         compose.waitForIdle()
         assertTrue(fake.mediaCommands.isEmpty())
     }

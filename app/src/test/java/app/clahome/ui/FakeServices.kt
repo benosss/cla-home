@@ -64,6 +64,7 @@ import app.clahome.core.WazeHost
 import app.clahome.core.WazeStrategy
 import app.clahome.core.WeatherProvider
 import app.clahome.core.WeatherState
+import app.clahome.media.picks.MusicPicks
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -184,6 +185,10 @@ internal class FakeServices(context: Context) : AppServices {
         ConnectDevice("dev-mac", "MacBook Air", "Computer", isActive = false, isThisUnit = false, isPinned = false),
     )
     val pinnedDevices = mutableListOf<String?>()
+    /** The music card's lists (round 3), with the spec's fictional data. */
+    val picks = FakeMusicPicks()
+    override val musicPicks: MusicPicks get() = picks
+
     override val spotify = object : SpotifyHandoff {
         override val status = MutableStateFlow<HandoffStatus>(HandoffStatus.Transferred("8227L", now - 60_000))
         override val isSignedIn = MutableStateFlow(true)
