@@ -187,6 +187,55 @@ RenderThread work; "full rate" in J2/L7 means 47.35 fps. Consequences:
   - `Log.d/v` are stripped in release (I4).
 - The release build passes R8 and lint-vital.
 
+## Motion (docs/MOTION.md, REQUIREMENTS L7)
+
+**Frame-budget rules.** The panel runs at 47.35 Hz, so each frame has 21.1 ms. Every catalogue moment keeps to these rules:
+- **Transform and alpha only.** Movement goes through `graphicsLayer` (`motionLayer`, `overlayLayer`) or placement offsets (`Modifier.offset { }`, AnimatedContent slides, the next-turn slot's placement block), which re-place without remeasuring. Nothing animates width, height, padding or font size, and `animateContentSize` is banned (`MotionRulesTest`). The knob ring is a rect drawn in the draw phase.
+- **Draw-phase reads.** Animated values are read inside layer, offset or draw lambdas. `MotionIntegrationTest` holds recomposition to a few per change:
+
+  | Moment | Measured on the JVM |
+  | --- | --- |
+  | Page change | ≤ 4 compositions of the new page, ≤ 2 of Root |
+  | Call card | page ≤ 2, Root ≤ 3 |
+  | Volume bar with 5 quick clicks | page ≤ 2, Root ≤ 7 (one per click) |
+  | Track change | page ≤ 2, track text ≤ 6 |
+
+- **No per-frame allocation.** Specs and Animatables are remembered, and lambdas are built once per change.
+- **One frame ahead.** `leading()` makes the first frame after a trigger already show movement. It is the same spring curve, so it costs nothing per frame.
+- **Layer count.** An element that fades and moves at once has two layers (the fade inside); everything else has one. The Waze panel's ActivityView surface is never inside an animated layer, so a page change never makes SurfaceFlinger re-composite the map.
+- **Heaviest moments.** For the MT6771's Mali-G72, these are the moments to watch:
+  - the Home to Media artwork flight (a shared-element overlay of a 512 px bitmap);
+  - the call morph (one rounded surface and two scaled contents);
+  - page changes, where two full pages draw for about 100 ms.
+
+**On-car check per moment** (DEVICE-VERIFY). Use `deploy/collect.sh`, which is read-only; `--reset-gfx` resets only CLA Home's frame stats, after the capture:
+
+```sh
+export ANDROID_SERIAL=192.168.100.15:5678
+deploy/collect.sh --label before-<moment> --reset-gfx
+# repeat the moment for about 30 s (below)
+deploy/collect.sh --label <moment> --framestats --reset-gfx
+```
+
+Pass: in `summary.txt`, the 90th percentile is under 21 ms and under 5 % of frames are janky. Check every row parked, and the rows marked "moving too" a second time while driving (or with a passenger doing it).
+
+| Moment | How to repeat it for 30 s | Moving too |
+| --- | --- | --- |
+| Press | Tap the play button about once a second | yes |
+| Rail pill and page change | Tap rail items Home, Media, Phone, Car, Apps in turn; also turn the knob at tab level | yes |
+| Apps to Settings push | Open Settings from Apps, then knob Back, repeatedly | no (parked use) |
+| Knob ring | Push the knob on Apps, then turn it back and forth | yes |
+| Back from an app | Open and close Spotify from Apps (parked) | yes (alpha only) |
+| Call card and morph | Ring the car from a phone, answer, hang up (a passenger's phone) | yes |
+| Banners | Open and close a rear door while rolling slowly (safety), or wait for the lights-on warning when parked | yes |
+| Volume | Spin the wheel volume up and down | yes |
+| Climate | Change the set point on the climate panel | yes |
+| Track change | Skip next and previous on the wheel | yes |
+| Play / pause | Push the knob on Home and Media | yes |
+| Home to Media flight | Tap the music card artwork, then Home on the rail | yes (crossfade) |
+| Lists | Fling and overscroll Apps, Settings, Media sources and the Car status list | yes |
+| Boot settle | One boot: `--reset-gfx` before the screen wakes, capture after the first frame | parked only |
+
 ## Still to measure on the car (device check, `docs/CAR-TEST.md` session 3)
 
 **AOT compile.** `deploy/install.sh` (after the reboot) and `deploy/update.sh` run

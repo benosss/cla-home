@@ -92,7 +92,7 @@ Visibility thresholds: 0.5 px for offsets, 0.002 for alpha, 0.0005 for scale.
 - **No per-frame allocation:** remember `Animatable`s and specs; no new lambdas, brushes or paths per frame.
 - **The Waze panel never animates.** It hosts an ActivityView (a separate surface). It is never inside an animated `graphicsLayer`, never faded, scaled or moved, and its reported rect never sees an intermediate value.
 - **Press feedback is built into `Modifier.tap`** (one place, so every control gets it), with an opt-out for backdrops and touch-swallowing areas. It uses the interaction source, so it works with the existing knob focus and long press.
-- **Shared elements** use `SharedTransitionLayout` around the page `AnimatedContent` (it is experimental in this Compose version, so opt in explicitly and keep it in one wrapper). Overlays use their own local layout for the call morph.
+- **Shared elements** use `SharedTransitionLayout` around the page `AnimatedContent` (it is experimental in this Compose version, so opt in explicitly and keep it in one wrapper). The call morph is not a shared element: it is a draw-phase shared-bounds morph inside the overlay layer (`ui/overlay/CallMorph.kt`; see Implementation notes).
 - **Scrolling:** a custom fling behavior for the iOS deceleration, and a custom overscroll effect for the rubber band. If the lazy layouts can't take a custom overscroll effect at the pinned Compose version, bump the Compose BOM to the first version that supports it (and compileSdk if it requires one), only if every test stays green; otherwise turn the Android glow off and record why.
 
 ## Performance
@@ -178,3 +178,59 @@ What replaces it:
 - Frames are drawn in software from the window, because `captureToImage` waits for a real frame.
 - The GIF encoder is our own: the unit-test classpath has no `java.awt`.
 - `press_play` is the first recording.
+
+### Integration (`motion/ios`, 2026-11-22)
+
+The four areas (`motion/nav`, `motion/overlays`, `motion/media`, `motion/surfaces`) and the knob remap (`fix/knob`) are merged on `motion/ios`. This section is the final API, the decisions taken at the merge, and every departure from the spec above.
+
+**Final API (`ui/motion/`).**
+- `Motion.kt`: `Springs`, `Thresholds`, `Distances`, `MotionPolicy` (`move`, `offset`, `scale`, `intOffset`, `rect`, `fade`, `alertFade`, `colorSpec`, `statusColorSpec`, the distance accessors and the ready-made transitions `fadeIn`, `fadeOut`, `fadeThrough`, `alertFadeIn`, `alertFadeThrough`, `slideFromTop`/`slideToTop`, `slideFromEnd`/`slideToEnd`, `scaleIn`/`scaleOut`, `pageShift`, `push`), `LocalMotion`, `ProvideMotion`, `rememberMotionAnimatable`, `springTo` and `fadeTo`.
+- `Leading.kt` (new at the merge): `leading(spec)`, `glideTo(target, spec, velocity, interrupted)` and `animateToLeading(target, spec)`.
+  - Compose shows an animation's start value on its first frame. An Animatable plays time 0 on the frame after the call; a Transition starts its clock on the frame after the change.
+  - `leading` plays a spec one panel frame (21.1 ms) ahead. A spring is memoryless, so this is the same curve a frame earlier.
+  - Every ready-made transition and `alertFade()` now start one frame ahead. That includes page changes, which used to sit still for about two frames.
+  - `glideTo` (moved here from nav's `components/Glide.kt`) takes the spring's first step at once on a fresh start. On a retarget it only runs ahead, so it never stands still for a frame and never steps twice.
+  - `animateToLeading` is now `glideTo` from the Animatable's own velocity and running state. The press feedback, the setup-code reveal and the Settings pill use it, which fixed the one-frame stall on its second frame.
+- `Swap.kt` (new at the merge): `swapInPlace(token)`, `swapInAlpha`, `swapOutAlpha` and `SWAP_POINT` (0.35).
+  - It is a fade-through for content that replaces other content in the same spot. One spring progress drives both sides: the old content is gone by 35 % and only then does the new one fade in.
+  - The Phone page's call states (the label, and the buttons from Answer to Hang up) use it. The setup-code reveal shares its curves.
+- `Layers.kt`: `motionLayer` gives a fade that comes with a move or scale its own inner layer. Without it, the software-drawn recordings cut such an element off at its unmoved bounds. An element that only fades or only moves keeps one layer.
+- `Press.kt`, `RollingText.kt`, `Scroll.kt` and `SharedElements.kt` are unchanged from the foundation.
+
+**Where each area's moments live.**
+
+| Area | Files |
+| --- | --- |
+| Navigation | `ui/Rail.kt` (the metal pill), `ui/PageTransitions.kt` (shift or push from the rail order), `ui/components/FocusRing.kt` (the gliding knob ring, drawn by the page while moving and by the item at rest), `ui/Settle.kt` (resume and boot settles), `ui/pages/AppsPage.kt` (`launchTile`, the zoom-up launch) |
+| Overlays | `ui/overlay/OverlayMotion.kt` (where each overlay comes from and goes), `ui/overlay/CallMorph.kt`, `ui/components/NextTurnChip.kt` |
+| Media | `ui/home/TrackMotion.kt` (track text, artwork dissolve, skip direction, play icon) |
+| Surfaces | `ui/pages/PageMotion.kt` (`iosList`, stale fade, reveal), `ui/CarAttention.kt` |
+
+**Decisions at the merge.**
+- **Knob and motion together.** `fix/knob` makes turn and slide up/down step the rail tabs at tab level, and push enter a page (Phone, Car, Apps, Settings). Every tab step goes through `Navigator.navigate`, so it gets the page shift: down the rail the page rises, up the rail it drops. A fast spin is coalesced and its final tab shows once, with one shift. The knob ring appears on the push that enters a page, not on the first turn.
+- **The next-turn chip** no longer makes content jump.
+  - Media's Up next and the Car page's status list use `NextTurnChipSlot`: the chip and the content below it move as one block.
+  - The title rows (Phone, Settings, Spotify account) use the new `NextTurnChipEnd`: it fades in from 0.96 and leaves on exit with the last turn still shown.
+- **Settings goldens** get a fixed version string (`LocalVersionName`, pinned to `0.1.0-00000000` in `ScreenshotTest`). Before, they changed with every commit.
+- **Recordings**: `SoftwareLayers` (from media) moved to the shared test package and wraps every recorder. On SDK 28 the shared artwork's layer can only be drawn on a hardware canvas, which crashed parked Home and Media recordings.
+
+**Deviations from the spec above (owner may decide).**
+- **The call morph** is a draw-phase shared-bounds morph (`CallMorph.kt`): one rounded surface whose bounds and corners go from the card's to the banner's on gentle, with two scaled contents crossfading. It is not a `SharedTransitionLayout`. On SDK 28 that layout can only draw into a hardware canvas, so it can't be recorded, and it is heavier on the MT6771. `SharedElements.kt` stays the only experimental opt-in.
+- **Old track text clears on the alert fade.** It fades out on the press token instead of exit (its slide stays on exit), which keeps the double exposure to about 100 ms.
+- **Page changes overlap.** Old and new pages overlap for about 100 ms (smooth in, exit out), as specified. Fading the old page out on the press token would shorten that.
+- **Phone call states use the swap.** They use `swapInPlace` rather than the spec's simultaneous crossfade, so Answer and Hang up are never drawn on top of each other.
+- **Outside Home, overlays only fade.** The safety banner and the volume bar fade in (alert timing) without sliding, because `OutsideOverlayWindow` is exactly the element's size.
+- **After answering on the Phone page, the knob ring moves to Open phone.** The ring keeps its index and the button row shrinks, so it glides to Open phone instead of Hang up. That is deliberate: a second push opens the phone screen and never hangs up.
+
+**Verification at the merge.**
+- `MotionIntegrationTest` covers:
+  - bounded recomposition for a page change, the call card, the volume bar with five quick changes, and a track change;
+  - rail taps Home, Media, Car, Home inside 200 ms ending on Home with no jump;
+  - no spring with damping under 1 while moving, read through the policy.
+- `MotionRulesTest` is green, and the Waze panel stays outside every animated layer and the shared-element layout.
+- Goldens: everything is pixel-identical to `ea44a9c` except nine, each re-recorded and checked by eye:
+  - `apps`, `apps_moving` and `apps_owner_apps`: the Mercedes tile (`fix/knob`, B17);
+  - `overlay_call_active`: no knob ring, since Media has no page level;
+  - the five Settings goldens: the pinned test version.
+- Recordings: 75 moment recordings (GIF and filmstrip) and 22 close-up filmstrips, all checked by eye. The owner's set is in `staging/motion-v2/` with `INDEX.md`.
+

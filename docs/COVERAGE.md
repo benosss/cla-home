@@ -17,7 +17,7 @@ Paths are relative to `app/src/main/java/app/clahome/` unless they start with `a
 
 | Status | Count | IDs |
 | --- | --- | --- |
-| DONE | 73 | all of D, F, G and J; A1–A5, A7–A14; B1–B5, B7–B18; C1–C4, C6; E1, E2, E4–E6; H1–H6, H8, H9; I1–I4 |
+| DONE | 82 | all of D, F, G, J and L; A1–A5, A7–A14; B1–B5, B7–B18; C1–C4, C6; E1, E2, E4–E6; H1–H6, H8, H9; I1–I4 |
 | DEVICE-STAGE | 11 | C5, H7, I5, K1–K8 |
 | PARTIAL | 3 | A6, B6, E3: this car's CAN box has no fuel field and never reports gear P (hardware; owner question) |
 | MISSING | 0 | |
@@ -150,6 +150,20 @@ Paths are relative to `app/src/main/java/app/clahome/` unless they start with `a
 | J2 | DONE | Layer-isolated blobs, visualiser and progress (`graphicsLayer`, draw-phase reads); both pause while the screen is switched off with `main_close_screen`; call timers recompose once a second. Tests: `RecompositionTest` (3) | DEVICE-VERIFY 60 fps on the MT6771 (`dumpsys gfxinfo`). |
 | J3 | DONE | One tag-filtered car logcat child, regex-free parsing, bounded SharedFlows; the BT audio follower is a second child that stops in standby | Corrected after the review: on Android 9 the tag filter runs inside logcat, so both children read the whole main buffer (~22 lines/s on this car). Still small; merging the BT reader and a `--pid` filter are deferred (`docs/PERFORMANCE.md`). DEVICE-VERIFY with `top`. |
 | J4 | DONE | Art ≤ 512 px, queue art 96 px in a 16-entry LRU, launcher icons 96 px; the release build fails if the signed APK exceeds 4 MiB (`SignWithPlatformKeyTask.maxApkBytes`, review fix); R8 on, reflection targets framework classes only (`app/proguard-rules.pro`) | |
+
+## L. Motion (`motion/ios`, docs/MOTION.md)
+
+| ID | Status | Evidence | Notes |
+| --- | --- | --- | --- |
+| L1 | DONE | `ui/motion/Motion.kt` (the 7 tokens, `MotionPolicy`), `ui/motion/Leading.kt` (`leading`, `glideTo`): every movement is a spring that keeps its velocity when retargeted; colour crossfades (`colorSpec`) and the A4 drift are the only time-based animations. Tests: `MotionTokensTest`, `MotionRulesTest` (no raw spring, tween or easing outside `ui/motion/`), retarget tests in `NavMotionTest`, `OverlayMotionTest`, `MediaMotionTest`, `SurfacesMotionTest`, and `MotionIntegrationTest.railTapsHomeMediaCarHomeInside200msEndOnHomeWithoutAJump` | |
+| L2 | DONE | `ui/motion/Press.kt` inside `Modifier.tap`; `animateToLeading` shows the press on the first frame. Tests: `MotionUiTest`; recording `press_play_*` (0.96 at the first frame) | |
+| L3 | DONE | Rail pill (`ui/Rail.kt`), page shift and push (`ui/PageTransitions.kt`), banners and volume (`ui/overlay/OverlayMotion.kt`), call card to banner (`ui/overlay/CallMorph.kt`), artwork flight (`ui/motion/SharedElements.kt`, `ui/home/TrackMotion.kt`), app launch zoom (`ui/pages/AppsPage.kt` `launchTile`). Knob tab steps (`fix/knob`) go through the same page shift. Recordings: `rail_pill`, `page_down`, `page_up`, `settings_push`, `banner_*`, `volume_in`, `call_answer`, `home_to_media` | The call morph is a draw-phase shared-bounds morph, not a `SharedTransitionLayout` (it can't be recorded on SDK 28; see MOTION "Integration"). The launch zoom is DEVICE-VERIFY (a system window animation, unit-tested only). |
+| L4 | DONE | `MotionPolicy` moving mode: damping 1, bouncy becomes smooth, no page or track shift, banners travel 40 px, no staggers or shared elements; alerts reach 0.9 alpha within 150 ms. Speed, RPM and timer seconds snap. Tests: `MotionIntegrationTest.whileMovingNoSpringThePolicyHandsOutHasDampingUnderOne`, `OverlayMotionTest.safetyAndWarningAreLegibleWithin150msParkedAndMoving`; every recording has a `_moving` variant where the rules change it | |
+| L5 | DONE | `ui/motion/Scroll.kt` (`rememberIosFlingBehavior`, `Modifier.rubberBand`, `iosVerticalScroll`); `ui/pages/PageMotion.kt` `iosList` on the Apps grid, Media lists, Car status, Phone recent calls and Settings. Recordings: `apps_overscroll`, `settings_overscroll` | Compose 1.7.8 has no `overscrollEffect`, so the Android glow is off and the rubber band is a nested-scroll layer (MOTION decision "B"). |
+| L6 | DONE | `WazePanel` is a direct child of the root `Box`, outside every animated layer and the shared-element layout; `MotionRulesTest` fails on anything animated in, around or at its call site. The recordings show the panel never moving | |
+| L7 | DONE | Transform and alpha only, draw-phase reads, bounded recomposition (`MotionIntegrationTest`, 4 moments; `NavMotionTest`, `MediaMotionTest`); AOT `cmd package compile -m speed` in `deploy/install.sh` and `deploy/update.sh`; on-car checks per moment in `docs/PERFORMANCE.md` "Motion" | DEVICE-VERIFY: gfxinfo 90th percentile under 21 ms and under 5 % janky frames per moment, with `deploy/collect.sh --reset-gfx --framestats`. |
+| L8 | DONE | `rememberReduceMotion` reads `ANIMATOR_DURATION_SCALE` off the main thread on every resume; reduced mode makes movement snap and alpha a short crossfade. Tests: `MotionTokensTest`, `MotionUiTest`, `OverlayMotionTest.reduceMotionIsAlphaOnly` | DEVICE-VERIFY with Developer options, animator scale 0. |
+| L9 | DONE | Recordings: 75 moment GIFs and filmstrips plus 22 close-ups (`app/build/outputs/motion/`, owner copy in `staging/motion-v2/` with `INDEX.md`). Goldens: pixel-identical to `ea44a9c` at rest, except the 9 intentional ones listed in MOTION "Integration" | Owner sign-off pending. |
 
 ## K. Device stage (with the owner)
 
