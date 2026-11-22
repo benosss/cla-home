@@ -64,7 +64,8 @@ If a source and this file disagree, this file wins. Each item has an ID and an o
 - **B15** Stock system settings: Apps → Settings → "Mercedes system" (`main_setting`).
 - **B16** Parking sensors: inside the reverse-camera view (stock) and on the Car page (radar frames 0x04/0x05).
 - **B17** The Apps page lists the launchable apps (Waze, Spotify, YT Music, Google Maps, etc.). Disabled bloatware is excluded. Full app screens open only when parked.
-  - Owner decision, 2026-11-21 (a clean UI): Waze, Spotify, YT Music, CarPlay, Google Maps, Radio (the car's own radio screen, `main_radio`), Play Store, the owner's own apps, then Settings. Stock-ROM apps never show (an allow-list for system apps, not a deny-list; rule in `ui/AppCatalog.kt`); UI only, nothing is disabled on the unit.
+  - Owner decision, 2026-11-21 (a clean UI): Waze, Spotify, YT Music, CarPlay, Google Maps, Mercedes (the car's original screen, `main_original`), Play Store, the owner's own apps, then Settings. Stock-ROM apps never show (an allow-list for system apps, not a deny-list; rule in `ui/AppCatalog.kt`); UI only, nothing is disabled on the unit.
+  - Owner decision, 2026-11-21: the "Radio" tile is renamed "Mercedes". It opens the original Mercedes screen (`main_original`, the same screen as the Car page's "Original screen" button, which stays) and opens while moving (B1). Its icon is a plain line car front (Lucide style), never the Mercedes logo.
 - **B18** WhatsApp: not for now. The voice key is unused but must not break stock behaviour.
 
 ## C. Waze [system + ui]
@@ -109,9 +110,21 @@ If a source and this file disagree, this file wins. Each item has an ID and an o
 - **F1** Wheel Answer / Hang up: during a call, stock behaviour (answer / hang up). With no call, Answer = next song and Hang up = previous song.
 - **F2** Volume +/− and mute keep stock behaviour, plus the on-screen volume bar.
 - **F3** The left spoke never reaches the unit, so the dashboard keeps working. Never block or consume stock key handling.
-- **F4** Knob:
-  - On Home: turn = previous/next song (at most 1 skip per 500 ms), push = play/pause, slide left/right = rail page, slide up/down = nothing, Back = back, star = Home.
-  - On other pages: turn = move the selection, push = open, slide left/right = rail page, up/down = scroll.
+- **F4** Knob (our UI in front; with reverse or the original screen up every knob key is ignored, the wheel track keys still work):
+  - Owner decision, 2026-11-21 (the old mapping "felt weird"): the knob walks the rail tabs, slides skip songs, and a push enters a page. It replaces the earlier mapping (turn = song skip on Home, slide left/right = rail page).
+
+    | Knob | Tab level (no focus ring) | Inside a page (focus ring showing) |
+    | --- | --- | --- |
+    | Turn clockwise / anticlockwise | Next tab down / previous tab up the rail (Home, Media, Phone, Car, Apps), one per detent, switching at once, no wrap-around. A fast spin is coalesced: the pages in between aren't shown, it lands on start + detents (clamped) | Next / previous item |
+    | Slide down / up | Next / previous tab, like turning | One row down / up (the Apps grid: a row of 4; lists: one item) |
+    | Slide right / left | Next / previous song on every page, at most 1 skip per 500 ms; nothing during a call | Same |
+    | Push | Home and Media: play/pause. Phone, Car, Apps, Settings: enter the page (the ring appears on the first item) | Open the focused item (A12 lockouts apply while moving) |
+    | Back | Dismiss a dismissible alert, else back up a page | Leave the page level (the ring goes; turning switches tabs again) |
+    | Star | Home | Home |
+
+  - A touch, any navigation or 8 s without the knob also leaves the page level.
+  - Overlays with buttons keep taking the knob (turn and slide up/down move their buttons, push presses): the ringing/dialing call card on every page, and warnings except on Home and Media, where a warning leaves the knob to the tabs and the music and knob Back dismisses it. A ringing or dialing call on the Phone page puts the knob in the page with the ring on Answer / Hang up, like the call card it replaces.
+  - Wheel Answer / Hang up stay next / previous song with no call (F1).
 - **F5** Tell turn from slide using the log, because the stock launcher injects both as DPAD 21/22. Don't handle an action twice (the injected DPAD key and the log event).
 - **F6** The SPEECH key is unused and must not break stock behaviour.
 

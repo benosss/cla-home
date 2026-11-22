@@ -343,6 +343,26 @@ class UiRulesTest {
     }
 
     @Test
+    fun enteringAPageShowsTheRingOnItsEntryItem() {
+        val f = KnobFocus()
+        var activated = -1
+        f.enter() // nothing bound yet: stays at tab level
+        assertFalse(f.inPage)
+        f.bind(4, entry = 2) { activated = it } // e.g. Answer on a ringing call
+        f.activate()
+        assertTrue(f.inPage)
+        assertEquals(2, f.index)
+        assertEquals(-1, activated)
+        f.activate()
+        assertEquals(2, activated)
+        f.clear()
+        assertFalse(f.inPage)
+        f.bind(2, entry = 9) {}
+        f.enter() // clamped to the items there are
+        assertEquals(1, f.index)
+    }
+
+    @Test
     fun knobSlideMovesByRowsInAGrid() {
         val f = KnobFocus()
         f.bind(7, columns = 4) {}

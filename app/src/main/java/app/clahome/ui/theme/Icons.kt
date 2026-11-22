@@ -59,6 +59,11 @@ object Icons {
         path("M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2")
         circle(7f, 17f, 2f); path("M9 17h6"); circle(17f, 17f, 2f)
     }
+    /** Lucide car-front: the car's own (Mercedes) system, e.g. the Apps tile to the original screen. No logo. */
+    val CarFront = icon("car-front") {
+        path("m21 8-2 2-1.5-3.7A2 2 0 0 0 15.646 5H8.4a2 2 0 0 0-1.903 1.257L5 10 3 8")
+        path("M7 14h.01"); path("M17 14h.01"); rect(3f, 10f, 18f, 8f, 2f); path("M5 18v2"); path("M19 18v2")
+    }
     val Apps = icon("apps") { rect(3f, 3f, 7f, 7f, 1f); rect(14f, 3f, 7f, 7f, 1f); rect(14f, 14f, 7f, 7f, 1f); rect(3f, 14f, 7f, 7f, 1f) }
     val SkipBack = icon("skip-back") { path("M19 20 9 12l10-8z", fill = true); path("M5 19V5") }
     val SkipForward = icon("skip-forward") { path("m5 4 10 8-10 8z", fill = true); path("M19 5v14") }

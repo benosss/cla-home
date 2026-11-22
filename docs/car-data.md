@@ -105,13 +105,12 @@ injected DPAD/BACK duplicates while the log is healthy (system area). `KeyPolicy
 | Answer / Hang up, no call | Next / previous track, app-wide (the stock launcher does nothing then) |
 | Answer / Hang up, call ringing or active | Nothing (the stock launcher answers / hangs up) |
 | … with reverse or the original screen up | We answer / hang up through the stock BT service (it drops the key there) |
-| Knob turn on Home | Track skip, at most 1 per 500 ms (the capture's fast spin, 8 detents in 0.8 s, skips twice) |
-| Knob turn elsewhere / slide up-down | Focus / scroll |
-| Knob push | Play/pause on Home, activate elsewhere |
-| Knob slide left/right | Previous / next rail page |
-| Knob BACK / star | Back / Home. Star while a stock screen is in front: bring our Home back |
+| Knob turn / slide up-down (owner decision 2026-11-21) | `FocusNext`/`FocusPrev`, `ScrollDown`/`ScrollUp`: the UI switches the rail tab (one per detent; a fast spin such as the capture's 8 detents in 0.8 s is coalesced into one page change) or, inside a page, moves the focus ring |
+| Knob slide left/right | Previous / next track on every page, at most 1 per 500 ms; nothing during a call |
+| Knob push | Play/pause on Home and Media; elsewhere enter the page, then open the focused item |
+| Knob BACK / star | Back (inside a page: leave the page level) / Home. Star while a stock screen is in front: bring our Home back |
 | Knob BACK / star with a 360° view we opened (not in reverse gear) | Close the 360° view |
-| Any knob navigation under reverse / original screen | Ignored, so the page underneath stays put (G4); track keys still work |
+| Any knob key under reverse / original screen | Ignored, so the page underneath stays put (G4) and the knob drives the Mercedes screen alone; the wheel track keys still work |
 | Volume +/- , mute | Stock behaviour; we show the volume pill (mute mirrored from the stock rule: MUTE toggles, VOL unmutes) |
 | SPEECH | Nothing (owner decision; the stock flip to the original screen is left alone) |
 | Any key while we switched the screen off | Wakes the screen (and nothing else) |

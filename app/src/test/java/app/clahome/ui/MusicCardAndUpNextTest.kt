@@ -205,14 +205,14 @@ class MusicCardAndUpNextTest {
     }
 
     @Test
-    fun theKnobReachesUpNextAfterTheTransportRow() {
+    fun onMediaTheKnobSwitchesTabsAndUpNextIsTouchOnly() {
+        // Owner decision 2026-11-21 (F4): Media has no page level (push = play/pause, AppGraph's), so a turn is a tab
+        // step and never reaches the queue.
         show(Page.MEDIA)
-        // Sources (4) + transport (prev, play, next) = 7 stops, then the queue rows.
-        repeat(8) { fake.uiActions.tryEmit(UiAction.FocusNext) }
+        fake.uiActions.tryEmit(UiAction.FocusNext)
         compose.waitForIdle()
-        fake.uiActions.tryEmit(UiAction.Activate)
-        compose.waitForIdle()
-        assertEquals(listOf("skipTo:11"), fake.mediaCommands)
+        assertEquals(Page.PHONE, fake.navigator.page.value)
+        assertTrue(fake.mediaCommands.isEmpty())
     }
 
     @Test

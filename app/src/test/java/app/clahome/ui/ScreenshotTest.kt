@@ -230,8 +230,7 @@ class ScreenshotTest {
     fun phoneIncomingCallWithKnobFocus() {
         fake.call.value = Samples.incomingCall
         fake.overlays.post(OverlayEvent.Call(Samples.incomingCall))
-        render(Page.PHONE)
-        knob(UiAction.FocusNext, UiAction.FocusNext) // Answer, on the driver's side
+        render(Page.PHONE) // the ringing call puts the knob in the page, on Answer (the driver's side)
         capture("phone_incoming_focus")
     }
 
@@ -271,7 +270,7 @@ class ScreenshotTest {
     @Test
     fun carKnobFocus() {
         render(Page.CAR)
-        knob(UiAction.FocusNext) // → Original screen, the only action (no cameras on this car)
+        knob(UiAction.Activate) // enters the page: Original screen, the only action (no cameras on this car)
         capture("car_focus")
     }
 
@@ -295,7 +294,7 @@ class ScreenshotTest {
         fake.turn.value = turn
         fake.drivingState.value = DrivingState(speedKmh = 48, moving = true)
         render(Page.APPS)
-        knob(UiAction.FocusNext, UiAction.FocusNext) // Spotify: locked
+        knob(UiAction.Activate, UiAction.FocusNext) // enters on Waze, then Spotify: locked
         capture("apps_moving")
     }
 
@@ -401,11 +400,10 @@ class ScreenshotTest {
     }
 
     @Test
-    fun activeCallOnTheMediaPageWithKnobFocus() {
+    fun activeCallOnTheMediaPage() {
+        // The compact banner has no knob buttons, and Media has no page level (push = play/pause): no ring.
         fake.overlays.post(OverlayEvent.Call(CallState.Active("Alex Morgan", "+44 7700 900123", sinceMs = fake.now - 95_000)))
-        render(Page.MEDIA)
-        knob(UiAction.FocusNext)
-        capture("overlay_call_active")
+        shoot("overlay_call_active", Page.MEDIA)
     }
 
     @Test

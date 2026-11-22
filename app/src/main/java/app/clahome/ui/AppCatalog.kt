@@ -32,10 +32,11 @@ internal class LaunchableApp(
 /**
  * What the Apps page lists (REQUIREMENTS B17; owner decision 2026-11-21: "a clean UI", no stock-ROM utilities).
  *
- * The page shows, in this order: Waze, Spotify, YT Music, CarPlay, Google Maps, Radio (the car's own radio screen),
- * Play Store, then the apps the OWNER installed, then our Settings. The rule for everything else, in order:
+ * The page shows, in this order: Waze, Spotify, YT Music, CarPlay, Google Maps, Mercedes (the car's original screen,
+ * owner decision 2026-11-21; it was "Radio"), Play Store, then the apps the OWNER installed, then our Settings.
+ * The rule for everything else, in order:
  * 1. Never: ourselves, the stock launcher (opening it would replace HOME; its screens are reached through Car, Phone,
- *    Settings and Radio) and WhatsApp (owner decision B18: not for now) ([EXCLUDED]).
+ *    Settings and the Mercedes tile) and WhatsApp (owner decision B18: not for now) ([EXCLUDED]).
  * 2. Always: the [PINNED] apps (their tiles are fixed; a missing one stays visible but unavailable) and the few ROM apps
  *    on the [SYSTEM_ALLOWED] list.
  * 3. Never: keyboards (their launcher entry is a setup screen).
@@ -51,7 +52,7 @@ internal class LaunchableApp(
 internal object AppCatalog {
     val PINNED = listOf(Packages.WAZE, Packages.SPOTIFY, Packages.YT_MUSIC, Packages.ZLINK, Packages.GOOGLE_MAPS, Packages.PLAY_STORE)
 
-    /** The fixed tiles at the start of the page: the [PINNED] apps plus Radio (the car's own screen, no package). */
+    /** The fixed tiles at the start of the page: the [PINNED] apps plus Mercedes (the car's original screen, no package). */
     const val PINNED_TILES = 7
 
     /** Never listed (rule 1). */
