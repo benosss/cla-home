@@ -31,6 +31,7 @@ import app.clahome.core.MediaColors
 import app.clahome.core.MediaMotion
 import app.clahome.ui.motion.GLOW_COLOR_MS
 import app.clahome.ui.motion.LocalMotion
+import app.clahome.ui.motion.rememberMotionAnimatable
 import app.clahome.ui.theme.LocalAnimate
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -86,6 +87,7 @@ fun BlobBackground(colors: MediaColors, speedKmh: State<Int>, night: Boolean, ac
     val phase = remember { mutableFloatStateOf(0f) }
     val animate = LocalAnimate.current && active
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val awake = rememberWakeFade(active)
 
     if (animate) {
         LaunchedEffect(lifecycle) {
@@ -128,7 +130,7 @@ fun BlobBackground(colors: MediaColors, speedKmh: State<Int>, night: Boolean, ac
                             srcSize = IntSize(mask.width, mask.height),
                             dstOffset = IntOffset((cx - d / 2).roundToInt(), (cy - d / 2).roundToInt()),
                             dstSize = IntSize(d.roundToInt(), d.roundToInt()),
-                            alpha = (glow * b.weight).coerceIn(0f, 1f),
+                            alpha = (glow * b.weight * awake.value).coerceIn(0f, 1f),
                             colorFilter = filters[i],
                             filterQuality = FilterQuality.Low,
                         )
@@ -136,6 +138,22 @@ fun BlobBackground(colors: MediaColors, speedKmh: State<Int>, night: Boolean, ac
                 }
             },
     )
+}
+
+/**
+ * The glow's strength on waking: 0 while asleep (standby or the backlight off), fading in to 1 over 600 ms when the
+ * screen wakes, also after a process restart at ACC on, instead of popping (docs/MOTION.md "Colour"). Screenshot
+ * tests start awake. Read `.value` only while drawing.
+ */
+@Composable
+internal fun rememberWakeFade(active: Boolean): State<Float> {
+    val motion = LocalMotion.current
+    val testing = !LocalAnimate.current
+    val awake = rememberMotionAnimatable(if (testing && active) 1f else 0f)
+    LaunchedEffect(active, testing) {
+        if (active) awake.animateTo(1f, motion.colorSpec(WAKE_FADE_MS)) else awake.snapTo(0f)
+    }
+    return awake.asState()
 }
 
 private class Blob(val cx: Float, val cy: Float, val size: Float, val weight: Float)
@@ -147,6 +165,9 @@ private val BLOBS = listOf(
     Blob(cx = 380f, cy = 600f, size = 560f, weight = 0.45f),
 )
 private const val BLUR_PX = 140f
+
+/** The glow's fade-in on wake from standby (docs/MOTION.md "Colour"). */
+internal const val WAKE_FADE_MS = 600
 private const val MASK_PX = 64
 
 /** White radial alpha falloff, close to a 140 px gaussian blur of a soft disc. */
