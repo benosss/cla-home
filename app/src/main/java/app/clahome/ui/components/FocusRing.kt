@@ -35,6 +35,7 @@ import app.clahome.ui.motion.MotionMode
 import app.clahome.ui.motion.MotionPolicy
 import app.clahome.ui.motion.Springs
 import app.clahome.ui.motion.Thresholds
+import app.clahome.ui.motion.glideTo
 import app.clahome.ui.motion.rememberMotionAnimatable
 import app.clahome.ui.theme.LocalInk
 import kotlinx.coroutines.coroutineScope

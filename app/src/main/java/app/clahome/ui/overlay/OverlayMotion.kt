@@ -4,11 +4,8 @@ import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.AnimationVector
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Transition
-import androidx.compose.animation.core.TwoWayConverter
-import androidx.compose.animation.core.VectorizedFiniteAnimationSpec
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -21,12 +18,12 @@ import androidx.compose.ui.semantics.semantics
 import app.clahome.core.CallState
 import app.clahome.core.OverlayEvent
 import app.clahome.ui.motion.Distances
-import app.clahome.ui.motion.FRAME_NANOS
 import app.clahome.ui.motion.LocalMotion
 import app.clahome.ui.motion.MotionMode
 import app.clahome.ui.motion.MotionPolicy
 import app.clahome.ui.motion.SpringToken
 import app.clahome.ui.motion.Springs
+import app.clahome.ui.motion.leading
 import app.clahome.ui.motion.motionLayer
 import app.clahome.ui.theme.Tokens
 
@@ -188,36 +185,10 @@ internal fun overlayLayerValues(transition: Transition<EnterExitState>, move: Ov
 
 /**
  * An overlay element's alpha: in with the alert timing (legible within 150 ms, never overshooting), out on the exit
- * token. Both start one frame ahead ([leading]).
+ * token. Both start one frame ahead ([leading]; the alert fade already does).
  */
 internal fun MotionPolicy.overlayFade(arriving: Boolean): FiniteAnimationSpec<Float> =
-    leading(if (arriving) alertFade() else fade(Springs.Exit))
-
-/**
- * [spec], started one panel frame ahead (like the foundation's animateToLeading, for transition animations): the
- * first frame an animation draws already shows its first step instead of its start value. A Compose transition only
- * starts its clock on the frame after the one that composed the element, so without this an alert would sit at
- * alpha 0 for two frames and reach 0.9 too late for the 150 ms rule. A spring is memoryless, so starting from its
- * own one-frame-later value and velocity is the same curve a frame earlier; a retarget halfway does the same from
- * wherever the element is, so it never jumps. Snaps (tests, reduce motion's movement) stay snaps.
- */
-internal fun <T> leading(spec: FiniteAnimationSpec<T>): FiniteAnimationSpec<T> = LeadingSpec(spec)
-
-private data class LeadingSpec<T>(val spec: FiniteAnimationSpec<T>) : FiniteAnimationSpec<T> {
-    override fun <V : AnimationVector> vectorize(converter: TwoWayConverter<T, V>): VectorizedFiniteAnimationSpec<V> =
-        LeadingVectorizedSpec(spec.vectorize(converter))
-}
-
-private class LeadingVectorizedSpec<V : AnimationVector>(private val spec: VectorizedFiniteAnimationSpec<V>) : VectorizedFiniteAnimationSpec<V> {
-    override fun getValueFromNanos(playTimeNanos: Long, initialValue: V, targetValue: V, initialVelocity: V): V =
-        spec.getValueFromNanos(playTimeNanos + FRAME_NANOS, initialValue, targetValue, initialVelocity)
-
-    override fun getVelocityFromNanos(playTimeNanos: Long, initialValue: V, targetValue: V, initialVelocity: V): V =
-        spec.getVelocityFromNanos(playTimeNanos + FRAME_NANOS, initialValue, targetValue, initialVelocity)
-
-    override fun getDurationNanos(initialValue: V, targetValue: V, initialVelocity: V): Long =
-        (spec.getDurationNanos(initialValue, targetValue, initialVelocity) - FRAME_NANOS).coerceAtLeast(0L)
-}
+    if (arriving) alertFade() else leading(fade(Springs.Exit))
 
 private fun EnterExitState.pick(pre: Float, visible: Float, post: Float): Float = when (this) {
     EnterExitState.PreEnter -> pre

@@ -88,7 +88,8 @@ class ScreenshotTest {
     private fun render(page: Page) {
         fake.navigator.navigate(page)
         compose.setContent {
-            CompositionLocalProvider(LocalAnimate provides false, LocalWallClock provides { WALL_MS }) {
+            // A fixed version: the real one carries the commit count and sha, which would change Settings on every commit.
+            CompositionLocalProvider(LocalAnimate provides false, LocalWallClock provides { WALL_MS }, LocalVersionName provides GOLDEN_VERSION) {
                 UiModule.Root(fake)
             }
         }
@@ -485,5 +486,8 @@ class ScreenshotTest {
 
     private companion object {
         const val WALL_MS = 1_795_194_300_000L - 4_980_000L // Friday 20 November 2026, 15:42 London time
+
+        /** The version Settings shows in the goldens (the build's own changes with every commit). */
+        const val GOLDEN_VERSION = "0.1.0-00000000"
     }
 }

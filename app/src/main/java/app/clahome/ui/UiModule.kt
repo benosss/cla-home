@@ -33,6 +33,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -383,7 +384,7 @@ private fun PageContent(graph: AppServices, page: Page, now: State<Long>, drivin
             SettingsPage(
                 rows,
                 SettingsModel(
-                    health, graph.env.clock.nowMs(), waze, vis, handoff, car.canboxVersion, BuildConfig.VERSION_NAME,
+                    health, graph.env.clock.nowMs(), waze, vis, handoff, car.canboxVersion, LocalVersionName.current,
                     SendToCarModel(relay, publishUrl, lastRoute, ui.setupCodeRevealed, moving),
                     turn,
                     dataUsage,
@@ -444,6 +445,12 @@ private fun rememberWarnings(graph: AppServices): State<List<OverlayEvent.Warnin
     remember(graph) {
         graph.overlays.state.scan(emptyMap(), ::foldWarnings).map { it.values.toList() }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(emptyList())
+
+/**
+ * The app version Settings shows (BuildConfig's, which carries the git commit count and sha). The screenshot tests
+ * provide a fixed one, so the Settings goldens don't change with every commit.
+ */
+internal val LocalVersionName = staticCompositionLocalOf { BuildConfig.VERSION_NAME }
 
 private const val TAG = "ClaHomeUi"
 private const val APP_ICON_PX = 96

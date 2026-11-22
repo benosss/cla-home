@@ -25,9 +25,12 @@ import androidx.compose.ui.unit.offset
 import app.clahome.ui.STALE_ALPHA
 import app.clahome.ui.motion.LocalMotion
 import app.clahome.ui.motion.MotionMode
+import app.clahome.ui.motion.SWAP_POINT
 import app.clahome.ui.motion.Springs
 import app.clahome.ui.motion.animateToLeading
 import app.clahome.ui.motion.rememberMotionAnimatable
+import app.clahome.ui.motion.swapInAlpha
+import app.clahome.ui.motion.swapOutAlpha
 import app.clahome.ui.motion.iosVerticalScroll
 import app.clahome.ui.theme.px
 
@@ -92,8 +95,8 @@ internal fun Modifier.staleLayer(alpha: State<Float>): Modifier {
 /** The setup code's QR appears from this scale (docs/MOTION.md: small and quiet, 0.94 to 1.06). */
 internal const val REVEAL_FROM_SCALE = 0.96f
 
-/** Reveal progress at which the old content has faded out and the new one starts to fade in (a fade through). */
-internal const val REVEAL_SWAP = 0.35f
+/** Reveal progress at which the old content has faded out and the new one starts to fade in (a swap in place). */
+internal const val REVEAL_SWAP = SWAP_POINT
 
 /** Test hook: the setup code's reveal progress (0 = hidden, 1 = shown). Never read by the UI. */
 internal val RevealProgress = SemanticsPropertyKey<() -> Float>("RevealProgress")
@@ -117,10 +120,10 @@ internal fun rememberRevealProgress(shown: Boolean): Animatable<Float, Animation
 }
 
 /** The content being replaced: fully drawn at 0, gone by [REVEAL_SWAP], so it never double-exposes with the new. */
-internal fun revealOutAlpha(progress: Float): Float = (1f - progress / REVEAL_SWAP).coerceIn(0f, 1f)
+internal fun revealOutAlpha(progress: Float): Float = swapOutAlpha(progress)
 
 /** The revealed content: invisible until [REVEAL_SWAP], fully drawn at 1. */
-internal fun revealInAlpha(progress: Float): Float = ((progress - REVEAL_SWAP) / (1f - REVEAL_SWAP)).coerceIn(0f, 1f)
+internal fun revealInAlpha(progress: Float): Float = swapInAlpha(progress)
 
 /**
  * The revealed content's layer: it fades in and settles from [REVEAL_FROM_SCALE] (alpha only with reduce motion),

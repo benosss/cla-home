@@ -61,7 +61,7 @@ import app.clahome.core.WazeStrategy
 import app.clahome.ui.BindKnobFocus
 import app.clahome.ui.LocalKnobFocus
 import app.clahome.ui.components.ClaCard
-import app.clahome.ui.components.NextTurnChip
+import app.clahome.ui.components.NextTurnChipEnd
 import app.clahome.ui.components.ProgressBar
 import app.clahome.ui.components.QrCode
 import app.clahome.ui.components.focusRing
@@ -242,7 +242,7 @@ internal fun SettingsPage(rows: List<SettingsRow>, m: SettingsModel, a: Settings
             Column(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxWidth().height(88.px).padding(start = 8.px), verticalAlignment = Alignment.CenterVertically) {
                     BasicText("Settings", style = text(30, FontWeight.SemiBold), modifier = Modifier.weight(1f))
-                    m.nextTurn?.let { NextTurnChip(it, maxWidth = 380) }
+                    NextTurnChipEnd(m.nextTurn, maxWidth = 380)
                 }
                 Spacer(Modifier.height(8.px))
                 // iOS drag, fling and rubber band (docs/MOTION.md "Lists and grids").
@@ -719,7 +719,7 @@ internal fun SpotifyAccountPage(m: SpotifyAccountModel, a: SpotifyAccountActions
                     Icon(Icons.Spotify, 56, Tokens.SpotifyGreen)
                     Spacer(Modifier.width(20.px))
                     BasicText("Spotify account", style = text(34, FontWeight.SemiBold), modifier = Modifier.weight(1f))
-                    m.nextTurn?.let { NextTurnChip(it, maxWidth = 420) }
+                    NextTurnChipEnd(m.nextTurn, maxWidth = 420)
                 }
                 Spacer(Modifier.height(20.px))
                 val status = when {

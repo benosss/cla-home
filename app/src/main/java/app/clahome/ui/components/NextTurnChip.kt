@@ -1,11 +1,13 @@
 package app.clahome.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -158,6 +160,23 @@ fun NextTurnChipSlot(
             chip?.placeRelative(0, y - room)
             content.placeRelative(0, y)
         }
+    }
+}
+
+/**
+ * The next-turn chip at the end of a page's title row (Phone, Settings, Spotify account), where the turn can come and
+ * go (null = not navigating) and nothing else in the row moves. When a turn starts on a page already on screen the
+ * chip fades in from 0.96 (alert timing, so it reads at once); when it ends the chip fades out at 0.96 on the exit
+ * token, still showing the last turn. On a page that arrives with a turn, the chip simply comes with the page.
+ */
+@Composable
+fun RowScope.NextTurnChipEnd(turn: NextTurn?, maxWidth: Int) {
+    val motion = LocalMotion.current
+    val last = remember { arrayOfNulls<NextTurn>(1) }
+    val shownTurn = turn ?: last[0]
+    SideEffect { if (turn != null) last[0] = turn }
+    AnimatedVisibility(turn != null, enter = motion.scaleIn(from = CHIP_ARRIVAL_SCALE), exit = motion.scaleOut()) {
+        shownTurn?.let { NextTurnChip(it, maxWidth = maxWidth, appear = false) }
     }
 }
 

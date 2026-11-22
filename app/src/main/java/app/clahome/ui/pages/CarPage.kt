@@ -38,7 +38,7 @@ import app.clahome.ui.animatedStatusColor
 import app.clahome.ui.climateValue
 import app.clahome.ui.components.CarOutline
 import app.clahome.ui.components.ClaCard
-import app.clahome.ui.components.NextTurnChip
+import app.clahome.ui.components.NextTurnChipSlot
 import app.clahome.ui.components.focusRing
 import app.clahome.ui.components.tap
 import app.clahome.ui.motion.RollingText
@@ -87,33 +87,34 @@ internal fun CarPage(car: CarState, warnings: List<OverlayEvent.Warning>, nextTu
                     Spacer(Modifier.width(24.px))
                     // The status list: iOS drag, fling and rubber band (docs/MOTION.md "Lists and grids").
                     Column(Modifier.weight(1f).fillMaxHeight().iosList(rememberScrollState())) {
-                        if (nextTurn != null) {
-                            NextTurnChip(nextTurn, Modifier.fillMaxWidth(), maxWidth = 412)
-                            Spacer(Modifier.height(20.px))
-                        }
-                        statusLines(car, warnings).forEach { line ->
-                            // Keyed by the line, so a line whose level changes (an obstacle getting closer) turns
-                            // amber or red over 300 ms, and a new line arrives in its own colour.
-                            key(line.text) {
-                                Row(Modifier.padding(vertical = 6.px), verticalAlignment = Alignment.CenterVertically) {
-                                    TintIcon(if (line.attention == Attention.OK) Icons.Check else Icons.Alert, 28, animatedAttentionColor(line.attention))
-                                    Spacer(Modifier.width(12.px))
+                        // The chip and the status lines move as one block when a turn starts or ends.
+                        NextTurnChipSlot(nextTurn, chipModifier = Modifier.fillMaxWidth(), maxWidth = 412, gap = 20) {
+                            Column {
+                                statusLines(car, warnings).forEach { line ->
+                                    // Keyed by the line, so a line whose level changes (an obstacle getting closer) turns
+                                    // amber or red over 300 ms, and a new line arrives in its own colour.
+                                    key(line.text) {
+                                        Row(Modifier.padding(vertical = 6.px), verticalAlignment = Alignment.CenterVertically) {
+                                            TintIcon(if (line.attention == Attention.OK) Icons.Check else Icons.Alert, 28, animatedAttentionColor(line.attention))
+                                            Spacer(Modifier.width(12.px))
+                                            BasicText(
+                                                line.text,
+                                                style = text(24, color = if (line.attention == Attention.NONE) Tokens.Sub else LocalInk.current.primary),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                                val t = car.tpms
+                                if (car.tpmsSupported && t != null) {
+                                    Spacer(Modifier.height(12.px))
                                     BasicText(
-                                        line.text,
-                                        style = text(24, color = if (line.attention == Attention.NONE) Tokens.Sub else LocalInk.current.primary),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                        String.format(Locale.UK, "Tyres  FL %.1f · FR %.1f · RL %.1f · RR %.1f bar", t.frontLeft / 100f, t.frontRight / 100f, t.rearLeft / 100f, t.rearRight / 100f),
+                                        style = sub(22),
                                     )
                                 }
                             }
-                        }
-                        val t = car.tpms
-                        if (car.tpmsSupported && t != null) {
-                            Spacer(Modifier.height(12.px))
-                            BasicText(
-                                String.format(Locale.UK, "Tyres  FL %.1f · FR %.1f · RL %.1f · RR %.1f bar", t.frontLeft / 100f, t.frontRight / 100f, t.rearLeft / 100f, t.rearRight / 100f),
-                                style = sub(22),
-                            )
                         }
                     }
                 }

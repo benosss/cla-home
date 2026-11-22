@@ -48,7 +48,7 @@ import app.clahome.ui.LocalKnobFocus
 import app.clahome.ui.components.ClaCard
 import app.clahome.ui.components.IconTile
 import app.clahome.ui.components.ProgressBar
-import app.clahome.ui.components.NextTurnChip
+import app.clahome.ui.components.NextTurnChipSlot
 import app.clahome.ui.components.VisualizerBars
 import app.clahome.ui.components.visualizerEnergy
 import app.clahome.ui.components.focusRing
@@ -407,36 +407,37 @@ private fun UpNextCard(m: MediaModel, queue: List<QueueItem>, a: MediaActions, m
     // Scrolls the iOS way, like Sources; the viewport reaches into the padding so focus rings aren't clipped.
     ClaCard(modifier, padding = 28 - LIST_BLEED) {
         Column(Modifier.fillMaxSize().iosVerticalScroll(rememberScrollState()).padding(LIST_BLEED.px)) {
-            m.nextTurn?.let { turn ->
-                NextTurnChip(turn, Modifier.fillMaxWidth(), maxWidth = NEXT_W)
-                Spacer(Modifier.height(28.px))
-            }
-            BasicText("Up next", style = sub(22))
-            Spacer(Modifier.height(12.px))
-            if (queue.isEmpty()) {
-                Spacer(Modifier.height(4.px))
-                BasicText(upNextEmptyText(m.media), style = sub(22))
-            }
-            queue.forEachIndexed { i, item ->
-                // A tap plays it in the app (skipToQueueItem); an entry without a queue id can't be played.
-                Row(
-                    Modifier
-                        .tap(enabled = item.playable) { a.skipToQueueItem(item) }
-                        .focusRing(focus.isFocused(focusBase + i), 16)
-                        .fillMaxWidth()
-                        .height(88.px),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(Modifier.size(64.px).clip(RoundedCornerShape(12.px)).background(Color(0xFF1A1A1F)), contentAlignment = Alignment.Center) {
-                        val art = item.art
-                        if (art != null) Image(art, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alpha = if (m.night) 0.7f else 1f)
-                        else Icon(Icons.Music, 28, ink.silver.copy(alpha = 0.35f))
-                    }
-                    Spacer(Modifier.width(18.px))
-                    Column {
-                        BasicText(item.title, style = text(22, FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // The chip and Up next move as one block when a turn starts or ends (no jump, no overlap).
+            NextTurnChipSlot(m.nextTurn, chipModifier = Modifier.fillMaxWidth(), maxWidth = NEXT_W, gap = 28) {
+                Column {
+                    BasicText("Up next", style = sub(22))
+                    Spacer(Modifier.height(12.px))
+                    if (queue.isEmpty()) {
                         Spacer(Modifier.height(4.px))
-                        BasicText(item.artist.orEmpty(), style = sub(22), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        BasicText(upNextEmptyText(m.media), style = sub(22))
+                    }
+                    queue.forEachIndexed { i, item ->
+                        // A tap plays it in the app (skipToQueueItem); an entry without a queue id can't be played.
+                        Row(
+                            Modifier
+                                .tap(enabled = item.playable) { a.skipToQueueItem(item) }
+                                .focusRing(focus.isFocused(focusBase + i), 16)
+                                .fillMaxWidth()
+                                .height(88.px),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.size(64.px).clip(RoundedCornerShape(12.px)).background(Color(0xFF1A1A1F)), contentAlignment = Alignment.Center) {
+                                val art = item.art
+                                if (art != null) Image(art, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alpha = if (m.night) 0.7f else 1f)
+                                else Icon(Icons.Music, 28, ink.silver.copy(alpha = 0.35f))
+                            }
+                            Spacer(Modifier.width(18.px))
+                            Column {
+                                BasicText(item.title, style = text(22, FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Spacer(Modifier.height(4.px))
+                                BasicText(item.artist.orEmpty(), style = sub(22), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
                     }
                 }
             }

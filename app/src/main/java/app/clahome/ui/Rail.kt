@@ -36,12 +36,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import app.clahome.core.Page
 import app.clahome.ui.components.ClaCard
-import app.clahome.ui.components.glideTo
 import app.clahome.ui.components.tap
 import app.clahome.ui.motion.LocalMotion
 import app.clahome.ui.motion.MotionPolicy
 import app.clahome.ui.motion.Springs
 import app.clahome.ui.motion.Thresholds
+import app.clahome.ui.motion.glideTo
 import app.clahome.ui.motion.motionLayer
 import app.clahome.ui.motion.rememberMotionAnimatable
 import app.clahome.ui.theme.Icon

@@ -23,13 +23,12 @@ import app.clahome.core.StockStatus
 import app.clahome.media.ArtColors
 import app.clahome.ui.motion.GifWriter
 import app.clahome.ui.motion.MotionRecorder
+import app.clahome.ui.motion.SoftwareLayers
 import app.clahome.ui.theme.LocalAnimate
 import app.clahome.ui.theme.LocalWallClock
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertTrue
-import org.junit.After
 import org.junit.Assume.assumeTrue
-import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -55,19 +54,6 @@ internal class MediaMotionRecordingsTest(private val variant: MotionRecorder.Var
 
     @get:Rule
     val compose = createAndroidComposeRule<ComponentActivity>()
-
-    /**
-     * The recorder draws each frame in software, but on API 28 an explicit Compose GraphicsLayer (the shared
-     * artwork's layer, always there parked) is a RenderNode that only a hardware canvas can draw: it crashes the
-     * capture. So this test's layers use the View-based fallback Compose has for devices without RenderNode support,
-     * told to keep a Picture of its content as it does where a software canvas may draw it. Same pixels; both
-     * switches are put back afterwards so no other test sees them.
-     */
-    @Before
-    fun softwareLayers() = SoftwareLayers.set(true)
-
-    @After
-    fun restoreLayers() = SoftwareLayers.set(false)
 
     private val parkedOnly get() = assumeTrue("Same behaviour moving: recorded parked only", variant == MotionRecorder.Variant.PARKED)
 
@@ -242,42 +228,44 @@ internal class WallClockRecording(
 ) {
     fun record(moment: String, durationMs: Long): List<File> {
         assumeTrue("Recordings run only with -Pmotion.record=true", System.getProperty("motion.record") == "true")
-        TimeZone.setDefault(TimeZone.getTimeZone("Europe/London"))
-        Settings.System.putString(RuntimeEnvironment.getApplication().contentResolver, Settings.System.TIME_12_24, "24")
-        val fake = FakeServices(RuntimeEnvironment.getApplication())
-        fake.drivingState.value = variant.driving
-        fake.mediaState.value = MediaMotionRecordingsTest.ocean(fake)
-        fake.navigator.navigate(Page.HOME)
-        compose.mainClock.autoAdvance = false
-        val start = compose.mainClock.currentTime
-        val clock = compose.mainClock
-        compose.setContent {
-            CompositionLocalProvider(LocalAnimate provides true, LocalWallClock provides { wallAt(clock.currentTime - start) }) {
-                UiModule.Root(fake)
+        return SoftwareLayers.during {
+            TimeZone.setDefault(TimeZone.getTimeZone("Europe/London"))
+            Settings.System.putString(RuntimeEnvironment.getApplication().contentResolver, Settings.System.TIME_12_24, "24")
+            val fake = FakeServices(RuntimeEnvironment.getApplication())
+            fake.drivingState.value = variant.driving
+            fake.mediaState.value = MediaMotionRecordingsTest.ocean(fake)
+            fake.navigator.navigate(Page.HOME)
+            compose.mainClock.autoAdvance = false
+            val start = compose.mainClock.currentTime
+            val clock = compose.mainClock
+            compose.setContent {
+                CompositionLocalProvider(LocalAnimate provides true, LocalWallClock provides { wallAt(clock.currentTime - start) }) {
+                    UiModule.Root(fake)
+                }
             }
-        }
-        compose.mainClock.advanceTimeBy(MotionRecorder.SETTLE_MS)
-        val grid = (0..durationMs step MotionRecorder.FRAME_MS).toSortedSet()
-        val times = (grid + MotionRecorder.STRIP_MS.filter { it <= durationMs }).toSortedSet()
-        val gifFrames = mutableListOf<IntArray>()
-        val stripFrames = sortedMapOf<Long, Bitmap>()
-        var now = 0L
-        for (t in times) {
-            if (t > now) compose.mainClock.advanceTimeBy(t - now, ignoreFrameDuration = true)
-            now = t
-            if (t in grid || t in MotionRecorder.STRIP_MS) {
-                val frame = capture()
-                if (t in grid) gifFrames += pixels(scaled(frame, MotionRecorder.GIF_W, MotionRecorder.GIF_H))
-                if (t in MotionRecorder.STRIP_MS) stripFrames[t] = scaled(frame, MotionRecorder.STRIP_W, MotionRecorder.STRIP_H)
+            compose.mainClock.advanceTimeBy(MotionRecorder.SETTLE_MS)
+            val grid = (0..durationMs step MotionRecorder.FRAME_MS).toSortedSet()
+            val times = (grid + MotionRecorder.STRIP_MS.filter { it <= durationMs }).toSortedSet()
+            val gifFrames = mutableListOf<IntArray>()
+            val stripFrames = sortedMapOf<Long, Bitmap>()
+            var now = 0L
+            for (t in times) {
+                if (t > now) compose.mainClock.advanceTimeBy(t - now, ignoreFrameDuration = true)
+                now = t
+                if (t in grid || t in MotionRecorder.STRIP_MS) {
+                    val frame = capture()
+                    if (t in grid) gifFrames += pixels(scaled(frame, MotionRecorder.GIF_W, MotionRecorder.GIF_H))
+                    if (t in MotionRecorder.STRIP_MS) stripFrames[t] = scaled(frame, MotionRecorder.STRIP_W, MotionRecorder.STRIP_H)
+                }
             }
+            val out = File("build/outputs/motion").apply { mkdirs() }
+            val name = "${moment}_${variant.label}"
+            val gif = File(out, "$name.gif").also {
+                GifWriter.write(it, gifFrames, MotionRecorder.GIF_W, MotionRecorder.GIF_H, delaysCs = { i -> if (i % 3 == 2) 4 else 3 })
+            }
+            val strip = File(out, "${name}_strip.png").also { f -> FileOutputStream(f).use { strip(stripFrames).compress(Bitmap.CompressFormat.PNG, 100, it) } }
+            listOf(gif, strip)
         }
-        val out = File("build/outputs/motion").apply { mkdirs() }
-        val name = "${moment}_${variant.label}"
-        val gif = File(out, "$name.gif").also {
-            GifWriter.write(it, gifFrames, MotionRecorder.GIF_W, MotionRecorder.GIF_H, delaysCs = { i -> if (i % 3 == 2) 4 else 3 })
-        }
-        val strip = File(out, "${name}_strip.png").also { f -> FileOutputStream(f).use { strip(stripFrames).compress(Bitmap.CompressFormat.PNG, 100, it) } }
-        return listOf(gif, strip)
     }
 
     private fun capture(): Bitmap {
@@ -318,21 +306,4 @@ internal class WallClockRecording(
     }
 
     private fun pixels(b: Bitmap): IntArray = IntArray(b.width * b.height).also { b.getPixels(it, 0, b.width, 0, 0, b.width, b.height) }
-}
-
-/** Test-only switches inside Compose's GraphicsLayer factory (see [MediaMotionRecordingsTest.softwareLayers]). */
-internal object SoftwareLayers {
-    fun set(software: Boolean) {
-        Class.forName("androidx.compose.ui.graphics.AndroidGraphicsContext")
-            .getDeclaredMethod("access\$setRenderNodeCompatible\$cp", Boolean::class.javaPrimitiveType)
-            .apply { isAccessible = true }
-            .invoke(null, !software)
-        // A static final decided once from the SDK level, so it is written through Unsafe.
-        val field = Class.forName("androidx.compose.ui.graphics.layer.GraphicsViewLayer").getDeclaredField("mayRenderInSoftware")
-        val unsafeClass = Class.forName("sun.misc.Unsafe")
-        val unsafe = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
-        val base = unsafeClass.getMethod("staticFieldBase", java.lang.reflect.Field::class.java).invoke(unsafe, field)
-        val offset = unsafeClass.getMethod("staticFieldOffset", java.lang.reflect.Field::class.java).invoke(unsafe, field) as Long
-        unsafeClass.getMethod("putBoolean", Any::class.java, Long::class.javaPrimitiveType, Boolean::class.javaPrimitiveType).invoke(unsafe, base, offset, software)
-    }
 }

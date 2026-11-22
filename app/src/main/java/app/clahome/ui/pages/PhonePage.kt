@@ -38,12 +38,13 @@ import app.clahome.ui.BindKnobFocus
 import app.clahome.ui.Format
 import app.clahome.ui.LocalKnobFocus
 import app.clahome.ui.components.ClaCard
-import app.clahome.ui.components.NextTurnChip
+import app.clahome.ui.components.NextTurnChipEnd
 import app.clahome.ui.components.focusRing
 import app.clahome.ui.components.tap
 import app.clahome.ui.is24Hour
 import app.clahome.ui.motion.LocalMotion
 import app.clahome.ui.motion.Springs
+import app.clahome.ui.motion.swapInPlace
 import app.clahome.ui.theme.Icon
 import app.clahome.ui.theme.Icons
 import app.clahome.ui.theme.LocalInk
@@ -114,7 +115,7 @@ internal fun PhonePage(m: PhoneModel, a: PhoneActions) {
                         Spacer(Modifier.height(10.px))
                         BasicText(m.phoneName?.let { "Connected: $it" } ?: "No phone connected", style = sub(24), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    m.nextTurn?.let { NextTurnChip(it, maxWidth = 400) }
+                    NextTurnChipEnd(m.nextTurn, maxWidth = 400)
                 }
                 Spacer(Modifier.weight(1f))
                 // The call fades in where it lives and leaves with a slight shrink (exit token). Its own state changes
@@ -172,7 +173,8 @@ private fun phaseOf(call: CallState): Int = when (call) {
 /**
  * The call in progress: who, its state and its buttons. [live] is false while it leaves after the call ended (it then
  * still shows the last state, and its buttons no longer act). A change of state (ringing to on call) crossfades the
- * label and the buttons in place on the smooth token; the timer's seconds snap (docs/MOTION.md rule 9).
+ * label and the buttons in place on the smooth token as a swap (the old ones are gone before the new ones fade in, so
+ * Answer and Hang up never double-expose in the same spot); the timer's seconds snap (docs/MOTION.md rule 9).
  */
 @Composable
 private fun ActiveCall(call: CallState, nowMs: State<Long>, a: PhoneActions, live: Boolean) {
@@ -190,12 +192,12 @@ private fun ActiveCall(call: CallState, nowMs: State<Long>, a: PhoneActions, liv
         }
         Spacer(Modifier.width(24.px))
         Column(Modifier.weight(1f)) {
-            AnimatedContent(call, contentKey = ::phaseOf, transitionSpec = { motion.fadeThrough() }, label = "call-state") { c ->
+            AnimatedContent(call, contentKey = ::phaseOf, transitionSpec = { motion.swapInPlace() }, label = "call-state") { c ->
                 CallLabel(c, nowMs)
             }
             BasicText(name ?: number ?: "Unknown", style = text(40, FontWeight.Bold), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        AnimatedContent(call, contentKey = ::phaseOf, transitionSpec = { motion.fadeThrough() }, contentAlignment = Alignment.CenterEnd, label = "call-buttons") { c ->
+        AnimatedContent(call, contentKey = ::phaseOf, transitionSpec = { motion.swapInPlace() }, contentAlignment = Alignment.CenterEnd, label = "call-buttons") { c ->
             Row {
                 callButtons(c).forEachIndexed { i, b ->
                     if (i > 0) Spacer(Modifier.width(16.px))

@@ -9,8 +9,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
-import androidx.compose.animation.core.TargetBasedAnimation
-import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -228,11 +226,13 @@ data class MotionPolicy(val moving: Boolean, val reduceMotion: Boolean, val anim
 
     /**
      * Alerts (safety, warnings, the call card's backdrop): alpha reaches 0.9 within 150 ms, moving or parked, and
-     * never overshoots (docs/MOTION.md "Driving rules"). The press token, critically damped, gets there in 124 ms.
+     * never overshoots (docs/MOTION.md "Driving rules"). The press token, critically damped, gets there in 124 ms,
+     * counted from the first frame drawn after the trigger: the spec starts one frame ahead ([leading]), because a
+     * transition or an Animatable shows its start value on that frame. glideTo and animateToLeading take it as is.
      */
     fun alertFade(): FiniteAnimationSpec<Float> = when (mode) {
         MotionMode.NONE -> snap()
-        else -> spring(1f, Springs.Press.stiffness, Thresholds.ALPHA)
+        else -> leading(spring(1f, Springs.Press.stiffness, Thresholds.ALPHA))
     }
 
     /** Colour crossfade over [ms], ease-in-out (song colours: card tint 900, glow 1500). Tests snap it. */
@@ -273,12 +273,14 @@ data class MotionPolicy(val moving: Boolean, val reduceMotion: Boolean, val anim
     val sharedElements: Boolean get() = mode == MotionMode.FULL
 
     // ---- Ready-made transitions for AnimatedContent and AnimatedVisibility ----
+    // Every spec in them starts one frame ahead ([leading]): a Transition starts its clock only on the frame after the
+    // change, so without the lead the first frame after a page change, a banner or a track change would show nothing.
 
     /** Fade in on [token] (smooth by default). */
-    fun fadeIn(token: SpringToken = Springs.Smooth): EnterTransition = fadeInOf(fade(token))
+    fun fadeIn(token: SpringToken = Springs.Smooth): EnterTransition = fadeInOf(leading(fade(token)))
 
     /** Fade out on the exit token. */
-    fun fadeOut(token: SpringToken = Springs.Exit): ExitTransition = fadeOutOf(fade(token))
+    fun fadeOut(token: SpringToken = Springs.Exit): ExitTransition = fadeOutOf(leading(fade(token)))
 
     /**
      * Fade through: the new content fades in (smooth) while the old one fades out faster (exit). No size animation,
@@ -299,25 +301,25 @@ data class MotionPolicy(val moving: Boolean, val reduceMotion: Boolean, val anim
     fun slideFromTop(offscreenPx: Int, token: SpringToken = Springs.Snappy): EnterTransition {
         val travel = bannerTravelPx(offscreenPx)
         val fadeIn = fadeInOf(alertFade())
-        return if (travel == 0) fadeIn else slideInVertically(intOffset(token)) { -travel } + fadeIn
+        return if (travel == 0) fadeIn else slideInVertically(leading(intOffset(token))) { -travel } + fadeIn
     }
 
     /** Slides back up off the top edge (exit token), the reverse of [slideFromTop]. */
     fun slideToTop(offscreenPx: Int): ExitTransition {
         val travel = bannerTravelPx(offscreenPx)
-        return if (travel == 0) fadeOut() else slideOutVertically(intOffset(Springs.Exit)) { -travel } + fadeOut()
+        return if (travel == 0) fadeOut() else slideOutVertically(leading(intOffset(Springs.Exit))) { -travel } + fadeOut()
     }
 
     /** Slides in from the end (right) edge: [offscreenPx] is the distance to be fully off screen. */
     fun slideFromEnd(offscreenPx: Int, token: SpringToken = Springs.Snappy): EnterTransition {
         val travel = edgeTravelPx(offscreenPx)
-        return if (travel == 0) fadeIn(token) else slideInHorizontally(intOffset(token)) { travel } + fadeIn(token)
+        return if (travel == 0) fadeIn(token) else slideInHorizontally(leading(intOffset(token))) { travel } + fadeIn(token)
     }
 
     /** Slides back out to the end edge (exit token). */
     fun slideToEnd(offscreenPx: Int): ExitTransition {
         val travel = edgeTravelPx(offscreenPx)
-        return if (travel == 0) fadeOut() else slideOutHorizontally(intOffset(Springs.Exit)) { travel } + fadeOut()
+        return if (travel == 0) fadeOut() else slideOutHorizontally(leading(intOffset(Springs.Exit))) { travel } + fadeOut()
     }
 
     /**
@@ -331,12 +333,12 @@ data class MotionPolicy(val moving: Boolean, val reduceMotion: Boolean, val anim
     ): EnterTransition {
         val start = if (mode == MotionMode.MOVING && from > 1f) minOf(from, Distances.CALL_SCALE_MOVING) else from
         val fadeIn = fadeInOf(alertFade())
-        return if (mode == MotionMode.REDUCED || mode == MotionMode.NONE || start == 1f) fadeIn else scaleInOf(scale(token), start, origin) + fadeIn
+        return if (mode == MotionMode.REDUCED || mode == MotionMode.NONE || start == 1f) fadeIn else scaleInOf(leading(scale(token)), start, origin) + fadeIn
     }
 
     /** Fades out with a slight shrink (0.96) on the exit token: a call that ended, an alert dismissed. */
     fun scaleOut(to: Float = Distances.EXIT_SCALE, origin: TransformOrigin = TransformOrigin.Center): ExitTransition =
-        if (mode == MotionMode.REDUCED || mode == MotionMode.NONE) fadeOut() else scaleOutOf(scale(Springs.Exit), to, origin) + fadeOut()
+        if (mode == MotionMode.REDUCED || mode == MotionMode.NONE) fadeOut() else scaleOutOf(leading(scale(Springs.Exit)), to, origin) + fadeOut()
 
     /**
      * A page change along the rail. [direction] > 0 = going down the rail (the new page rises), < 0 = going up (it
@@ -349,8 +351,8 @@ data class MotionPolicy(val moving: Boolean, val reduceMotion: Boolean, val anim
         val sign = if (direction > 0) 1 else -1
         val exitShift = shift / 2
         return ContentTransform(
-            slideInVertically(intOffset(Springs.Smooth)) { sign * shift } + fadeIn(),
-            slideOutVertically(intOffset(Springs.Exit)) { -sign * exitShift } + fadeOut(),
+            slideInVertically(leading(intOffset(Springs.Smooth))) { sign * shift } + fadeIn(),
+            slideOutVertically(leading(intOffset(Springs.Exit))) { -sign * exitShift } + fadeOut(),
             sizeTransform = null,
         )
     }
@@ -363,8 +365,8 @@ data class MotionPolicy(val moving: Boolean, val reduceMotion: Boolean, val anim
         if (mode != MotionMode.FULL || direction == 0) return fadeThrough()
         val sign = if (direction > 0) 1 else -1
         return ContentTransform(
-            slideInHorizontally(intOffset(Springs.Smooth)) { sign * Distances.PUSH_PX } + fadeIn(),
-            slideOutHorizontally(intOffset(Springs.Exit)) { -sign * Distances.PUSH_PX / 3 } + fadeOut(),
+            slideInHorizontally(leading(intOffset(Springs.Smooth))) { sign * Distances.PUSH_PX } + fadeIn(),
+            slideOutHorizontally(leading(intOffset(Springs.Exit))) { -sign * Distances.PUSH_PX / 3 } + fadeOut(),
             sizeTransform = null,
         )
     }
@@ -448,22 +450,6 @@ suspend fun Animatable<Float, AnimationVector1D>.springTo(target: Float, token: 
 /** Fades (or drives a 0..1 progress) to [target] on [token] under [motion]: a short crossfade with reduce motion. */
 suspend fun Animatable<Float, AnimationVector1D>.fadeTo(target: Float, token: SpringToken, motion: MotionPolicy) {
     animateTo(target, motion.fade(token))
-}
-
-/**
- * Animates to [target] with [spec], started one frame ahead: the frame drawn right after the trigger already shows
- * the spring's first step instead of its start value, so a press reads within one frame (L2). The spring is
- * memoryless, so starting from its own one-frame-later value and velocity is the same curve, a frame earlier.
- */
-suspend fun Animatable<Float, AnimationVector1D>.animateToLeading(target: Float, spec: FiniteAnimationSpec<Float>) {
-    val curve = TargetBasedAnimation(spec, Float.VectorConverter, value, target, velocity)
-    if (curve.durationNanos <= FRAME_NANOS) {
-        snapTo(target)
-        return
-    }
-    val v = curve.getVelocityVectorFromNanos(FRAME_NANOS).value
-    snapTo(curve.getValueFromNanos(FRAME_NANOS))
-    animateTo(target, spec, initialVelocity = v)
 }
 
 /** The unit's panel refresh rate (measured on the car, docs/PERFORMANCE.md): 47.35 Hz, not 60. */

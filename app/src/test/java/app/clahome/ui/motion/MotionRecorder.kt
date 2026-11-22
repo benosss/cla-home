@@ -68,45 +68,47 @@ internal class MotionRecorder(private val compose: AndroidComposeTestRule<*, Com
      */
     fun record(moment: String, page: Page = Page.HOME, durationMs: Long = 700, setup: (FakeServices) -> Unit = {}, trigger: Script.() -> Unit): List<File> {
         assumeTrue("Recordings run only with -Pmotion.record=true", System.getProperty("motion.record") == "true")
-        TimeZone.setDefault(TimeZone.getTimeZone("Europe/London"))
-        Settings.System.putString(RuntimeEnvironment.getApplication().contentResolver, Settings.System.TIME_12_24, "24")
-        fake.drivingState.value = variant.driving
-        setup(fake)
-        fake.navigator.navigate(page)
-        compose.mainClock.autoAdvance = false
-        compose.setContent {
-            CompositionLocalProvider(LocalAnimate provides true, LocalWallClock provides { WALL_MS }) {
-                UiModule.Root(fake)
+        return SoftwareLayers.during {
+            TimeZone.setDefault(TimeZone.getTimeZone("Europe/London"))
+            Settings.System.putString(RuntimeEnvironment.getApplication().contentResolver, Settings.System.TIME_12_24, "24")
+            fake.drivingState.value = variant.driving
+            setup(fake)
+            fake.navigator.navigate(page)
+            compose.mainClock.autoAdvance = false
+            compose.setContent {
+                CompositionLocalProvider(LocalAnimate provides true, LocalWallClock provides { WALL_MS }) {
+                    UiModule.Root(fake)
+                }
             }
-        }
-        // Settle: first composition, page fade, the colour crossfades.
-        compose.mainClock.advanceTimeBy(SETTLE_MS)
+            // Settle: first composition, page fade, the colour crossfades.
+            compose.mainClock.advanceTimeBy(SETTLE_MS)
 
-        val script = Script(this).apply(trigger)
-        val grid = (0..durationMs step FRAME_MS).toSortedSet()
-        val times = (grid + STRIP_MS.filter { it <= durationMs } + script.steps.keys.filter { it <= durationMs }).toSortedSet()
-        val gifFrames = mutableListOf<IntArray>()
-        val stripFrames = sortedMapOf<Long, Bitmap>()
-        var now = 0L
-        for (t in times) {
-            if (t > now) compose.mainClock.advanceTimeBy(t - now, ignoreFrameDuration = true)
-            now = t
-            val needGif = t in grid
-            val needStrip = t in STRIP_MS
-            if (needGif || needStrip) {
-                val frame = capture()
-                if (needGif) gifFrames += pixels(scaled(frame, GIF_W, GIF_H))
-                if (needStrip) stripFrames[t] = scaled(frame, STRIP_W, STRIP_H)
+            val script = Script(this).apply(trigger)
+            val grid = (0..durationMs step FRAME_MS).toSortedSet()
+            val times = (grid + STRIP_MS.filter { it <= durationMs } + script.steps.keys.filter { it <= durationMs }).toSortedSet()
+            val gifFrames = mutableListOf<IntArray>()
+            val stripFrames = sortedMapOf<Long, Bitmap>()
+            var now = 0L
+            for (t in times) {
+                if (t > now) compose.mainClock.advanceTimeBy(t - now, ignoreFrameDuration = true)
+                now = t
+                val needGif = t in grid
+                val needStrip = t in STRIP_MS
+                if (needGif || needStrip) {
+                    val frame = capture()
+                    if (needGif) gifFrames += pixels(scaled(frame, GIF_W, GIF_H))
+                    if (needStrip) stripFrames[t] = scaled(frame, STRIP_W, STRIP_H)
+                }
+                script.steps[t]?.forEach { it() }
             }
-            script.steps[t]?.forEach { it() }
-        }
 
-        out.mkdirs()
-        val name = "${moment}_${variant.label}"
-        // 30 fps: delays of 3, 3, 4 hundredths, exactly 10 frames per 330 ms. Loops forever.
-        val gif = File(out, "$name.gif").also { GifWriter.write(it, gifFrames, GIF_W, GIF_H, delaysCs = { i -> if (i % 3 == 2) 4 else 3 }) }
-        val strip = File(out, "${name}_strip.png").also { f -> FileOutputStream(f).use { strip(stripFrames).compress(Bitmap.CompressFormat.PNG, 100, it) } }
-        return listOf(gif, strip)
+            out.mkdirs()
+            val name = "${moment}_${variant.label}"
+            // 30 fps: delays of 3, 3, 4 hundredths, exactly 10 frames per 330 ms. Loops forever.
+            val gif = File(out, "$name.gif").also { GifWriter.write(it, gifFrames, GIF_W, GIF_H, delaysCs = { i -> if (i % 3 == 2) 4 else 3 }) }
+            val strip = File(out, "${name}_strip.png").also { f -> FileOutputStream(f).use { strip(stripFrames).compress(Bitmap.CompressFormat.PNG, 100, it) } }
+            listOf(gif, strip)
+        }
     }
 
     /** The on-screen play/pause button (the 92 px metal circle). */

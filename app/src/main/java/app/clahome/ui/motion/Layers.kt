@@ -33,6 +33,12 @@ fun motionAlpha(target: Float, token: SpringToken, label: String): State<Float> 
 /**
  * A graphics layer whose alpha, scale and translation are read in the draw phase. Defaults leave the element as it
  * is. Never put this on the Waze panel or anything that contains it (MotionRulesTest).
+ *
+ * An element that both fades and moves (or scales) gets its fade in a layer of its own inside the moving one. A
+ * software canvas (the recordings, drawn from the paused test clock) fades a layer through a buffer the size of the
+ * layer's untransformed bounds, which would cut off an element that is moving and fading at once; nested, the buffer
+ * moves with the element. The car's hardware renderer draws the same pixels either way, and an element that only
+ * fades or only moves keeps a single layer.
  */
 fun Modifier.motionLayer(
     alpha: () -> Float = ONE,
@@ -40,14 +46,18 @@ fun Modifier.motionLayer(
     translationX: () -> Float = ZERO,
     translationY: () -> Float = ZERO,
     origin: TransformOrigin = TransformOrigin.Center,
-): Modifier = graphicsLayer {
-    this.alpha = alpha()
-    val s = scale()
-    scaleX = s
-    scaleY = s
-    this.translationX = translationX()
-    this.translationY = translationY()
-    transformOrigin = origin
+): Modifier {
+    val transforms = scale !== ONE || translationX !== ZERO || translationY !== ZERO
+    val fades = alpha !== ONE
+    val moved = if (!transforms) this else graphicsLayer {
+        val s = scale()
+        scaleX = s
+        scaleY = s
+        this.translationX = translationX()
+        this.translationY = translationY()
+        transformOrigin = origin
+    }
+    return if (!fades) moved else moved.graphicsLayer { this.alpha = alpha() }
 }
 
 private val ONE: () -> Float = { 1f }

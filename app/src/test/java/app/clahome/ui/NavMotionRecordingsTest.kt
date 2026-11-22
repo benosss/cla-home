@@ -34,6 +34,7 @@ import app.clahome.ui.motion.MotionRecorder.Companion.STRIP_H
 import app.clahome.ui.motion.MotionRecorder.Companion.STRIP_MS
 import app.clahome.ui.motion.MotionRecorder.Companion.STRIP_W
 import app.clahome.ui.motion.MotionRecorder.Companion.WALL_MS
+import app.clahome.ui.motion.SoftwareLayers
 import app.clahome.ui.theme.LocalAnimate
 import app.clahome.ui.theme.LocalWallClock
 import org.junit.Assert.assertTrue
@@ -210,65 +211,67 @@ internal class NavRecorder(private val compose: AndroidComposeTestRule<*, Compon
         trigger: Script.() -> Unit,
     ): List<File> {
         assumeTrue("Recordings run only with -Pmotion.record=true", System.getProperty("motion.record") == "true")
-        TimeZone.setDefault(TimeZone.getTimeZone("Europe/London"))
-        Settings.System.putString(RuntimeEnvironment.getApplication().contentResolver, Settings.System.TIME_12_24, "24")
-        fake.drivingState.value = variant.driving
-        fake.mediaState.value = oceanStatic()
-        setup()
-        fake.navigator.navigate(page)
-        compose.mainClock.autoAdvance = false
-        compose.setContent {
-            CompositionLocalProvider(
-                LocalAnimate provides true,
-                LocalWallClock provides { WALL_MS },
-                LocalLifecycleOwner provides owner,
-                LocalBootGate provides bootGate,
-            ) {
-                UiModule.Root(fake)
-            }
-        }
-        val script = Script().apply(trigger)
-        if (!fromFirstFrame) {
-            compose.mainClock.advanceTimeBy(SETTLE_MS)
-            knobBeforeSettle.forEach { fake.uiActions.tryEmit(it) }
-            if (knobBeforeSettle.isNotEmpty()) compose.mainClock.advanceTimeBy(SETTLE_MS)
-            script.prepares.forEach { it() }
-            compose.mainClock.advanceTimeBy(FRAME_MS)
-        }
-        script.befores.forEach { it() }
-
-        val grid = (0..durationMs step FRAME_MS).toSortedSet()
-        val times = (grid + STRIP_MS.filter { it <= durationMs } + script.steps.keys.filter { it <= durationMs }).toSortedSet()
-        val gifFrames = mutableListOf<IntArray>()
-        val stripFrames = sortedMapOf<Long, Bitmap>()
-        val zoomFrames = sortedMapOf<Long, Bitmap>()
-        var now = 0L
-        for (t in times) {
-            if (t > now) compose.mainClock.advanceTimeBy(t - now, ignoreFrameDuration = true)
-            now = t
-            val needGif = t in grid
-            val needStrip = t in STRIP_MS
-            if (needGif || needStrip) {
-                val frame = capture()
-                if (needGif) gifFrames += pixels(scaled(frame, GIF_W, GIF_H))
-                if (needStrip) {
-                    stripFrames[t] = scaled(frame, STRIP_W, STRIP_H)
-                    if (zoom != null) zoomFrames[t] = crop(frame, zoom)
+        return SoftwareLayers.during {
+            TimeZone.setDefault(TimeZone.getTimeZone("Europe/London"))
+            Settings.System.putString(RuntimeEnvironment.getApplication().contentResolver, Settings.System.TIME_12_24, "24")
+            fake.drivingState.value = variant.driving
+            fake.mediaState.value = oceanStatic()
+            setup()
+            fake.navigator.navigate(page)
+            compose.mainClock.autoAdvance = false
+            compose.setContent {
+                CompositionLocalProvider(
+                    LocalAnimate provides true,
+                    LocalWallClock provides { WALL_MS },
+                    LocalLifecycleOwner provides owner,
+                    LocalBootGate provides bootGate,
+                ) {
+                    UiModule.Root(fake)
                 }
             }
-            script.steps[t]?.forEach { it() }
-        }
+            val script = Script().apply(trigger)
+            if (!fromFirstFrame) {
+                compose.mainClock.advanceTimeBy(SETTLE_MS)
+                knobBeforeSettle.forEach { fake.uiActions.tryEmit(it) }
+                if (knobBeforeSettle.isNotEmpty()) compose.mainClock.advanceTimeBy(SETTLE_MS)
+                script.prepares.forEach { it() }
+                compose.mainClock.advanceTimeBy(FRAME_MS)
+            }
+            script.befores.forEach { it() }
 
-        out.mkdirs()
-        val name = "${moment}_${variant.label}"
-        val gif = File(out, "$name.gif").also { GifWriter.write(it, gifFrames, GIF_W, GIF_H, delaysCs = { i -> if (i % 3 == 2) 4 else 3 }) }
-        val strip = File(out, "${name}_strip.png").also { write(it, strip(stripFrames, STRIP_W, STRIP_H)) }
-        val zoomed = if (zoomFrames.isEmpty()) emptyList() else {
-            val first = zoomFrames.values.first()
-            val columns = if (first.width > first.height) 4 else STRIP_MS.size
-            listOf(File(out, "${name}_zoom_strip.png").also { write(it, strip(zoomFrames, first.width, first.height, columns)) })
+            val grid = (0..durationMs step FRAME_MS).toSortedSet()
+            val times = (grid + STRIP_MS.filter { it <= durationMs } + script.steps.keys.filter { it <= durationMs }).toSortedSet()
+            val gifFrames = mutableListOf<IntArray>()
+            val stripFrames = sortedMapOf<Long, Bitmap>()
+            val zoomFrames = sortedMapOf<Long, Bitmap>()
+            var now = 0L
+            for (t in times) {
+                if (t > now) compose.mainClock.advanceTimeBy(t - now, ignoreFrameDuration = true)
+                now = t
+                val needGif = t in grid
+                val needStrip = t in STRIP_MS
+                if (needGif || needStrip) {
+                    val frame = capture()
+                    if (needGif) gifFrames += pixels(scaled(frame, GIF_W, GIF_H))
+                    if (needStrip) {
+                        stripFrames[t] = scaled(frame, STRIP_W, STRIP_H)
+                        if (zoom != null) zoomFrames[t] = crop(frame, zoom)
+                    }
+                }
+                script.steps[t]?.forEach { it() }
+            }
+
+            out.mkdirs()
+            val name = "${moment}_${variant.label}"
+            val gif = File(out, "$name.gif").also { GifWriter.write(it, gifFrames, GIF_W, GIF_H, delaysCs = { i -> if (i % 3 == 2) 4 else 3 }) }
+            val strip = File(out, "${name}_strip.png").also { write(it, strip(stripFrames, STRIP_W, STRIP_H)) }
+            val zoomed = if (zoomFrames.isEmpty()) emptyList() else {
+                val first = zoomFrames.values.first()
+                val columns = if (first.width > first.height) 4 else STRIP_MS.size
+                listOf(File(out, "${name}_zoom_strip.png").also { write(it, strip(zoomFrames, first.width, first.height, columns)) })
+            }
+            listOf(gif, strip) + zoomed
         }
-        return listOf(gif, strip) + zoomed
     }
 
     private fun oceanStatic() = Samples.media.copy(
