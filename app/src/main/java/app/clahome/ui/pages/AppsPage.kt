@@ -1,6 +1,10 @@
 package app.clahome.ui.pages
 
+import android.app.ActivityOptions
+import android.os.Bundle
+import android.view.View
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -20,12 +24,19 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -37,6 +48,10 @@ import app.clahome.ui.components.ClaCard
 import app.clahome.ui.components.focusRing
 import app.clahome.ui.components.maneuverIcon
 import app.clahome.ui.components.tap
+import app.clahome.ui.motion.LocalMotion
+import app.clahome.ui.motion.Springs
+import app.clahome.ui.motion.rememberIosFlingBehavior
+import app.clahome.ui.motion.rubberBand
 import app.clahome.ui.theme.Icon
 import app.clahome.ui.theme.Icons
 import app.clahome.ui.theme.LocalInk
@@ -44,6 +59,7 @@ import app.clahome.ui.theme.Tokens
 import app.clahome.ui.theme.px
 import app.clahome.ui.theme.sub
 import app.clahome.ui.theme.text
+import kotlin.math.roundToInt
 
 internal class AppTile(
     val label: String,
@@ -61,8 +77,37 @@ internal class AppTile(
     val nextTurn: NextTurn? = null,
     /** A short live status under the label while the tile is available, e.g. "Starting CarPlay…". */
     val status: String? = null,
+    /**
+     * For a tile that starts another app's activity: starts it with these ActivityOptions (null = none), so the app
+     * window zooms up from the tile (docs/MOTION.md "Launch an app"). Tiles without it just run [onClick].
+     */
+    val onLaunch: ((Bundle?) -> Unit)? = null,
     val onClick: () -> Unit,
 )
+
+/** An Apps tile that starts an activity through [launch], zooming up from the tile when it can. */
+internal fun launchTile(
+    label: String,
+    icon: ImageVector?,
+    fullScreen: Boolean,
+    available: Boolean = true,
+    hint: String? = null,
+    image: ImageBitmap? = null,
+    launch: (Bundle?) -> Unit,
+) = AppTile(label, icon, fullScreen, available, hint, image, onLaunch = launch) { launch(null) }
+
+/**
+ * The system's zoom-up for an app launched from a tile at [bounds] (px, in [view]'s coordinates; for Compose
+ * content, `boundsInRoot` with the root view): ActivityOptions.makeScaleUpAnimation, as a bundle for startActivity.
+ */
+internal fun scaleUpOptions(view: View, bounds: Rect): Bundle =
+    ActivityOptions.makeScaleUpAnimation(
+        view,
+        bounds.left.roundToInt(),
+        bounds.top.roundToInt(),
+        bounds.width.roundToInt().coerceAtLeast(1),
+        bounds.height.roundToInt().coerceAtLeast(1),
+    ).toBundle()
 
 internal const val APPS_COLUMNS = 4
 
@@ -110,11 +155,23 @@ internal fun AppTile.enabled(moving: Boolean) = available && !(moving && fullScr
 @Composable
 internal fun AppsPage(all: List<AppTile>, moving: Boolean) {
     val focus = LocalKnobFocus.current
+    val motion = LocalMotion.current
+    val view = LocalView.current
     val tiles = if (moving) cappedWhileMoving(all) else all
-    BindKnobFocus(tiles.size, columns = APPS_COLUMNS) { i -> tiles[i].takeIf { it.enabled(moving) }?.onClick?.invoke() }
+    val keys = tileKeys(tiles)
+    // Where each tile on screen is (unscaled), for the launch zoom: by grid key, kept while the tile is composed.
+    val origins = remember { HashMap<String, LayoutCoordinates>() }
+    val open = { i: Int ->
+        val t = tiles[i]
+        val launch = t.onLaunch
+        if (launch == null) t.onClick() else launch(origins[keys[i]]?.takeIf { it.isAttached }?.let { scaleUpOptions(view, it.boundsInRoot()) })
+    }
+    BindKnobFocus(tiles.size, columns = APPS_COLUMNS) { i -> if (tiles[i].enabled(moving)) open(i) }
     val tileH = appTileHeight(tiles.size)
     val grid = rememberLazyGridState()
-    // Keep the knob's selection on screen.
+    // Every row is as tall, so a scroll distance is exact even to rows that aren't laid out yet.
+    val stride = (tileH + Tokens.GAP).toFloat() // `px` is physical px
+    // Keep the knob's selection on screen, gliding there on the snappy token.
     val focused = focus.index
     LaunchedEffect(focused) {
         if (focused < 0) return@LaunchedEffect
@@ -122,36 +179,52 @@ internal fun AppsPage(all: List<AppTile>, moving: Boolean) {
         val first = visible.firstOrNull()?.index ?: 0
         val last = visible.lastOrNull { it.offset.y + it.size.height <= grid.layoutInfo.viewportEndOffset }?.index ?: first
         val row = focused / APPS_COLUMNS
-        when {
+        val topRow = when {
             // Scrolling up: the focused row becomes the top row. Down: it becomes the bottom of three.
-            focused < first -> grid.animateScrollToItem(row * APPS_COLUMNS)
-            focused > last -> grid.animateScrollToItem((row - 2).coerceAtLeast(0) * APPS_COLUMNS)
+            focused < first -> row
+            focused > last -> (row - 2).coerceAtLeast(0)
+            else -> return@LaunchedEffect
         }
+        val now = grid.firstVisibleItemIndex / APPS_COLUMNS * stride + grid.firstVisibleItemScrollOffset
+        grid.animateScrollBy(topRow * stride - now, motion.offset(Springs.Snappy))
     }
     val w = Tokens.CONTENT_W
     // The grid is 6 px larger on every side, with 6 px content padding, so knob focus rings aren't clipped.
     // In a Box: the page root gets tight full-screen constraints, which would override the grid's size.
     Box(Modifier.fillMaxSize()) {
+        // iOS scrolling (docs/MOTION.md "Lists and grids"): 1:1 drag, iOS deceleration, rubber-band edges.
         LazyVerticalGrid(
             columns = GridCells.Fixed(APPS_COLUMNS),
             state = grid,
-            modifier = Modifier.offset((Tokens.CONTENT_X - RING).px, (Tokens.PAD - RING).px).size((w + 2 * RING).px, (Tokens.USABLE_H + 2 * RING).px),
+            modifier = Modifier
+                .offset((Tokens.CONTENT_X - RING).px, (Tokens.PAD - RING).px)
+                .size((w + 2 * RING).px, (Tokens.USABLE_H + 2 * RING).px)
+                .rubberBand(),
             contentPadding = PaddingValues(RING.px),
             horizontalArrangement = Arrangement.spacedBy(Tokens.GAP.px),
             verticalArrangement = Arrangement.spacedBy(Tokens.GAP.px),
+            flingBehavior = rememberIosFlingBehavior(),
         ) {
-            val keys = tileKeys(tiles)
             itemsIndexed(tiles, key = { i, _ -> keys[i] }) { i, t ->
-                Tile(t, t.enabled(moving), locked = moving && t.fullScreen && t.available, focused = focus.isFocused(i), Modifier.fillMaxWidth().height(tileH.px))
+                val key = keys[i]
+                DisposableEffect(key) { onDispose { origins.remove(key) } }
+                Tile(
+                    t,
+                    t.enabled(moving),
+                    locked = moving && t.fullScreen && t.available,
+                    focused = focus.isFocused(i),
+                    Modifier.fillMaxWidth().height(tileH.px).onPlaced { origins[key] = it },
+                    onClick = { open(i) },
+                )
             }
         }
     }
 }
 
 @Composable
-private fun Tile(t: AppTile, enabled: Boolean, locked: Boolean, focused: Boolean, modifier: Modifier) {
+private fun Tile(t: AppTile, enabled: Boolean, locked: Boolean, focused: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val ink = LocalInk.current
-    Box(modifier.tap(enabled, onClick = t.onClick).focusRing(focused, 28)) {
+    Box(modifier.tap(enabled, onClick = onClick).focusRing(focused, 28)) {
         ClaCard(Modifier.fillMaxSize(), padding = 20) {
             Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                 val alpha = if (enabled) 1f else 0.35f
