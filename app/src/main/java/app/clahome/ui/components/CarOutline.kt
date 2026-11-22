@@ -24,13 +24,20 @@ import app.clahome.ui.theme.Tokens
  * Top-down car, front at the top, drawn as a car rather than a rounded rectangle: four wheels standing proud of
  * the body, wing mirrors, a tapered nose and tail, bonnet, windscreen, roof, rear window and boot lid.
  *
- * Open panels light up red: the bonnet and boot lid fill red, and an open door swings out from its front
- * hinge. RHD: the front RIGHT door is the driver's (REQUIREMENTS B3). [radar], when given, draws the
+ * Open panels light up in [openColor] (red by default; amber on the Home car card): the bonnet and boot lid fill,
+ * and an open door swings out from its front hinge. RHD: the front RIGHT door is the driver's (REQUIREMENTS B3). [radar], when given, draws the
  * parking-sensor arcs in front of and behind the car (B16); they extend outside the composable's bounds,
  * so leave about 40 px of room above and below on the Car page.
  */
 @Composable
-fun CarOutline(doors: Doors, width: Dp, height: Dp, modifier: Modifier = Modifier, radar: Radar? = null) {
+fun CarOutline(
+    doors: Doors,
+    width: Dp,
+    height: Dp,
+    modifier: Modifier = Modifier,
+    radar: Radar? = null,
+    openColor: Color = Tokens.Critical,
+) {
     val ink = LocalInk.current
     val silver = ink.silver
     Box(
@@ -99,7 +106,7 @@ fun CarOutline(doors: Doors, width: Dp, height: Dp, modifier: Modifier = Modifie
             val faint = silver.copy(alpha = 0.32f)
             val glass = silver.copy(alpha = 0.30f)
             val wheel = silver.copy(alpha = 0.55f)
-            val red = Tokens.Critical
+            val red = openColor
             // Doors: front 0.33-0.53, rear 0.53-0.70 of the length.
             val doorSpans = floatArrayOf(0.33f, 0.53f, 0.70f)
 
@@ -114,7 +121,7 @@ fun CarOutline(doors: Doors, width: Dp, height: Dp, modifier: Modifier = Modifie
                 }
                 for (m in mirrors) drawPath(m, line)
                 drawPath(body, bodyFill)
-                // Bonnet and boot lid: red when open, otherwise just their shut lines and creases.
+                // Bonnet and boot lid: filled when open, otherwise just their shut lines and creases.
                 if (doors.bonnet) {
                     drawPath(bonnet, red.copy(alpha = 0.9f))
                 } else {
@@ -136,7 +143,7 @@ fun CarOutline(doors: Doors, width: Dp, height: Dp, modifier: Modifier = Modifie
                 drawLine(faint, p(0.12f, 0.958f), p(0.27f, 0.978f), s * 1.6f, StrokeCap.Round)
                 drawLine(faint, p(0.88f, 0.958f), p(0.73f, 0.978f), s * 1.6f, StrokeCap.Round)
                 drawPath(body, line, style = outline)
-                // Door seams on both sides; open doors swing out red from their front hinge.
+                // Door seams on both sides; open doors swing out from their front hinge.
                 drawDoor(left = true, doorSpans[0], doorSpans[1], doors.frontLeft, w, h, s, faint, red)
                 drawDoor(left = false, doorSpans[0], doorSpans[1], doors.frontRight, w, h, s, faint, red)
                 drawDoor(left = true, doorSpans[1], doorSpans[2], doors.rearLeft, w, h, s, faint, red)

@@ -355,6 +355,6 @@ private fun lineIcon(name: String, vararg paths: String): ImageVector {
     return b.build()
 }
 
-private val Wifi = lineIcon("wifi", "M12 20h.01", "M2 8.82a15 15 0 0 1 20 0", "M5 12.86a10 10 0 0 1 14 0", "M8.5 16.43a5 5 0 0 1 7 0")
-private val MobileData = lineIcon("mobile-data", "m3 16 4 4 4-4", "M7 20V4", "m21 8-4-4-4 4", "M17 4v16")
+internal val Wifi = lineIcon("wifi", "M12 20h.01", "M2 8.82a15 15 0 0 1 20 0", "M5 12.86a10 10 0 0 1 14 0", "M8.5 16.43a5 5 0 0 1 7 0")
+internal val MobileData = lineIcon("mobile-data", "m3 16 4 4 4-4", "M7 20V4", "m21 8-4-4-4 4", "M17 4v16")
 private val ChevronRight = lineIcon("chevron-right", "m9 18 6-6-6-6")

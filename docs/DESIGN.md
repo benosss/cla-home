@@ -18,7 +18,7 @@ The approved mocks live in the owner's Claude doc ("Final design (v2)" tab). Thi
 | Critical | `#EF4444`; critical surface `#3A0D0D` |
 | Font | system sans (Roboto on device). Weights 400/600/700. Never weight < 400 (it blurs on black at night). |
 | Minimum text | 20 px anywhere visible while driving; 22–26 px for secondary data; ≥ 40 px for primary values |
-| Touch targets | ≥ 80×80 px (rail 80×80, transport 88×88, play 92, map button 80) |
+| Touch targets | ≥ 80×80 px (rail 96×96, transport 88×88, play 92, map button 80) |
 
 The accent colour NEVER changes with the song. Only the music card tint, the visualiser bars and the background glow follow the album art.
 
@@ -35,14 +35,14 @@ x: 24        424 448        1008 1032                 1760 1784  1896
 
 - **Right side rail** (right edge, nearest the driver in this right-hand-drive car; owner decision 2026-11-21, it was on the left before): width 112, a card container.
   - **Five icon-only items**, no labels: Home, Media, Phone, Car, Apps.
-  - Each item 80×80, radius 26, icon 34 px, stroke 2.
+  - Each item 96×96, radius 30, icon 46 px, stroke 2 (owner decision 2026-11-22; they were 80×80, 26, 34).
   - The active item is a metal pill with a `#0B0B0D` icon. Inactive icons are silver.
   - Vertical padding 36, items spaced evenly (space-between).
   - On every page except Home, show a 26 px / 600 clock at the top of the rail.
 - **Background:** `#060608` plus three soft blobs in the song's colours (c1, c2, c1) drifting slowly behind the cards.
   - Blob sizes 760 / 680 / 560 px, base positions as in the mock (top-centre-left, middle-right, lower-left).
   - Soft edge equivalent to blur 140 px.
-  - Opacity for blob 1: 0.39 parked, rising linearly to 0.47 at 126 km/h and above (owner decision 2026-11-21, REQUIREMENTS A3; the mock's `min(0.6, 0.42 + v/700)` was too faint on the panel); ×0.75 for blob 2, ×0.45 for blob 3 (v = speed km/h).
+  - Opacity for blob 1: 0.42 parked, rising linearly to 0.55 at 126 km/h and above (owner pick 2026-11-22, REQUIREMENTS A3; the mock's `min(0.6, 0.42 + v/700)` was too faint on the panel); ×0.75 for blob 2, ×0.45 for blob 3 (v = speed km/h).
   - Motion: phase `p += 0.045 × (1 + v/30)` per 120 ms (implement as continuous time: dp/dt = 0.375 × (1 + v/30) per second).
     - blob1 offset = (sin p · 240, cos 0.78p · 130) · amp
     - blob2 offset = (cos 0.9p · 280, sin 1.1p · 150) · amp
@@ -50,7 +50,7 @@ x: 24        424 448        1008 1032                 1760 1784  1896
     - amp = 1 + v/160
   - Colour change on track change = 1.5 s crossfade.
   - Parked = gentle drift (it never stops while the screen is on).
-  - Night (low beam on): glow = 0.75 × the day value (0.29 parked, 0.35 at most).
+  - Night (low beam on): glow = 0.75 × the day value (0.315 parked, about 0.41 at most).
   - No real blur on API 28: draw radial gradients with alpha falloff into a small offscreen bitmap (e.g. 1/8 scale) and scale up. Keep it under ~2 ms/frame.
 - **Text is never tinted by album colours.** Tint behind text stays dark (relative luminance ≤ 0.06).
 
@@ -58,18 +58,16 @@ x: 24        424 448        1008 1032                 1760 1784  1896
 
 Order left→right: info column 400 (x 24) · music card 560 (x 448) · Waze panel 728 (x 1032–1760) · rail 112 (x 1784).
 
-**Info column**, two cards each (672−24)/2 = 324 tall:
-1. **Time and weather card** (padding-top 26):
-   - Status row 22 px sub: signal bars (4 bars, 4 px wide, 6/10/14/18 tall) · connection label ("SIM 4G" / "Wi-Fi" / "Hotspot" / "Offline") · "·" · phone name or "iPhone" when connected.
-   - Clock 88 px / 600, letter-spacing −3.
-   - Date 24 px sub ("Friday, 20 November").
-   - Divider (1 px line, margins 22/20).
-   - Weather row: icon 46 silver · temperature 46 px / 600 (the car's outside temp from CAN when available, else weather) · condition 24 px ("Partly cloudy").
+**Info column** (round 3, owner decision 2026-11-22): the clock/weather card 288 tall over the car card 360 tall (`Tokens.CLOCK_CARD_H`, `Tokens.CAR_CARD_H`).
+1. **Clock / weather card** (400 × 288, `ui/home/ClockCard.kt`): padding 26 vertical / 32 horizontal, three rows spread evenly (space-between):
+   - Status row 22 px sub: signal bars (4 bars, 4 px wide, 6/10/14/18 tall) · connection label ("SIM 4G" / "Wi-Fi" / "Hotspot" / "Offline") · "·" · phone name or "iPhone" when connected. A tap opens the quick controls.
+   - Time 84 px / 600, letter-spacing −3, line-height 1; date 24 px sub ("Friday, 20 November") 6 px under it.
+   - A 1 px divider (white 8 %) with 16 px below it, then the weather row: icon 44 silver · temperature 44 px / 600 (the car's outside temp from CAN when available, else weather) · condition 24 px ("Partly cloudy"); gaps 16.
    - Weather source: Open-Meteo (no key) by GPS location; cache 30 min; offline-safe.
-2. **Car card**:
-   - Header: "CLA 180" 24/600 + status pill on the right (20 px). States: green "All closed" / red "Door open" (+ which) / amber "Low tyre".
-   - Body: top-down car outline 62×142 (doors highlighted red when open) + 2×2 stats grid.
-   - Stats: label 22 sub, value 30/600, unit 20 sub. Odometer `70,129 km` (Range `512 km` instead if the car ever reports one) · Fuel `6.4 L/100` (Avg speed `34 km/h`, or a 24/600 grey reason such as `Parked`, when there is no fuel field) · Climate `21.5°` · 4th slot: Tyres `OK` if TPMS is supported, else Trip time.
+2. **Car card, option C** (400 × 360, padding 28, `ui/home/CarCard.kt`):
+   - Normal: a top row 112 tall: left, a 44 px round badge (`#34D399` at 14 %, check icon) over the status 26/600 ("All closed"; amber alert badge for a warning such as "Low tyre"; grey before data or "No signal" when stale); right, the climate mode 22 sub ("Auto", "Manual" or "Climate") over the driver's (right, RHD) set point 52/600, letter-spacing −1 ("21.5°", "Off", "—"). Bottom row: three round toggles, 88 px circles with a 22 px label under each: Wi-Fi, Data, Bluetooth. On: white 92 % fill, dark icon, white label. Off: white 5 % fill, 2 px white-16 % ring, grey icon and label. Unavailable 40 % opacity, switching 70 %. Bluetooth opens the stock phone screen (the stock launcher owns that radio).
+   - Anything open (a door, the boot or the bonnet, live data only): the top-down car outline (132 × 276) with every open part swung open and amber `#F59E0B`; a 2 px amber border and a warm fill rgba(30,22,8,0.92); the climate stays top right; under it an amber alert icon, "<Part>" / "open" 26/600 amber and the place 22 sub ("Driver door / open / Front right": RHD, the driver's door is front right; "Passenger door" front left; "Rear door" rear left/right; "Boot" rear; "Bonnet" front). Several: "2 doors open", "Boot and 1 door open", "Boot, bonnet and 2 doors open", with up to two door places listed.
+   - The faces swap in place (docs/MOTION.md swap); border and fill cross over 300 ms. Odometer, trip time and average speed are on the Car page only.
 
 **Music card** (560 wide):
 - Background `linear-gradient(165°, c1@33% 0%, c2@12% 42%, rgba(14,14,18,0.92) 72%)`, border 1 px `rgba(255,255,255,0.10)`.

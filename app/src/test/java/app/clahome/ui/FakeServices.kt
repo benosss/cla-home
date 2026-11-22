@@ -14,6 +14,12 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.compose.ui.graphics.asImageBitmap
 import app.clahome.core.RelayState
+import kotlinx.coroutines.flow.StateFlow
+import app.clahome.core.QuickToggles
+import app.clahome.core.QuickToggleState
+import app.clahome.core.QuickToggleKind
+import app.clahome.core.QuickToggleAction
+import app.clahome.core.QuickControlsState
 import app.clahome.core.RelayStatus
 import app.clahome.core.SendToCarRelay
 import app.clahome.core.SharedRoute
@@ -244,7 +250,30 @@ internal class FakeServices(context: Context) : AppServices {
     /** CarPlay (ZLink) as SystemControls sees it; [carPlayOpened] counts taps that reached it. */
     var carPlayAvailable = true
     var carPlayOpened = 0
+    /**
+     * The Home car card's toggles (and the quick-controls panel): Wi-Fi off, mobile data on, the phone connected.
+     * [toggled] records each tap; a tap does not change [quickControls] by itself.
+     */
+    val quickControls = MutableStateFlow(
+        QuickControlsState(
+            wifi = QuickToggleState(QuickToggleKind.WIFI, on = false, detail = "Off"),
+            mobileData = QuickToggleState(QuickToggleKind.MOBILE_DATA, on = true, detail = "On"),
+            phoneBluetooth = QuickToggleState(
+                QuickToggleKind.PHONE_BLUETOOTH,
+                on = true,
+                detail = "iPhone connected",
+                action = QuickToggleAction.OPEN_STOCK_SCREEN,
+            ),
+        ),
+    )
+    val toggled = mutableListOf<QuickToggleKind>()
     override val systemControls = object : SystemControls {
+        override val quickToggles: QuickToggles = object : QuickToggles {
+            override val state: StateFlow<QuickControlsState> = quickControls
+            override fun toggle(kind: QuickToggleKind) {
+                toggled += kind
+            }
+        }
         override fun openStockScreen(menu: StockMenu) {
             stockCommands += menu
         }

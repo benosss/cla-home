@@ -75,6 +75,8 @@ class CarCoreService : LifecycleService() {
         watchStockLauncher()
         registerHandoffTriggers()
         ParkedOnlyGuard(graph).start(lifecycleScope)
+        // After a standby/wake cycle the stock launcher is left in front: bring Home back once (spec round 3, §10).
+        WakeRecoveryRunner(graph).start(lifecycleScope)
         // Safety alerts and the volume pill over Waze / CarPlay full screen (G1, B8).
         overlayWindow = OutsideOverlayWindow(this, graph).also { it.start(lifecycleScope) }
     }

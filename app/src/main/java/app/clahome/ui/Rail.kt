@@ -65,7 +65,8 @@ import kotlin.math.roundToInt
  * passes. Leaving Home brings the rail clock in: parked, the items glide to their new places (snappy) while the clock
  * fades in, instead of jumping; while moving (and with reduce motion) the items take their places at once and only the
  * clock fades (one thing moves at a time, and nothing travels beside the driver), with the pill gliding on from where
- * it was drawn. At rest it is pixel for pixel the v2 rail: a metal 80 px pill behind the active icon.
+ * it was drawn. At rest it is the v2 rail with round-3 sizes (owner decision 2026-11-22): a metal 96 px pill behind
+ * the active icon, 46 px icons ([RailSpec]).
  * Everything animated is read in the placement or draw phase: a glide never recomposes the rail.
  * [selected] is the item the pill goes to: the page's, or the tab a fast knob spin is heading for (the page follows
  * when the spin stops). [modifier] goes right after the card's position (the boot settle layer).
@@ -85,7 +86,11 @@ internal fun Rail(page: Page, onSelect: (Page) -> Unit, onHomeLongPress: () -> U
     // One collector for the rail's life: a new target interrupts the running glide with the speed it has.
     LaunchedEffect(state) { state.follow({ target }, { policy }) }
 
-    ClaCard(Modifier.offset(Tokens.RAIL_X.px, Tokens.PAD.px).then(modifier).size(Tokens.RAIL_W.px, Tokens.USABLE_H.px), padding = 16, paddingTop = 36) {
+    ClaCard(
+        Modifier.offset(Tokens.RAIL_X.px, Tokens.PAD.px).then(modifier).size(Tokens.RAIL_W.px, Tokens.USABLE_H.px),
+        padding = RailSpec.SIDE_PAD,
+        paddingTop = RailSpec.END_PAD,
+    ) {
         Layout(
             content = {
                 // First, so it draws behind the icons.
@@ -93,8 +98,8 @@ internal fun Rail(page: Page, onSelect: (Page) -> Unit, onHomeLongPress: () -> U
                     Modifier
                         .layoutId(PILL)
                         .motionLayer(translationY = state.pillYProvider)
-                        .size(RAIL_ITEM.px)
-                        .background(ink.metal, RoundedCornerShape(RAIL_RADIUS.px)),
+                        .size(RailSpec.ITEM.px)
+                        .background(ink.metal, RoundedCornerShape(RailSpec.RADIUS.px)),
                 )
                 if (withClock || !state.clockGone) {
                     val wall by rememberWallTime()
@@ -117,10 +122,10 @@ internal fun Rail(page: Page, onSelect: (Page) -> Unit, onHomeLongPress: () -> U
                     )
                 }
             },
-            // DESIGN: vertical padding 36 (the card's own bottom padding is 16).
+            // Vertical padding 36 top and bottom (the card's own bottom padding is the side padding).
             modifier = Modifier
                 .fillMaxSize()
-                .padding(bottom = 20.px)
+                .padding(bottom = (RailSpec.END_PAD - RailSpec.SIDE_PAD).px)
                 .semantics { this[RailPillY] = state.pillYProvider },
         ) { measurables, constraints ->
             val loose = constraints.copy(minWidth = 0, minHeight = 0)
@@ -159,7 +164,7 @@ internal fun Rail(page: Page, onSelect: (Page) -> Unit, onHomeLongPress: () -> U
 }
 
 /**
- * One rail target: 80 x 80 with a 34 px icon, pressable (`tap`, so it scales like every control). It draws its icon
+ * One rail target: 96 x 96 with a 46 px icon ([RailSpec]), pressable (`tap`, so it scales like every control). It draws its icon
  * twice, silver and dark, each clipped to where the pill is or isn't: [drawIcon] and [drawDarkIcon].
  */
 @Composable
@@ -177,11 +182,11 @@ private fun RailItem(
         modifier
             .semantics { contentDescription = label }
             .tap(onLongClick = onLongClick, onClick = onClick)
-            .size(RAIL_ITEM.px),
+            .size(RailSpec.ITEM.px),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, RAIL_ICON, ink.silver, Modifier.drawWithContent(drawIcon))
-        Icon(icon, RAIL_ICON, Tokens.OnMetal, Modifier.drawWithContent(drawDarkIcon))
+        Icon(icon, RailSpec.ICON, ink.silver, Modifier.drawWithContent(drawIcon))
+        Icon(icon, RailSpec.ICON, Tokens.OnMetal, Modifier.drawWithContent(drawDarkIcon))
     }
 }
 
@@ -326,9 +331,18 @@ internal val RailPillY = SemanticsPropertyKey<() -> Float>("RailPillY")
 
 private const val PILL = "pill"
 private const val CLOCK = "clock"
-private const val RAIL_ITEM = 80
-private const val RAIL_ICON = 34
-private const val RAIL_RADIUS = 26
+/**
+ * Rail sizes in px (round 3, owner decision 2026-11-22; they were 80 / 34 / 26): the rail stays [Tokens.RAIL_W] wide,
+ * the buttons are [ITEM] square with a [RADIUS] corner and [ICON] icons, centred ([SIDE_PAD] each side), with
+ * [END_PAD] above the first and below the last and the rest spaced evenly between them.
+ */
+internal object RailSpec {
+    const val ITEM = 96
+    const val ICON = 46
+    const val RADIUS = 30
+    const val SIDE_PAD = (Tokens.RAIL_W - ITEM) / 2 // 8
+    const val END_PAD = 36
+}
 
 internal fun railLabel(p: Page) = when (p) {
     Page.HOME -> "Home"

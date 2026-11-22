@@ -25,23 +25,23 @@ If a source and this file disagree, this file wins. Each item has an ID and an o
 - **A3** Only the music card follows the song: its tint, the visualiser, and 3 soft glows in the song's colours drifting behind the cards.
   - Text is always white or grey, never tinted.
   - Tint behind text stays dark.
-  - Glow opacity (owner decision, 2026-11-21: "at rest it is barely visible"): 39% parked, rising linearly with speed to 47% at 126 km/h and above (where DESIGN's min(0.6, 0.42 + v/700) curve tops out). Night is 0.75 × the day value: about 29% parked, 35% at most (A11).
+  - Glow opacity (owner pick 2026-11-22, raised from the 2026-11-21 39–47%; the same three soft blobs, only stronger): 42% parked, rising linearly with speed to 55% at 126 km/h and above (where DESIGN's min(0.6, 0.42 + v/700) curve tops out). Night is 0.75 × the day value: 31.5% parked, about 41% at most (A11).
 - **A4** Motion is always a gentle drift, even when parked, and gets livelier with speed using the DESIGN.md formulas (glow, phase rate, amplitude, visualiser energy). It never freezes while driving; the owner overrode the reviewer on this.
 - **A5** Right side rail, icons only with no labels, exactly 5 items top to bottom: Home, Media, Phone, Car, Apps.
   - Owner decision 2026-11-21: rail on the right, nearest the RHD driver.
-  - 112 px wide, 80×80 targets.
+  - 112 px wide. Owner decision 2026-11-22 (round 3): 96×96 buttons, radius 30, 46 px icons (were 80×80 / 34 px), 36 px padding top and bottom, spaced evenly; the active tab is the metal pill.
   - Clock at the top of the rail.
   - No camera item, because reverse is a hardware layer.
 - **A6** Home layout, left to right: info column, music card, Waze panel, rail at the right edge (same widths, gaps and padding as before; DESIGN.md "Global layout").
-  - Left column, top: connection (SIM, hotspot or Wi-Fi), phone status, clock, outside temperature (from the car) and today's weather.
-  - Left column, bottom: car card (doors, range, fuel, tyres if supported, climate). It turns red or amber when something needs attention.
+  - Left column, top (288 tall, owner decision 2026-11-22): connection (SIM, hotspot or Wi-Fi), phone status, clock, outside temperature (from the car) and today's weather.
+  - Left column, bottom (360 tall): car card. Owner decision 2026-11-22 (round 3, option C): normally a status badge ("All closed"), the climate (mode over the driver's set point) and three round toggles (Wi-Fi, mobile data, phone Bluetooth, which opens the stock phone screen); the odometer, trip time and average speed moved to the Car page. When a door, the boot or the bonnet is open, the card becomes the top-down car with the open parts swung open in amber (#F59E0B), a 2 px amber border and a warm fill, and says what is open and where ("Driver door / open / Front right"; several: "2 doors open", "Boot and 1 door open"). It turns amber for warnings too.
   - Middle: music card, 560 px wide.
   - Right of the music card: live Waze panel (728 px), then the rail.
 - **A7** "Continued from iPhone" shows for a few seconds after a Spotify handoff.
 - **A8** Secondary text is at least 22–26 px. Targets are at least 80 px: previous/next 88, heart 80, map button 80. Shuffle and repeat are not on Home.
 - **A9** Outside temperature is shown once, from the car. Weather shows conditions, not a second temperature.
 - **A10** Status tiles are flat and don't look like buttons. Trip time replaces RPM. The climate card is read-only.
-- **A11** Night mode follows the car's low-beam signal: art dims to 70%, the glow to 0.75 × the day value (about 29% parked, 35% at most; owner decision 2026-11-21), whites to #E0E0E0.
+- **A11** Night mode follows the car's low-beam signal: art dims to 70%, the glow to 0.75 × the day value (31.5% parked, about 41% at most; owner pick 2026-11-22), whites to #E0E0E0.
 - **A12** Lockouts above 5 km/h: no video, no keyboard, full app screens only when parked, lists capped at 6 rows. Waze and CarPlay are exceptions: both are driving interfaces and can open while moving (owner decision, 2026-11-21). The stock phone screen (dialpad, contacts) stays locked while moving except during a call; calls work from the wheel and the call card (owner decision, 2026-11-21).
 - **A13** Pages follow DESIGN.md: Home, Media, Phone, Car, Apps, Settings. Every page and overlay has a Roborazzi screenshot test.
 - **A14** Hidden pages and panels draw nothing. For example, the Waze card must not show on other pages.
@@ -49,10 +49,10 @@ If a source and this file disagree, this file wins. Each item has an ID and an o
 ## B. Where each Mercedes feature lives [ui + car + system]
 - **B1** Car radio and the Audio 20 screen: Media source "Car radio" and a Car page "Original screen" button. Both send the stock changeMenu broadcast (`main_original` / `main_radio`). Home brings you back.
 - **B2** Reverse camera: automatic in reverse (the MCU's hardware layer, untouched). This car has no accessible 360°/camera views (owner decision, 2026-11-21; the stock launcher has no camera configuration), so the Car page offers no camera buttons or knob actions.
-- **B3** Doors, boot and bonnet appear on the Home car card and the Car page outline, with a red alert if one opens while moving. Right front is the DRIVER door (right-hand drive).
+- **B3** Doors, boot and bonnet appear on the Home car card (amber, see A6) and the Car page outline, with a red alert if one opens while moving. Right front is the DRIVER door (right-hand drive).
 - **B4** Tyre pressures: TPMS reads a fixed 260 on all wheels, so treat it as unsupported and hide tyre stats. Show them automatically only if the values ever vary plausibly.
 - **B5** Seatbelt, handbrake, lights, ESP and Sport go on the Car page. Seatbelt and handbrake raise alerts while moving. ESP and Sport show only if the CAN box reports them.
-- **B6** Range, fuel, odometer, outside temperature, average speed and trip time appear live on the Home car card and the Car page. They come from the 0x35 running-info frame. This car's CAN box never reports fuel level, so the Home car card shows average speed in the fuel slot (owner decision, 2026-11-21). It never reports range either (0 even with the engine running), so the Home card's range slot shows the odometer in whole km with grouped digits ("70,129 km", the stock launcher's totalMileage / 10) and the Car page drops the Range cell; a nonzero range, if one ever arrives, shows again (owner decision, 2026-11-21). Average speed shows a value or a one-word reason ("Parked", "Starting", "No signal"), never a bare "—".
+- **B6** Range, fuel, odometer, outside temperature, average speed and trip time appear live on the Home car card and the Car page. They come from the 0x35 running-info frame. Owner decision 2026-11-22 (round 3): the odometer, trip time and average speed show on the Car page's trip card only, no longer on the Home car card. This car's CAN box never reports fuel level (owner decision, 2026-11-21: no fuel cell). It never reports range either (0 even with the engine running), so the odometer shows in whole km with grouped digits ("70,129 km", the stock launcher's totalMileage / 10) and the Car page drops the Range cell; a nonzero range, if one ever arrives, shows again (owner decision, 2026-11-21). Average speed shows a value or a one-word reason ("Parked", "Starting", "No signal"), never a bare "—".
 - **B7** Climate status shows on Home and the Car page. The climate overlay appears when the climate panel is used and hides 4 s after the last change. The CAN box sends the climate frame only on a change, so the last state the car reported is kept with its time in device-protected storage and shown after an app restart or reboot; "—" only if the car never reported one.
 - **B8** Car volume: an overlay bar on the driver's side (right edge) while the volume changes, hiding after 1.5 s. Since the rail moved right it slides in over the rail, so it no longer touches the map. The owner-approved G3 exception (2026-11-21: it may overlap the right edge of the Waze map but never dims it) still stands if it is ever needed.
 - **B9** Bluetooth calls and contacts live on the Phone page (stock BT via `main_phone`). The incoming-call overlay can appear on any page.
@@ -164,6 +164,7 @@ If a source and this file disagree, this file wins. Each item has an ID and an o
 - **H7** `deploy/bootanim-off.sh` and `deploy/bootanim-restore.sh`: back up the boot animation, then disable it. Prepared but NOT run; this is done LAST with the owner.
 - **H8** The release APK is platform-signed, and the build verifies signer SHA-1 27196e386b875e76adf700e7ea84e4c6eee33dfa. Privileged permissions come from the privapp XML. No sharedUserId.
 - **H9** A SIM data-usage warning, shown in Settings: the data used this month, read from NetworkStatsManager.
+- **H10** After a standby/wake cycle CLA Home is in front again without a key press (seen on the car 2026-11-22: at ACC off the stock launcher force-stops us and leaves its own Launcher in front). About 2 s after the wake (the stock `<<<onWakeUp` line or `wakeUp` broadcast, or our process start finding the car awake), if the stock launcher is in front, HomeActivity comes to the front once, keeping its page. Never against the owner: not if they opened a stock screen through us in the last 30 s, not during a call or reverse, at most once per wake, and never by disabling or patching the stock launcher (`system/WakeRecovery.kt`).
 
 ## I. Security [all]
 - **I1** No secrets in git, logs or screenshots: the Spotify client ID, the ntfy topic, tokens and the platform key.

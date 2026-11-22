@@ -87,17 +87,19 @@ class ArtColorsAndBandsTest {
     }
 
     @Test
-    fun glowIs39PercentParkedRisingTo47AndNightIsThreeQuarters() {
-        // Owner decision 2026-11-21 (A3/A11, "at rest it is barely visible"): 0.39 parked, 0.47 from 126 km/h.
-        assertEquals(0.39f, MediaMotion.glowAlpha(0f, night = false), 1e-6f)
-        assertEquals(0.43f, MediaMotion.glowAlpha(63f, night = false), 1e-5f)
-        assertEquals(0.47f, MediaMotion.glowAlpha(126f, night = false), 1e-6f)
-        assertEquals(0.47f, MediaMotion.glowAlpha(200f, night = false), 1e-6f)
-        assertEquals(0.39f, MediaMotion.glowAlpha(-5f, night = false), 1e-6f)
-        // Night = 0.75 x day: about 0.29 parked, about 0.35 at most.
-        assertEquals(0.2925f, MediaMotion.glowAlpha(0f, night = true), 1e-5f)
-        assertEquals(0.3525f, MediaMotion.glowAlpha(126f, night = true), 1e-5f)
-        assertEquals(0.3525f, MediaMotion.NIGHT_GLOW, 1e-5f)
+    fun glowIs42PercentParkedRisingTo55AndNightIsThreeQuarters() {
+        // Owner pick 2026-11-22 (A3/A11): 0.42 parked, linear to 0.55 at 126 km/h and above.
+        assertEquals(0.42f, MediaMotion.glowAlpha(0f, night = false), 1e-6f)
+        assertEquals(0.485f, MediaMotion.glowAlpha(63f, night = false), 1e-5f)
+        assertEquals(0.55f, MediaMotion.glowAlpha(126f, night = false), 1e-6f)
+        assertEquals(0.55f, MediaMotion.glowAlpha(200f, night = false), 1e-6f)
+        assertEquals(0.42f, MediaMotion.glowAlpha(-5f, night = false), 1e-6f)
+        // Night = 0.75 x day: 0.315 parked, about 0.41 at most.
+        assertEquals(0.315f, MediaMotion.glowAlpha(0f, night = true), 1e-5f)
+        assertEquals(0.36375f, MediaMotion.glowAlpha(63f, night = true), 1e-5f)
+        assertEquals(0.4125f, MediaMotion.glowAlpha(126f, night = true), 1e-5f)
+        assertEquals(0.4125f, MediaMotion.glowAlpha(180f, night = true), 1e-5f)
+        assertEquals(0.4125f, MediaMotion.NIGHT_GLOW, 1e-5f)
         var lastDay = 0f
         var lastNight = 0f
         for (v in 0..300 step 6) {

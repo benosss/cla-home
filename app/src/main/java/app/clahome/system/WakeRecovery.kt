@@ -1,0 +1,205 @@
+package app.clahome.system
+
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.util.Log
+import app.clahome.HomeActivity
+import app.clahome.car.StockControl
+import app.clahome.core.AppServices
+import app.clahome.core.Clock
+import app.clahome.core.Packages
+import app.clahome.core.StockEvent
+import app.clahome.system.waze.Hidden
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * What the standby recovery reads and does on the unit; replaced by a recorder in tests. Every read is cheap and
+ * safe off the main thread.
+ */
+internal interface WakeScreen {
+    /** Package of the activity in front (the focused stack's top), or null if it can't be read. */
+    fun topPackage(): String?
+
+    /** Our HomeActivity is visible. */
+    fun homeVisible(): Boolean
+
+    fun standby(): Boolean
+
+    fun callActive(): Boolean
+
+    /** The reverse camera (a hardware layer) is up. */
+    fun reverseActive(): Boolean
+
+    /** When the owner last opened a stock screen through us, on the recovery's clock; null if never. */
+    fun ownerStockRequestAtMs(): Long?
+
+    /** Brings HomeActivity to the front, keeping its current page. */
+    fun bringHomeToFront()
+}
+
+/** Why the recovery did or didn't bring Home to the front, for the log and the tests. */
+internal enum class WakeDecision {
+    BROUGHT_HOME,
+    NOT_ARMED,
+    STANDBY,
+    HOME_IN_FRONT,
+    OTHER_APP_IN_FRONT,
+    OWNER_OPENED_STOCK,
+    CALL,
+    REVERSE,
+}
+
+/**
+ * Standby recovery (seen on the car 2026-11-22). At ACC off the stock launcher force-stops every non-stock task, ours
+ * included, and shows its own Launcher; Android restarts our process at once, but the stock Launcher stays in front,
+ * so after the next ACC on the owner sees the stock menu instead of CLA Home.
+ *
+ * Each wake arms ONE check, [SETTLE_MS] after the signal: the live ACC-on event (the stock launcher's
+ * `<<<onWakeUp` line or the MCU `wakeUp` broadcast, which arrive with or right after `wakeUpFromAcc end`), or, when the
+ * wake happened while our process was down, our process start finding the car already awake. The check brings
+ * HomeActivity to the front, keeping its page, only when the stock launcher is what's in front, and never fights the
+ * owner: not if they opened a stock screen through us in the last [OWNER_INTENT_MS], not during a call, not in
+ * reverse, not in standby; and at most once per wake. It never disables or patches the stock launcher. Not
+ * thread-safe: [WakeRecoveryRunner] drives it from one coroutine.
+ */
+internal class WakeRecovery(private val clock: Clock, private val screen: WakeScreen) {
+    private var armed = false
+
+    /** ACC off: nothing to do until the next wake. */
+    fun onStandby() {
+        armed = false
+    }
+
+    /** A wake signal: arms one check, due [SETTLE_MS] from now. */
+    fun onWake() {
+        armed = true
+    }
+
+    /** The armed check (call it [SETTLE_MS] after [onWake]). Disarms whatever it decides. */
+    fun check(): WakeDecision {
+        if (!armed) return WakeDecision.NOT_ARMED
+        armed = false
+        val decision = decide()
+        if (decision == WakeDecision.BROUGHT_HOME) screen.bringHomeToFront()
+        return decision
+    }
+
+    private fun decide(): WakeDecision {
+        if (screen.standby()) return WakeDecision.STANDBY
+        if (screen.homeVisible()) return WakeDecision.HOME_IN_FRONT
+        // Unreadable counts as the stock launcher: right after a wake every other app has just been force-stopped.
+        val top = screen.topPackage()
+        if (top != null && top != Packages.STOCK_LAUNCHER) return WakeDecision.OTHER_APP_IN_FRONT
+        val asked = screen.ownerStockRequestAtMs()
+        if (asked != null && clock.nowMs() - asked < OWNER_INTENT_MS) return WakeDecision.OWNER_OPENED_STOCK
+        if (screen.callActive()) return WakeDecision.CALL
+        if (screen.reverseActive()) return WakeDecision.REVERSE
+        return WakeDecision.BROUGHT_HOME
+    }
+
+    companion object {
+        /** After the wake signal, let the stock launcher finish `wakeUpFromAcc` (about 1.5 s more) first. */
+        const val SETTLE_MS = 2_000L
+
+        /** A stock screen the owner opened through us this recently stays in front. */
+        const val OWNER_INTENT_MS = 30_000L
+
+        /** How long a process start waits for the ACC state to be rebuilt (log seed or the saved flag). */
+        const val RESTORE_TIMEOUT_MS = 15_000L
+    }
+}
+
+/**
+ * Runs [WakeRecovery] for the process: the live ACC events, and once at process start (the car may have woken while
+ * the stock launcher had us stopped). Started once by [CarCoreService] with its lifecycle scope; everything runs on one
+ * background thread at a time (the stack read is a binder call), the activity start on the main thread.
+ */
+internal class WakeRecoveryRunner(private val graph: AppServices, private val screen: WakeScreen = AndroidWakeScreen(graph)) {
+    private val recovery = WakeRecovery(graph.env.clock, screen)
+    private var pending: Job? = null
+
+    fun start(parent: CoroutineScope) {
+        val scope = CoroutineScope(parent.coroutineContext + graph.env.dispatchers.default.limitedParallelism(1))
+        scope.launch {
+            // The process start counts as a wake if the car is awake once the ACC state is known.
+            val status = withTimeoutOrNull(WakeRecovery.RESTORE_TIMEOUT_MS) { graph.stockEvents.status.first { it.restored } }
+            if (status != null && !status.standby) schedule(scope)
+        }
+        scope.launch {
+            graph.stockEvents.events.collect { event ->
+                when (event) {
+                    StockEvent.Standby -> {
+                        pending?.cancel()
+                        recovery.onStandby()
+                    }
+                    StockEvent.Wake -> schedule(scope)
+                    is StockEvent.Zlink -> Unit
+                }
+            }
+        }
+    }
+
+    private fun schedule(scope: CoroutineScope) {
+        recovery.onWake()
+        pending?.cancel()
+        pending = scope.launch {
+            delay(WakeRecovery.SETTLE_MS)
+            val decision = recovery.check()
+            if (decision == WakeDecision.BROUGHT_HOME) Log.i(TAG, "Back in front after a standby/wake cycle")
+            else Log.d(TAG, "Wake check: $decision")
+        }
+    }
+
+    private companion object {
+        const val TAG = "WakeRecovery"
+    }
+}
+
+/** [WakeScreen] on the unit. */
+internal class AndroidWakeScreen(private val graph: AppServices) : WakeScreen {
+    private val context: Context get() = graph.env.context
+
+    override fun topPackage(): String? = Hidden.focusedTopPackage()
+
+    override fun homeVisible(): Boolean = graph.homeVisible.value
+
+    override fun standby(): Boolean = graph.stockEvents.status.value.standby
+
+    override fun callActive(): Boolean = graph.calls.state.value.isActive
+
+    override fun reverseActive(): Boolean = graph.carData.state.value.reverseActive
+
+    override fun ownerStockRequestAtMs(): Long? = (graph.stockLauncher as? StockControl)?.lastStockScreenRequestAtMs
+
+    /**
+     * An explicit intent without CATEGORY_HOME: HomeActivity (singleTask) comes to the front and its onNewIntent
+     * leaves the page alone (only a HOME press goes back to the Home page).
+     */
+    override fun bringHomeToFront() {
+        graph.env.scope.launch {
+            withContext(graph.env.dispatchers.main) {
+                try {
+                    context.startActivity(
+                        Intent(context, HomeActivity::class.java)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_NO_ANIMATION),
+                    )
+                } catch (e: ActivityNotFoundException) {
+                    Log.w(TAG, "HomeActivity not found")
+                } catch (e: SecurityException) {
+                    Log.w(TAG, "Not allowed to start HomeActivity")
+                }
+            }
+        }
+    }
+
+    private companion object {
+        const val TAG = "WakeRecovery"
+    }
+}

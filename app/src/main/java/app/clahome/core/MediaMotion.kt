@@ -7,18 +7,18 @@ import kotlin.math.min
  * The song-driven motion formulas (docs/DESIGN.md "Background" and "Music card", docs/REQUIREMENTS.md A3/A4/A11),
  * in one pure place so the UI and the media area agree and the numbers are unit-tested.
  *
- * - Glow (owner decision 2026-11-21, "at rest it is barely visible"): 0.39 parked, rising linearly with speed to
- *   0.47 at [GLOW_FULL_SPEED_KMH] (126 km/h, where DESIGN's `0.42 + v/700` curve reaches its 0.6 cap) and above.
- *   Night (A11) is 0.75 × the day value: 0.29 parked, 0.35 at most.
+ * - Glow (owner pick 2026-11-22, raised from 0.39..0.47): 0.42 parked, rising linearly with speed to 0.55 at
+ *   [GLOW_FULL_SPEED_KMH] (126 km/h, where DESIGN's `0.42 + v/700` curve reaches its 0.6 cap) and above.
+ *   Night (A11) is 0.75 × the day value: 0.315 parked, about 0.41 at most.
  * - Visualiser energy: `0.45 + 0.55 · min(1, v/100)` multiplies the bar amplitude (D3).
  * - Motion never stops while the screen is on (A4): the phase rate and amplitude only grow with speed.
  */
 object MediaMotion {
-    /** A3: glow opacity when parked (owner decision 2026-11-21). */
-    const val MIN_GLOW = 0.39f
+    /** A3: glow opacity when parked (owner pick 2026-11-22). */
+    const val MIN_GLOW = 0.42f
 
-    /** A3: glow opacity never exceeds this; reached at [GLOW_FULL_SPEED_KMH] (owner decision 2026-11-21). */
-    const val MAX_GLOW = 0.47f
+    /** A3: glow opacity never exceeds this; reached at [GLOW_FULL_SPEED_KMH] (owner pick 2026-11-22). */
+    const val MAX_GLOW = 0.55f
 
     /** The speed at which the glow reaches [MAX_GLOW]. */
     const val GLOW_FULL_SPEED_KMH = 126f
@@ -26,7 +26,7 @@ object MediaMotion {
     /** A11: at night (low beam on) the glow is this fraction of the day value. */
     const val NIGHT_FACTOR = 0.75f
 
-    /** A11: the highest glow at night (0.75 × [MAX_GLOW] ≈ 0.35). */
+    /** A11: the highest glow at night (0.75 × [MAX_GLOW] ≈ 0.41). */
     const val NIGHT_GLOW = MAX_GLOW * NIGHT_FACTOR
 
     /** Opacity of blob 1; blob 2 is x0.75 and blob 3 x0.45 of this (DESIGN). Always in [MIN_GLOW]·0.75..[MAX_GLOW]. */
