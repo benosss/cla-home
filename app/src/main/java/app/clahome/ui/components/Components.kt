@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -27,9 +28,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -96,22 +97,38 @@ fun Modifier.tap(enabled: Boolean = true, onLongClick: (() -> Unit)? = null, pre
 /**
  * Knob focus (REQUIREMENTS F4): a 4 px silver ring 6 px outside the element plus a faint white wash over it, so the
  * selection reads at a glance from arm's length.
+ *
+ * On a page (under a [FocusRingLayer]) the focused element reports its bounds to the page's ONE ring, which glides
+ * from item to item (docs/MOTION.md "Knob focus"); once the ring has come to rest on the element, the element draws
+ * it itself again, exactly as before (clipped by its list like any of its content). Elsewhere (the overlays) the
+ * element always draws its own ring. Put it after `tap`, like the element's size and background.
  */
 @Composable
 fun Modifier.focusRing(focused: Boolean, radius: Int): Modifier {
     if (!focused) return this
+    val host = LocalFocusRingHost.current
     val color = LocalInk.current.silver
+    if (host != null) return reportFocus(host, radius, color)
     return drawWithContent {
         drawContent()
-        drawRoundRect(color = Color.White.copy(alpha = 0.09f), cornerRadius = CornerRadius(radius.toFloat()))
-        val inset = -6f
-        drawRoundRect(
-            color = color,
-            topLeft = Offset(inset, inset),
-            size = Size(size.width - 2 * inset, size.height - 2 * inset),
-            cornerRadius = CornerRadius((radius + 6).toFloat()),
-            style = Stroke(width = 4f),
-        )
+        drawRing(Offset.Zero, size, radius.toFloat(), color, 1f)
+    }
+}
+
+/**
+ * The focused element claims its page's ring while it is focused, tells it where it is, and draws the ring itself
+ * while the ring rests on it (the page draws it while it moves, appears or fades).
+ */
+@Composable
+private fun Modifier.reportFocus(host: FocusRingHost, radius: Int, color: Color): Modifier {
+    val claim = remember { Any() }
+    DisposableEffect(host, claim, radius) {
+        host.claim(claim, radius.toFloat())
+        onDispose { host.release(claim) }
+    }
+    return onGloballyPositioned { host.place(claim, it) }.drawWithContent {
+        drawContent()
+        if (host.restsOn(claim)) drawRing(Offset.Zero, size, radius.toFloat(), color, 1f)
     }
 }
 

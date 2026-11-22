@@ -3,6 +3,7 @@ package app.clahome.ui
 import android.content.Context
 import android.content.Intent
 import android.graphics.Rect
+import android.os.Bundle
 import android.util.Log
 import android.view.View
 import androidx.compose.animation.AnimatedContent
@@ -40,6 +41,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -75,8 +77,7 @@ import app.clahome.core.StockHooks
 import app.clahome.core.StockMenu
 import app.clahome.core.UiAction
 import app.clahome.ui.components.BlobBackground
-import app.clahome.ui.components.ClaCard
-import app.clahome.ui.components.IconTile
+import app.clahome.ui.components.FocusRingLayer
 import app.clahome.ui.components.LocalNextTurnClick
 import app.clahome.ui.home.HomeActions
 import app.clahome.ui.home.HomeModel
@@ -110,6 +111,7 @@ import app.clahome.ui.pages.SettingsRow
 import app.clahome.ui.pages.SpotifyAccountActions
 import app.clahome.ui.pages.SpotifyAccountModel
 import app.clahome.ui.pages.SpotifyAccountPage
+import app.clahome.ui.pages.launchTile
 import app.clahome.ui.pages.pinnedLocally
 import app.clahome.ui.theme.Icons
 import app.clahome.ui.theme.Ink
@@ -171,6 +173,10 @@ object UiModule {
         // The motion rules (docs/MOTION.md) from the same driving state as the lockouts, and no Android edge glow
         // (the lists rubber-band instead).
         ProvideMotion(drivingState, graph.env.dispatchers.io) {
+            // Settling in (docs/MOTION.md): back from another app, the page content; the boot's first frame, the rail,
+            // the info column and the music card. Never the Waze panel.
+            val resume = rememberResumeSettle()
+            val boot = rememberBootSettle()
             NoOverscrollGlow {
                 CompositionLocalProvider(
                     LocalInk provides if (night) Ink.Night else Ink.Day,
@@ -185,11 +191,13 @@ object UiModule {
                             .clearFocusOnTouch(focus),
                     ) {
                         BlobBackground(media?.colors ?: MediaColors.Neutral, speed, night, active = !stock.standby && !screenOff)
-                        Rail(page, onSelect = graph.navigator::navigate, onHomeLongPress = graph.stockLauncher::closeScreen)
+                        Rail(page, onSelect = graph.navigator::navigate, onHomeLongPress = graph.stockLauncher::closeScreen, layer = Modifier.settleLayer(boot.rail))
                         // A direct child of this Box, outside the pages' shared-element layout: the Waze panel hosts a
                         // separate surface and never animates (L6, G3). MotionRulesTest keeps it that way.
                         WazePanel(graph, onHome = page == Page.HOME, night = night)
-                        Pages(page, focus) { p -> PageContent(graph, p, now, drivingState, ui) }
+                        Pages(page, focus, Modifier.settleLayer(resume, CONTENT_ORIGIN).bootSettleRegions(boot, onHome = page == Page.HOME)) { p ->
+                            PageContent(graph, p, now, drivingState, ui)
+                        }
                         OverlayLayer(overlay, now, overlayActions, overlayFocus, route, wazeOnScreen = page == Page.HOME)
                     }
                 }
@@ -199,27 +207,33 @@ object UiModule {
 }
 
 /**
- * The pages, crossfading on a change, inside the shared-element layout (the artwork flight; docs/MOTION.md). Each
- * page gets its AnimatedContent scope through LocalPageVisibilityScope. Only the page that is current binds the knob;
- * a page fading out gets a throwaway focus.
+ * The pages, inside the shared-element layout (the artwork flight; docs/MOTION.md). A change shifts along the rail
+ * or pushes (Apps to Settings) as [pageTransition] says; moving it is a crossfade. Each page gets its AnimatedContent
+ * scope through LocalPageVisibilityScope and its own knob focus ring layer. Only the page that is current binds the
+ * knob; a page on its way out gets a throwaway focus. [modifier] carries the settle layers (never the Waze panel's).
  */
 @Composable
-private fun Pages(page: Page, focus: KnobFocus, content: @Composable (Page) -> Unit) {
+private fun Pages(page: Page, focus: KnobFocus, modifier: Modifier, content: @Composable (Page) -> Unit) {
     val motion = LocalMotion.current
-    SharedElementsLayout(Modifier.fillMaxSize()) {
+    SharedElementsLayout(modifier.fillMaxSize()) {
         AnimatedContent(
             targetState = page,
-            transitionSpec = { motion.fadeThrough() },
+            transitionSpec = { pageTransition(initialState, targetState, motion) },
             label = "page",
             modifier = Modifier.fillMaxSize(),
         ) { p ->
             val pageFocus = if (p == page) focus else remember { KnobFocus() }
             ProvideVisibilityScope(this) {
-                CompositionLocalProvider(LocalKnobFocus provides pageFocus) { content(p) }
+                FocusRingLayer(Modifier.fillMaxSize()) {
+                    CompositionLocalProvider(LocalKnobFocus provides pageFocus) { content(p) }
+                }
             }
         }
     }
 }
+
+/** The page content's centre (x 24-1760 of 1920, full height): the resume settle scales about it. */
+private val CONTENT_ORIGIN = TransformOrigin((Tokens.CONTENT_X + Tokens.CONTENT_W / 2f) / Tokens.SCREEN_W, 0.5f)
 
 /**
  * UI-only state that outlives a page: the Send-to-CLA setup code. (The Car page opens no camera views:
@@ -461,14 +475,14 @@ internal fun appTiles(installed: List<LaunchableApp>?, turn: NextTurn?, carPlay:
             status = carPlayStatus(carPlay),
             onClick = graph.carPlay::open,
         ),
-        AppTile("Google Maps", Icons.Map, fullScreen = true, available = has(Packages.GOOGLE_MAPS), hint = "Not installed") { launch(context, Packages.GOOGLE_MAPS) },
+        launchTile("Google Maps", Icons.Map, fullScreen = true, available = has(Packages.GOOGLE_MAPS), hint = "Not installed") { launch(context, Packages.GOOGLE_MAPS, it) },
         // The car's own radio screen through the stock launcher (`main_radio`; its ChangeMenuReceiver treats it exactly like
         // `main_original`), never Android's FM radio app. Not an Android app screen, so it opens while moving (B1).
         AppTile("Radio", Icons.Radio, fullScreen = false) { graph.stockLauncher.changeMenu(StockMenu.RADIO) },
-        AppTile("Play Store", Icons.Store, fullScreen = true, available = has(Packages.PLAY_STORE), hint = "Not installed") { launch(context, Packages.PLAY_STORE) },
+        launchTile("Play Store", Icons.Store, fullScreen = true, available = has(Packages.PLAY_STORE), hint = "Not installed") { launch(context, Packages.PLAY_STORE, it) },
     )
     val others = AppCatalog.arrange(installed.orEmpty()).filter { it.packageName !in AppCatalog.PINNED }.map { app ->
-        AppTile(app.label, icon = null, fullScreen = true, image = app.icon) { launch(context, app.packageName) }
+        launchTile(app.label, icon = null, fullScreen = true, image = app.icon) { launch(context, app.packageName, it) }
     }
     return pinned + others + AppTile("Settings", Icons.Settings, fullScreen = false) { graph.navigator.navigate(Page.SETTINGS) }
 }
@@ -481,71 +495,19 @@ internal fun carPlayStatus(s: CarPlayState): String? = when (s.phase) {
     CarPlayPhase.READY, CarPlayPhase.MISSING -> null
 }
 
-private fun launch(context: Context, pkg: String) {
+/** Starts [pkg]'s launcher activity; [options] (the zoom-up from its tile) when it was opened from the Apps page. */
+private fun launch(context: Context, pkg: String, options: Bundle?) {
     val intent = context.packageManager.getLaunchIntentForPackage(pkg) ?: return
-    startSafely(context, intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    startSafely(context, intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), options)
 }
 
 /** Starting another app must never crash the HOME screen (e.g. the app was just disabled). */
-private fun startSafely(context: Context, intent: Intent) {
+private fun startSafely(context: Context, intent: Intent, options: Bundle? = null) {
     try {
-        context.startActivity(intent)
+        context.startActivity(intent, options)
     } catch (e: RuntimeException) {
         Log.w(TAG, "Couldn't start activity: ${e.javaClass.simpleName}")
     }
-}
-
-/**
- * The rail at the right edge, nearest the driver (right-hand drive; owner decision 2026-11-21): five icon-only items,
- * Home to Apps top to bottom; the clock sits on top on every page except Home (A5).
- * Long-pressing Home turns the screen off through the stock `main_close_screen` command (B14).
- */
-@Composable
-private fun Rail(page: Page, onSelect: (Page) -> Unit, onHomeLongPress: () -> Unit) {
-    val ink = LocalInk.current
-    val railPage = NavigatorImpl.railPageOf(page)
-    ClaCard(Modifier.offset(Tokens.RAIL_X.px, Tokens.PAD.px).size(Tokens.RAIL_W.px, Tokens.USABLE_H.px), padding = 16, paddingTop = 36) {
-        Column(
-            // DESIGN: vertical padding 36 (the card's own bottom padding is 16).
-            Modifier.fillMaxSize().padding(bottom = 20.px),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            if (page != Page.HOME) {
-                val wall by rememberWallTime()
-                BasicText(Format.time(wall, is24Hour()), style = text(26, FontWeight.SemiBold))
-            }
-            Page.rail.forEach { p ->
-                IconTile(
-                    icon = railIcon(p),
-                    size = 80,
-                    iconSize = 34,
-                    radius = 26,
-                    active = p == railPage,
-                    tint = ink.silver,
-                    contentDescription = railLabel(p),
-                    onLongClick = if (p == Page.HOME) onHomeLongPress else null,
-                    onClick = { onSelect(p) },
-                )
-            }
-        }
-    }
-}
-
-internal fun railLabel(p: Page) = when (p) {
-    Page.HOME -> "Home"
-    Page.MEDIA -> "Media"
-    Page.PHONE -> "Phone"
-    Page.CAR -> "Car"
-    else -> "Apps"
-}
-
-private fun railIcon(p: Page) = when (p) {
-    Page.HOME -> Icons.Home
-    Page.MEDIA -> Icons.Music
-    Page.PHONE -> Icons.Phone
-    Page.CAR -> Icons.Car
-    else -> Icons.Apps
 }
 
 /**
