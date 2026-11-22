@@ -144,7 +144,7 @@ class SpeedFusionAndRestoreTest {
         assertEquals(UiAction.Activate, m.map(ev(InputKey.PRESS), home))
         assertEquals(UiAction.FocusNext, m.map(ev(InputKey.TURN_RIGHT, ButtonState.DOWN), home))
         assertEquals(UiAction.FocusPrev, m.map(ev(InputKey.TURN_LEFT, ButtonState.DOWN), home))
-        // Without the card: F4's Home mapping.
+        // Without the card: F4's Home mapping (owner decision 2026-11-21: turn = next tab, push = play/pause).
         assertEquals(UiAction.PlayPause, m.map(ev(InputKey.PRESS), home.copy(callCardShown = false, callActive = false)))
         // Which overlays count: the ringing/dialing card, not the compact active-call banner, not on the Phone page.
         assertTrue(callCardShown(OverlayEvent.Call(CallState.Ringing("A", null)), Page.HOME))

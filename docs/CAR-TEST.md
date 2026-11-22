@@ -135,11 +135,13 @@ Goal: install, first boot, everything works while parked.
 - [ ] The bar's level follows the car volume (note if it doesn't).
 
 **Console knob**
-- [ ] On Home: turn = previous/next song (one per notch).
-- [ ] Push = play/pause.
-- [ ] Slide left/right = rail page.
-- [ ] Back = back. Star = Home.
-- [ ] Other pages: turn moves the focus ring, push opens.
+- [ ] Turn clockwise = next tab down the rail (Home, Media, Phone, Car, Apps), anticlockwise = back up; stops at both ends.
+- [ ] A fast spin lands on the right tab without flashing the pages in between.
+- [ ] Slide up/down = previous/next tab too.
+- [ ] Slide right/left = next/previous song on every page (not during a call).
+- [ ] Push on Home and Media = play/pause.
+- [ ] Push on Phone, Car, Apps or Settings = the focus ring appears; turn moves it, push opens, Back hides it (turn switches tabs again).
+- [ ] Star = Home.
 
 **Climate**
 - [ ] Change temperature or fan on the climate panel.

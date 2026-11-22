@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import app.clahome.core.CarPlayPhase
 import app.clahome.core.CarPlayState
 import app.clahome.core.Packages
+import app.clahome.core.StockMenu
 import app.clahome.ui.pages.cappedWhileMoving
 import app.clahome.ui.pages.enabled
 import app.clahome.ui.pages.tileKeys
@@ -155,13 +156,17 @@ class AppCatalogTest {
         )
         val tiles = appTiles(installed, turn = null, carPlay = CarPlayState(), graph = fake, context = app)
         assertEquals(
-            listOf("Waze", "Spotify", "YT Music", "CarPlay", "Google Maps", "Radio", "Play Store", "Pocket Casts", "Settings"),
+            listOf("Waze", "Spotify", "YT Music", "CarPlay", "Google Maps", "Mercedes", "Play Store", "Pocket Casts", "Settings"),
             tiles.map { it.label },
         )
         val byLabel = tiles.associateBy { it.label }
         assertTrue("CarPlay doesn't need ZLink's launcher entry (it is hidden)", byLabel.getValue("CarPlay").available)
         assertFalse("a missing pinned app stays, unavailable", byLabel.getValue("YT Music").available)
-        assertTrue("the car's own screen opens while moving", byLabel.getValue("Radio").enabled(moving = true))
+        // "Mercedes" (it was "Radio", owner decision 2026-11-21): the car's original screen, main_original.
+        val mercedes = byLabel.getValue("Mercedes")
+        assertTrue("the car's own screen opens while moving", mercedes.enabled(moving = true))
+        mercedes.onClick()
+        assertEquals(listOf(StockMenu.ORIGINAL), fake.stockCommands)
         assertTrue(byLabel.getValue("CarPlay").enabled(moving = true))
         assertFalse(byLabel.getValue("Pocket Casts").enabled(moving = true))
 
@@ -173,14 +178,14 @@ class AppCatalogTest {
     }
 
     @Test
-    fun theMovingCapKeepsThePinnedTilesWithRadioAndSettings() {
+    fun theMovingCapKeepsThePinnedTilesWithMercedesAndSettings() {
         val fake = FakeServices(app)
         val many = (1..40).map { LaunchableApp("com.owner.app$it", "App %02d".format(it)) }
         val tiles = appTiles(many, null, CarPlayState(), fake, app)
         val capped = cappedWhileMoving(tiles)
         assertEquals(AppCatalog.MAX_TILES, capped.size)
         assertEquals(tiles.take(AppCatalog.PINNED_TILES).map { it.label }, capped.take(AppCatalog.PINNED_TILES).map { it.label })
-        assertEquals("Radio", capped[5].label)
+        assertEquals("Mercedes", capped[5].label)
         assertEquals("Settings", capped.last().label)
     }
 

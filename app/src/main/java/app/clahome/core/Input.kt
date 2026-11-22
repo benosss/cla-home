@@ -67,17 +67,28 @@ interface InputSource {
     val events: SharedFlow<InputEvent>
 }
 
-/** What a key means, after page- and call-aware mapping (docs/SPEC.md section 4). */
+/**
+ * What a key means, after page- and call-aware mapping (REQUIREMENTS F4). The knob actions are relative: the UI
+ * decides by its knob level (owner decision 2026-11-21) whether a turn switches the rail tab or moves the focus ring.
+ */
 sealed interface UiAction {
     data object NextTrack : UiAction
     data object PrevTrack : UiAction
     data object PlayPause : UiAction
+
+    /** Knob turn anticlockwise: previous tab up the rail, or (inside a page or on an overlay) the previous item. */
     data object FocusPrev : UiAction
+
+    /** Knob turn clockwise: next tab down the rail, or (inside a page or on an overlay) the next item. */
     data object FocusNext : UiAction
+
+    /** Knob push: enter the page (focus ring on its first item), or open the focused item. */
     data object Activate : UiAction
-    data object RailPrev : UiAction
-    data object RailNext : UiAction
+
+    /** Knob slide up: previous tab, or one row up inside a page. */
     data object ScrollUp : UiAction
+
+    /** Knob slide down: next tab, or one row down inside a page. */
     data object ScrollDown : UiAction
     data object Back : UiAction
     data object Home : UiAction
@@ -101,8 +112,15 @@ data class InputContext(
 )
 
 /**
- * Turns [InputEvent]s into [UiAction]s: knob turns skip tracks on Home (max one per 500 ms) and move focus
- * elsewhere; Answer/Hang-up mean next/previous track only when no call is active; and so on.
+ * Pages where the knob push plays/pauses the music (REQUIREMENTS F4, owner decision 2026-11-21). On every other page
+ * the push enters the page (the knob focus ring appears) and then opens the focused item.
+ */
+fun knobPressPlaysMusic(page: Page): Boolean = page == Page.HOME || page == Page.MEDIA
+
+/**
+ * Turns [InputEvent]s into [UiAction]s: knob turn and slide up/down = rail tab or focus (the UI's knob level), slide
+ * left/right = previous/next track (max one per 500 ms), push = play/pause on Home and Media; Answer/Hang-up mean
+ * next/previous track only when no call is active; and so on.
  *
  * The context hook is [context]: implementations derive it from [Navigator.page], [CallSource.state] and
  * [AppServices.homeVisible], and expose it for diagnostics and tests. [actions] is hot with no replay,

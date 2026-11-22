@@ -102,10 +102,10 @@ Every steering-wheel and console-knob event is logged as `<<<onHandleIdriver EId
 | Wheel mute | `MUTE` | Stock mutes; overlay |
 | Wheel voice | `SPEECH` | Unused. The stock launcher then flips to the original-car view; try not to fight it, just document. |
 | Left spoke ◀▶▲▼ OK Back | (nothing) | Instrument cluster only; never reaches the unit |
-| Knob turn | `TURN_LEFT` / `TURN_RIGHT` (BTN_DOWN, one per detent, ~80–100 ms apart when spun fast) | Home: previous/next track, **max 1 skip per 500 ms**. Other pages: move focus |
-| Knob push | `PRESS` | Home: play/pause. Other pages: activate focus |
-| Knob slide left/right | `LEFT` / `RIGHT` | Move between rail pages |
-| Knob slide up/down | `UP` / `DOWN` | Home: nothing. Other pages: scroll |
+| Knob turn | `TURN_LEFT` / `TURN_RIGHT` (BTN_DOWN, one per detent, ~80–100 ms apart when spun fast) | Previous/next rail tab (a fast spin is coalesced); inside a page: move focus (REQUIREMENTS F4, owner decision 2026-11-21) |
+| Knob push | `PRESS` | Home and Media: play/pause. Other pages: enter the page, then activate focus |
+| Knob slide left/right | `LEFT` / `RIGHT` | Previous/next track, **max 1 skip per 500 ms**; nothing during a call |
+| Knob slide up/down | `UP` / `DOWN` | Previous/next rail tab; inside a page: one row |
 | Knob Back button | `BACK` | Back |
 | Knob star button | `HOME` | Home |
 

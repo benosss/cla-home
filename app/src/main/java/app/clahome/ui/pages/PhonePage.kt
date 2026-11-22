@@ -80,7 +80,8 @@ internal fun phoneOpensWhile(moving: Boolean, call: CallState): Boolean = !movin
 /**
  * Phone page (DESIGN "Phone page"): the stock BT phone UI behind "Open phone", the call in progress with its
  * buttons (this page replaces the call overlay), and the recent calls of this trip. Knob order: the call
- * buttons, Open phone, then the recent calls.
+ * buttons, Open phone, then the recent calls. Like the call card it replaces, a ringing or dialing call puts the knob
+ * in the page with the ring on Answer / Hang up, so one push answers (a push expecting to answer never declines).
  */
 @Composable
 internal fun PhonePage(m: PhoneModel, a: PhoneActions) {
@@ -88,7 +89,9 @@ internal fun PhonePage(m: PhoneModel, a: PhoneActions) {
     val calls = m.recent.take(MAX_LIST_ROWS)
     val buttons = callButtons(m.call)
     val canOpen = phoneOpensWhile(m.moving, m.call)
-    BindKnobFocus(buttons.size + 1 + calls.size) { i ->
+    val entry = buttons.indexOf("Answer").coerceAtLeast(0)
+    val callCard = m.call.takeIf { it is CallState.Ringing || it is CallState.Dialing }?.javaClass
+    BindKnobFocus(buttons.size + 1 + calls.size, entry = entry, enterFor = callCard) { i ->
         when {
             i < buttons.size -> if (buttons[i] == "Answer") a.answer() else a.hangUp()
             canOpen -> a.openPhone()

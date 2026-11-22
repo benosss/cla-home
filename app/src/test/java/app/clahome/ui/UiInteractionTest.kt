@@ -10,6 +10,7 @@ import android.graphics.Rect
 import android.provider.Settings
 import android.view.View
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -17,6 +18,7 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import app.clahome.core.CallState
@@ -78,11 +80,19 @@ class UiInteractionTest {
         compose.waitForIdle()
     }
 
+    /** Knob actions; the fake clock stands still, so a run of turns is a fast spin: [spinEnds] lets it land. */
     private fun knob(vararg actions: UiAction) {
         actions.forEach {
             fake.uiActions.tryEmit(it)
             compose.waitForIdle()
         }
+        spinEnds()
+    }
+
+    /** Runs the UI's clock past the knob's spin window, so a coalesced tab change shows (KnobTabs.flush). */
+    private fun spinEnds() {
+        compose.mainClock.advanceTimeBy(TAB_SPIN_COALESCE_MS + 50)
+        compose.waitForIdle()
     }
 
     private fun page() = fake.navigator.page.value
@@ -155,20 +165,96 @@ class UiInteractionTest {
     fun knobMovesBySelectionAndByRowOnTheAppsGrid() {
         installApps()
         show(Page.APPS)
-        // Waze, Spotify, YT Music, CarPlay / Google Maps, Radio, Play Store, Podcasts / Settings
-        knob(UiAction.FocusNext) // first use: Waze
+        // Waze, Spotify, YT Music, CarPlay / Google Maps, Mercedes, Play Store, Podcasts / Settings
+        knob(UiAction.Activate) // enters the page: Waze
+        knob(UiAction.FocusNext, UiAction.FocusPrev) // turn moves the ring, not the tab
+        assertEquals(Page.APPS, page())
         knob(UiAction.ScrollDown) // one row down: Google Maps
         knob(UiAction.ScrollUp, UiAction.ScrollDown) // and back
         knob(UiAction.ScrollDown) // the last row: Settings
         knob(UiAction.ScrollDown) // no row below: stays
         knob(UiAction.Activate)
         assertEquals(Page.SETTINGS, page())
-        knob(UiAction.Back)
+        knob(UiAction.Back) // Settings opens at tab level: Back goes up a page
         assertEquals(Page.APPS, page())
-        knob(UiAction.RailPrev)
+        knob(UiAction.FocusPrev) // a new page is at tab level: the turn switches the tab
         assertEquals(Page.CAR, page())
         knob(UiAction.Home)
         assertEquals(Page.HOME, page())
+    }
+
+    @Test
+    fun rotatingOnHomeLandsOnMedia() {
+        show(Page.HOME)
+        knob(UiAction.FocusNext)
+        assertEquals(Page.MEDIA, page())
+        compose.onNodeWithText("Car radio").assertExists() // the Media page is really on screen
+        // Slide down/up are tab steps too; anticlockwise goes back up the rail and stops at Home (no wrap-around).
+        knob(UiAction.ScrollDown)
+        assertEquals(Page.PHONE, page())
+        knob(UiAction.ScrollUp, UiAction.FocusPrev, UiAction.FocusPrev)
+        assertEquals(Page.HOME, page())
+    }
+
+    @Test
+    fun knobBackLeavesThePageLevelAndTheTurnSwitchesTabsAgain() {
+        show(Page.CAR)
+        knob(UiAction.Activate) // enters: the ring on Original screen
+        knob(UiAction.FocusNext) // moves the ring (one item: stays), not the tab
+        assertEquals(Page.CAR, page())
+        knob(UiAction.Back) // back to tab level, still on Car
+        assertEquals(Page.CAR, page())
+        assertTrue(fake.stockCommands.isEmpty())
+        knob(UiAction.FocusNext)
+        assertEquals(Page.APPS, page())
+    }
+
+    @Test
+    fun aTouchOrANavigationResetsTheKnobToTabLevel() {
+        installApps()
+        show(Page.APPS)
+        knob(UiAction.Activate) // in the page
+        compose.onRoot().performTouchInput {
+            down(Offset(1500f, 700f))
+            cancel()
+        }
+        compose.waitForIdle()
+        knob(UiAction.FocusPrev) // tab level again: previous tab
+        assertEquals(Page.CAR, page())
+        knob(UiAction.Activate) // in the Car page
+        compose.runOnIdle { fake.navigator.navigate(Page.PHONE) }
+        compose.waitForIdle()
+        compose.runOnIdle { fake.navigator.navigate(Page.CAR) }
+        compose.waitForIdle()
+        knob(UiAction.FocusNext) // a navigation left the page: tab level
+        assertEquals(Page.APPS, page())
+    }
+
+    @Test
+    fun theKnobCantOpenALockedTileWhileMoving() {
+        installApps()
+        fake.drivingState.value = DrivingState(speedKmh = 48, moving = true)
+        show(Page.APPS)
+        knob(UiAction.Activate, UiAction.FocusNext, UiAction.Activate) // Spotify: locked while moving (A12)
+        assertTrue(fake.mediaCommands.isEmpty())
+        assertEquals(Page.APPS, page())
+    }
+
+    @Test
+    fun aWarningTakesTheKnobOnlyOffHomeAndMedia() {
+        fake.overlays.post(OverlayEvent.Warning("lights", WarningKind.LIGHTS_ON_PARKED, "Lights are on", "The engine is off"))
+        show(Page.HOME)
+        knob(UiAction.FocusNext) // Home: the turn still switches tabs (the warning covers only a strip)
+        assertEquals(Page.MEDIA, page())
+        compose.runOnIdle { fake.navigator.navigate(Page.CAR) }
+        compose.waitForIdle()
+        knob(UiAction.FocusNext, UiAction.ScrollDown) // Car: the warning's Dismiss takes the knob
+        assertEquals(Page.CAR, page())
+        knob(UiAction.Back) // dismisses it
+        assertNull(fake.overlays.visible.value)
+        assertEquals(Page.CAR, page())
+        knob(UiAction.FocusNext)
+        assertEquals(Page.APPS, page())
     }
 
     @Test
@@ -213,8 +299,10 @@ class UiInteractionTest {
         show(Page.PHONE)
         compose.onAllNodesWithText("Incoming call · Mobile").assertCountEquals(0)
         compose.onNodeWithText("Incoming call").assertExists()
-        knob(UiAction.FocusNext, UiAction.FocusNext, UiAction.Activate)
+        // Like the card it replaces, the ringing call puts the knob on Answer: one push answers.
+        knob(UiAction.Activate)
         assertEquals(1, fake.answered)
+        assertEquals(0, fake.hungUp)
         // On another page the card is back.
         compose.runOnIdle { fake.navigator.navigate(Page.CAR) }
         compose.waitForIdle()
@@ -331,7 +419,9 @@ class UiInteractionTest {
         compose.onNodeWithText("On call · 1:35").assertExists()
         // Labelled, never colour alone (the page shows the call itself instead of the banner).
         compose.onNodeWithText("Hang up").assertExists()
-        knob(UiAction.FocusNext, UiAction.Activate)
+        knob(UiAction.Activate) // enters the page, ring on Hang up
+        assertEquals(0, fake.hungUp)
+        knob(UiAction.Activate)
         assertEquals(1, fake.hungUp)
     }
 
@@ -386,13 +476,14 @@ class UiInteractionTest {
     }
 
     @Test
-    fun radioOpensTheCarsOwnRadioScreenEvenWhileMoving() {
+    fun theMercedesTileOpensTheCarsOriginalScreenEvenWhileMoving() {
         installApps("com.android.fmradio")
         fake.drivingState.value = DrivingState(speedKmh = 40, moving = true)
         show(Page.APPS)
-        compose.onNodeWithText("Radio").performClick()
+        compose.onAllNodesWithText("Radio").assertCountEquals(0) // renamed (owner decision 2026-11-21, B17)
+        compose.onNodeWithText("Mercedes").performClick()
         compose.waitForIdle()
-        assertEquals(listOf(StockMenu.RADIO), fake.stockCommands) // the stock launcher's main_radio, never an app
+        assertEquals(listOf(StockMenu.ORIGINAL), fake.stockCommands) // the stock launcher's main_original, never an app
         assertNull(shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity)
         compose.onAllNodesWithText("com.android.fmradio").assertCountEquals(0)
     }

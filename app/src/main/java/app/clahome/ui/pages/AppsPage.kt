@@ -76,7 +76,7 @@ internal fun appTileHeight(count: Int): Int {
 }
 
 /**
- * The 6-row cap while moving (A12) applies to the list in the middle: the pinned tiles (with Radio) and the last tile
+ * The 6-row cap while moving (A12) applies to the list in the middle: the pinned tiles (with Mercedes) and the last tile
  * (our Settings, with Screen off) always stay, however many other apps are installed.
  */
 internal fun cappedWhileMoving(all: List<AppTile>, max: Int = AppCatalog.MAX_TILES, pinned: Int = AppCatalog.PINNED_TILES): List<AppTile> {
@@ -105,7 +105,7 @@ internal fun AppTile.enabled(moving: Boolean) = available && !(moving && fullScr
 /**
  * The Apps grid (DESIGN "Apps page"; which apps, in which order: AppCatalog). While moving, tiles that open
  * full-screen app UIs show a lock and don't open (Waze full screen and CarPlay are allowed: both are driving
- * interfaces; so is Radio, the car's own screen), and the grid is capped at 6 rows (A12).
+ * interfaces; so is Mercedes, the car's original screen), and the grid is capped at 6 rows (A12).
  */
 @Composable
 internal fun AppsPage(all: List<AppTile>, moving: Boolean) {

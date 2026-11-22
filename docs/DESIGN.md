@@ -114,7 +114,7 @@ Not mocked; keep it consistent and minimal:
 ## Apps page (rail: Apps active)
 
 Grid of large tiles (icon 96, label 24, tile ≥ 200×180):
-- Waze (full screen), Spotify, YT Music, CarPlay (ZLink; "Starting CarPlay…" while it is unhidden and opened, disabled with a hint if not installed), Google Maps, Radio (the car's own radio screen), Play Store, then the owner's apps (own icon on a standard plate), then Settings.
+- Waze (full screen), Spotify, YT Music, CarPlay (ZLink; "Starting CarPlay…" while it is unhidden and opened, disabled with a hint if not installed), Google Maps, Mercedes (the car's original screen, car-front line icon), Play Store, then the owner's apps (own icon on a standard plate), then Settings.
 - **Settings** (ours): Sound (opens stock EQ via `changeMenu main_setting` for now), Brightness, Screen off (`main_close_screen`), Spotify account (sign in/out), Mercedes system settings (stock), About/diagnostics (data-source health: log reader status, last frame time, Waze host strategy, Visualizer status).
 - While moving, tiles that open full-screen app UIs show a lock badge and don't open (Waze full screen is allowed).
 

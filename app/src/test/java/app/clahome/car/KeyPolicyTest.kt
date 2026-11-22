@@ -20,8 +20,11 @@ class KeyPolicyTest {
     @Test
     fun normalKeysGoThroughTheMapper() {
         val p = KeyPolicy()
-        assertEquals(KeyOutcome(UiAction.NextTrack), p.handle(down(InputKey.TURN_RIGHT), home))
-        assertEquals(KeyOutcome(UiAction.RailNext), p.handle(up(InputKey.RIGHT), carPage))
+        assertEquals(KeyOutcome(UiAction.FocusNext), p.handle(down(InputKey.TURN_RIGHT), home))
+        assertEquals(KeyOutcome(UiAction.ScrollDown), p.handle(up(InputKey.DOWN), home))
+        assertEquals(KeyOutcome(UiAction.PlayPause), p.handle(up(InputKey.PRESS), home))
+        assertEquals(KeyOutcome(UiAction.Activate), p.handle(up(InputKey.PRESS), carPage))
+        assertEquals(KeyOutcome(UiAction.NextTrack), p.handle(up(InputKey.RIGHT), carPage))
         assertEquals(KeyOutcome(UiAction.NextTrack), p.handle(up(InputKey.PICK_UP, at = 1_000), carPage))
         assertEquals(KeyOutcome(), p.handle(up(InputKey.SPEECH), home)) // unused (owner decision)
         assertEquals(KeyOutcome(), p.handle(up(InputKey.VOL_ADD), home)) // stock volume; overlay only
@@ -34,6 +37,9 @@ class KeyPolicyTest {
         // Android visible: the stock launcher answers / hangs up itself; we do nothing (no double handling).
         assertEquals(KeyOutcome(), p.handle(up(InputKey.PICK_UP), ringing))
         assertEquals(KeyOutcome(), p.handle(up(InputKey.HANG_UP), ringing))
+        // Nor do the knob slides skip the music under the call.
+        assertEquals(KeyOutcome(), p.handle(up(InputKey.RIGHT), ringing))
+        assertEquals(KeyOutcome(), p.handle(up(InputKey.LEFT), ringing))
     }
 
     @Test
@@ -57,16 +63,23 @@ class KeyPolicyTest {
     }
 
     @Test
-    fun underAHardwareLayerThePageStaysPutButTrackKeysWork() {
+    fun underAHardwareLayerThePageStaysPutButTheWheelTrackKeysWork() {
         val p = KeyPolicy()
         val reversing = carPage.copy(androidCovered = true, reverseGear = true)
-        assertEquals(KeyOutcome(), p.handle(up(InputKey.RIGHT), reversing))
         assertEquals(KeyOutcome(), p.handle(up(InputKey.BACK), reversing))
         assertEquals(KeyOutcome(), p.handle(up(InputKey.HOME), reversing))
         assertEquals(KeyOutcome(), p.handle(down(InputKey.TURN_LEFT), reversing))
+        assertEquals(KeyOutcome(), p.handle(up(InputKey.UP), reversing))
+        assertEquals(KeyOutcome(), p.handle(up(InputKey.PRESS), reversing))
         assertEquals(KeyOutcome(UiAction.NextTrack), p.handle(up(InputKey.PICK_UP), reversing))
-        val homeReversing = home.copy(androidCovered = true)
-        assertEquals(KeyOutcome(UiAction.PlayPause), p.handle(up(InputKey.PRESS), homeReversing))
+        assertEquals(KeyOutcome(UiAction.PrevTrack), p.handle(up(InputKey.HANG_UP), reversing))
+        // On the original screen the knob drives the Mercedes menus: its slides and push don't also skip or pause our
+        // music (and nothing moves under the layer).
+        val original = home.copy(androidCovered = true)
+        assertEquals(KeyOutcome(), p.handle(up(InputKey.RIGHT, at = 5_000), original))
+        assertEquals(KeyOutcome(), p.handle(up(InputKey.LEFT, at = 6_000), original))
+        assertEquals(KeyOutcome(), p.handle(up(InputKey.PRESS), original))
+        assertEquals(KeyOutcome(UiAction.NextTrack), p.handle(up(InputKey.PICK_UP), original))
     }
 
     @Test

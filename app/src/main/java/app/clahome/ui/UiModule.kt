@@ -76,7 +76,6 @@ import app.clahome.core.Page
 import app.clahome.core.SendToCarRelay
 import app.clahome.core.SharedRoute
 import app.clahome.core.StockHooks
-import app.clahome.core.StockMenu
 import app.clahome.core.UiAction
 import app.clahome.ui.components.BlobBackground
 import app.clahome.ui.components.ClaCard
@@ -118,10 +117,12 @@ import app.clahome.ui.theme.Tokens
 import app.clahome.ui.theme.px
 import app.clahome.ui.theme.text
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.scan
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** UI area factory: the navigator and HomeActivity's whole content. */
@@ -417,7 +418,7 @@ internal fun displayed(c: CarState): CarState =
     c.copy(speedKmh = null, rpm = null, lastFrameAtMs = c.lastFrameAtMs?.let { 0L })
 
 /**
- * Apps page tiles (AppCatalog has the rule): Waze, Spotify, YT Music, CarPlay, Google Maps, Radio, Play Store (always
+ * Apps page tiles (AppCatalog has the rule): Waze, Spotify, YT Music, CarPlay, Google Maps, Mercedes, Play Store (always
  * shown; a missing app says why), the apps the owner installed, then our Settings. [installed] null = still loading
  * (pinned tiles show as available). [carPlay] is the CarPlay tile's state (B12): ZLink is hidden until it is tapped,
  * so its tile never depends on [installed].
@@ -441,9 +442,10 @@ internal fun appTiles(installed: List<LaunchableApp>?, turn: NextTurn?, carPlay:
             onClick = graph.carPlay::open,
         ),
         AppTile("Google Maps", Icons.Map, fullScreen = true, available = has(Packages.GOOGLE_MAPS), hint = "Not installed") { launch(context, Packages.GOOGLE_MAPS) },
-        // The car's own radio screen through the stock launcher (`main_radio`; its ChangeMenuReceiver treats it exactly like
-        // `main_original`), never Android's FM radio app. Not an Android app screen, so it opens while moving (B1).
-        AppTile("Radio", Icons.Radio, fullScreen = false) { graph.stockLauncher.changeMenu(StockMenu.RADIO) },
+        // "Mercedes" (owner decision 2026-11-21, B17): the car's original screen through the stock launcher's `main_original`,
+        // like the Car page's "Original screen" (the stock ChangeMenuReceiver treats `main_radio` the same), never Android's
+        // FM radio app. Not an Android app screen, so it opens while moving (B1).
+        AppTile("Mercedes", Icons.CarFront, fullScreen = false, onClick = graph.stockLauncher::openOriginalScreen),
         AppTile("Play Store", Icons.Store, fullScreen = true, available = has(Packages.PLAY_STORE), hint = "Not installed") { launch(context, Packages.PLAY_STORE) },
     )
     val others = AppCatalog.arrange(installed.orEmpty()).filter { it.packageName !in AppCatalog.PINNED }.map { app ->
@@ -632,41 +634,79 @@ private fun KnobActions(graph: AppServices, focus: KnobFocus, overlayFocus: Knob
     val currentFocus by rememberUpdatedState(focus)
     val currentOverlayFocus by rememberUpdatedState(overlayFocus)
     val currentOverlay by rememberUpdatedState(overlay)
+    val tabs = remember { KnobTabs() }
     LaunchedEffect(graph, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            var spinEnd: Job? = null
             graph.inputRouter.actions.collect { action ->
-                handleKnob(action, graph, currentFocus, currentOverlayFocus, currentOverlay)
+                if (handleKnob(action, graph, currentFocus, currentOverlayFocus, currentOverlay, tabs)) {
+                    // A fast spin: show the tab it lands on once the knob stops.
+                    spinEnd?.cancel()
+                    spinEnd = launch {
+                        delay(tabs.windowMs)
+                        tabs.flush(graph.navigator.page.value)?.let(graph.navigator::navigate)
+                    }
+                }
             }
         }
     }
 }
 
 /**
- * What a knob action does in the UI (F4, other pages). While an overlay with buttons is up (call card,
- * warning), turn and push go to its buttons. Back dismisses a warning, else goes up a page. (A 360 view opened
- * from the Car page is closed by the car area's key policy before Back/star ever get here.)
+ * What a knob action does in the UI (REQUIREMENTS F4, owner decision 2026-11-21). While an overlay takes the knob
+ * ([overlayTakesKnob]: call card, warnings off Home/Media), turn, slide up/down and push go to its buttons. Otherwise
+ * at tab level turn and slide up/down switch the rail tab ([KnobTabs]) and a push on Phone, Car, Apps or Settings
+ * enters the page; inside it they move the ring and open the focused item, and Back returns to tab level. Back at tab
+ * level dismisses a warning, else goes up a page. Returns true when [tabs] holds a fast spin's tab for
+ * [KnobTabs.flush]. (Track keys and play/pause are AppGraph's.)
  */
-internal fun handleKnob(action: UiAction, graph: AppServices, focus: KnobFocus, overlayFocus: KnobFocus, overlay: OverlayEvent?) {
+internal fun handleKnob(
+    action: UiAction,
+    graph: AppServices,
+    focus: KnobFocus,
+    overlayFocus: KnobFocus,
+    overlay: OverlayEvent?,
+    tabs: KnobTabs = KnobTabs(),
+    nowMs: Long = graph.env.clock.nowMs(),
+): Boolean {
     val nav = graph.navigator
-    val overlayHasButtons = overlayButtons(overlay).isNotEmpty()
-    val target = if (overlayHasButtons) overlayFocus else focus
+    val page = nav.page.value
+    val toOverlay = overlayTakesKnob(overlay, page)
+    val inPage = !toOverlay && knobEntersPage(page) && focus.inPage
+    fun tab(delta: Int): Boolean {
+        tabs.step(page, delta, nowMs)?.let(nav::navigate)
+        return tabs.spinning
+    }
     when (action) {
         UiAction.Back -> when {
+            inPage -> focus.clear()
             overlay != null && overlay.dismissible -> graph.overlays.dismiss(overlay.key)
             else -> nav.back()
         }
         UiAction.Home -> nav.navigate(Page.HOME)
-        UiAction.RailPrev, UiAction.RailNext -> {
-            val delta = if (action == UiAction.RailNext) 1 else -1
-            nav.navigate(NavigatorImpl.railNeighbour(nav.page.value, delta))
+        UiAction.FocusPrev, UiAction.FocusNext -> {
+            val delta = if (action == UiAction.FocusNext) 1 else -1
+            when {
+                toOverlay -> overlayFocus.move(delta)
+                inPage -> focus.move(delta)
+                else -> return tab(delta)
+            }
         }
-        UiAction.FocusPrev -> target.move(-1)
-        UiAction.FocusNext -> target.move(1)
-        UiAction.ScrollUp -> if (overlayHasButtons) target.move(-1) else target.moveRow(-1)
-        UiAction.ScrollDown -> if (overlayHasButtons) target.move(1) else target.moveRow(1)
-        UiAction.Activate -> target.activate()
+        UiAction.ScrollUp, UiAction.ScrollDown -> {
+            val delta = if (action == UiAction.ScrollDown) 1 else -1
+            when {
+                toOverlay -> overlayFocus.move(delta)
+                inPage -> focus.moveRow(delta)
+                else -> return tab(delta)
+            }
+        }
+        UiAction.Activate -> when {
+            toOverlay -> overlayFocus.activate()
+            knobEntersPage(page) -> focus.activate() // enters the page, or opens the focused item
+        }
         UiAction.NextTrack, UiAction.PrevTrack, UiAction.PlayPause -> Unit
     }
+    return false
 }
 
 /** The Visualizer runs only while a visualiser is on screen (the source also checks visibility/standby). */
