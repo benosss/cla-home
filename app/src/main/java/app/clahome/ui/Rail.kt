@@ -64,10 +64,10 @@ import kotlin.math.roundToInt
  * passes. Leaving Home brings the rail clock in: the items glide to their new places (snappy) while the clock fades
  * in, instead of jumping. At rest it is pixel for pixel the v2 rail: a metal 80 px pill behind the active icon.
  * Everything animated is read in the placement or draw phase: a glide never recomposes the rail.
- * [layer] goes right after the card's position (the boot settle).
+ * [modifier] goes right after the card's position (the boot settle layer).
  */
 @Composable
-internal fun Rail(page: Page, onSelect: (Page) -> Unit, onHomeLongPress: () -> Unit, layer: Modifier = Modifier) {
+internal fun Rail(page: Page, onSelect: (Page) -> Unit, onHomeLongPress: () -> Unit, modifier: Modifier = Modifier) {
     val ink = LocalInk.current
     val motion = LocalMotion.current
     val policy by rememberUpdatedState(motion)
@@ -80,7 +80,7 @@ internal fun Rail(page: Page, onSelect: (Page) -> Unit, onHomeLongPress: () -> U
     // One collector for the rail's life: a new target interrupts the running glide with the speed it has.
     LaunchedEffect(state) { state.follow({ target }, { policy }) }
 
-    ClaCard(Modifier.offset(Tokens.RAIL_X.px, Tokens.PAD.px).then(layer).size(Tokens.RAIL_W.px, Tokens.USABLE_H.px), padding = 16, paddingTop = 36) {
+    ClaCard(Modifier.offset(Tokens.RAIL_X.px, Tokens.PAD.px).then(modifier).size(Tokens.RAIL_W.px, Tokens.USABLE_H.px), padding = 16, paddingTop = 36) {
         Layout(
             content = {
                 // First, so it draws behind the icons.

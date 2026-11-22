@@ -37,6 +37,8 @@ rehearsed with `--dry-run` against the fake adb (`deploy/testing/`). (One device
 | Secret scan | Neither the ntfy topic nor the Spotify client id appears in any tracked or new file (checked without printing them). The deploy tests prove a fake topic never reaches an adb argument or a script's output. |
 | Deploy scripts | `bash -n` for every `deploy/*.sh` and the fakes. `--dry-run` rehearsals of preflight, install, update, update `--revert`, collect and rollback through the fake adb, which records every argv; preflight and collect issue no mutating command (`CarTestKitScriptsTest`). shellcheck isn't installed on this machine. |
 
+**Motion (`motion/ios`, 2026-11-22):** the four motion areas and `fix/knob` merged; `assembleDebug testDebugUnitTest lintDebug assembleRelease` green (827 JVM tests, 0 failures, 84 recordings skipped without `-Pmotion.record=true`; lint no issues); release signer SHA-1 `27196e38…6eee33dfa` unchanged, APK 2,810,452 bytes; nine goldens re-recorded on purpose (see `docs/MOTION.md` Implementation notes); frame timings on the car still to check (`docs/PERFORMANCE.md` Motion).
+
 **Tests by area:**
 
 | Area | Tests |

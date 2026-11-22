@@ -193,7 +193,7 @@ object UiModule {
                             .clearFocusOnTouch(focus),
                     ) {
                         BlobBackground(media?.colors ?: MediaColors.Neutral, speed, night, active = !stock.standby && !screenOff)
-                        Rail(page, onSelect = graph.navigator::navigate, onHomeLongPress = graph.stockLauncher::closeScreen, layer = Modifier.settleLayer(boot.rail))
+                        Rail(page, onSelect = graph.navigator::navigate, onHomeLongPress = graph.stockLauncher::closeScreen, modifier = Modifier.settleLayer(boot.rail))
                         // A direct child of this Box, outside the pages' shared-element layout: the Waze panel hosts a
                         // separate surface and never animates (L6, G3). MotionRulesTest keeps it that way.
                         WazePanel(graph, onHome = page == Page.HOME, night = night)
