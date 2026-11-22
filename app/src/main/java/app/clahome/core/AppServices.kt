@@ -1,5 +1,6 @@
 package app.clahome.core
 
+import app.clahome.media.picks.MusicPicks
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -34,6 +35,12 @@ interface AppServices {
     val media: MediaRepository
     val visualizer: VisualizerSource
     val spotify: SpotifyHandoff
+
+    /**
+     * The Home music card's lists (Up next, Recent, Playlists) and play-on-the-car (media/picks). AppGraph overrides it
+     * with the media/picks implementation; null (the default, for fakes) shows the card without its chips.
+     */
+    val musicPicks: MusicPicks? get() = null
 
     // system/
     val connectivity: ConnectivityProvider
