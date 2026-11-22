@@ -72,13 +72,13 @@ internal class NavMotionRecordingsTest(private val variant: MotionRecorder.Varia
         },
     )
 
-    /** Down the rail, Home to Media (the knob's slide): the page rises 24 px, the rail clock comes in. */
+    /** Down the rail, Home to Media (a knob turn at tab level): the page rises 24 px, the rail clock comes in. */
     @Test
-    fun pageDown() = check(recorder().record("page_down", Page.HOME, zoom = PAGE) { at(0) { knob(UiAction.RailNext) } })
+    fun pageDown() = check(recorder().record("page_down", Page.HOME, zoom = PAGE) { at(0) { knob(UiAction.FocusNext) } })
 
     /** Up the rail, Car to Phone: the page drops 24 px. */
     @Test
-    fun pageUp() = check(recorder().record("page_up", Page.CAR, zoom = PAGE) { at(0) { knob(UiAction.RailPrev) } })
+    fun pageUp() = check(recorder().record("page_up", Page.CAR, zoom = PAGE) { at(0) { knob(UiAction.FocusPrev) } })
 
     /** Apps to Settings: a 120 px push from the right. */
     @Test
@@ -96,15 +96,15 @@ internal class NavMotionRecordingsTest(private val variant: MotionRecorder.Varia
     /** The knob ring glides from Waze to Spotify, then (a fast second turn) on to YT Music. */
     @Test
     fun focusGlide() = check(
-        recorder().record("focus_glide", Page.APPS, zoom = APPS_ROW, setup = { knobBeforeSettle = listOf(UiAction.FocusNext) }) {
+        recorder().record("focus_glide", Page.APPS, zoom = APPS_ROW, setup = { knobBeforeSettle = listOf(UiAction.Activate) }) {
             at(0) { knob(UiAction.FocusNext) }
             at(150) { knob(UiAction.FocusNext) }
         },
     )
 
-    /** The first knob turn on Apps: the ring fades in on Waze and settles from 1.04. */
+    /** The knob push enters Apps: the ring fades in on Waze and settles from 1.04. */
     @Test
-    fun focusAppear() = check(recorder().record("focus_appear", Page.APPS, zoom = APPS_ROW) { at(0) { knob(UiAction.FocusNext) } })
+    fun focusAppear() = check(recorder().record("focus_appear", Page.APPS, zoom = APPS_ROW) { at(0) { knob(UiAction.Activate) } })
 
     /** Back to Home from another app: the page content settles in (scale 1.03 and alpha 0.6 to rest; moving alpha only). */
     @Test

@@ -99,6 +99,16 @@ class NavMotionTest {
         fake.uiActions.tryEmit(action)
     }
 
+    /**
+     * One knob detent at tab level (REQUIREMENTS F4: turn = next/previous rail tab). The knob coalesces detents closer
+     * than 200 ms on the env clock, which FakeServices holds still, so only the first detent of a test goes through the
+     * knob; later rail steps use [railStep], the same navigation the knob ends in.
+     */
+    private fun turn(delta: Int) = knob(if (delta > 0) UiAction.FocusNext else UiAction.FocusPrev)
+
+    /** A rail step through the navigator: what a knob detent does once it is shown. */
+    private fun railStep(delta: Int) = fake.navigator.navigate(NavigatorImpl.railNeighbour(fake.navigator.page.value, delta))
+
     private fun tap(label: String) {
         compose.onNodeWithContentDescription(label).performClick()
     }
@@ -164,7 +174,7 @@ class NavMotionTest {
     fun leavingHomeTheItemsGlideToTheirPlacesUnderTheClock() {
         show(Page.HOME)
         val homeTop = itemTop("Media")
-        knob(UiAction.RailNext)
+        turn(1)
         val tops = mutableListOf(homeTop)
         repeat(30) { frame(); tops += itemTop("Media") }
         settle()
@@ -184,7 +194,7 @@ class NavMotionTest {
     @Test
     fun goingDownTheRailTheNewPageRises() {
         show(Page.CAR)
-        knob(UiAction.RailNext) // Car -> Apps
+        turn(1) // Car -> Apps
         val early = firstFramesOf("Play Store") { topOf(it) }
         settle()
         val rest = topOf("Play Store")
@@ -204,18 +214,18 @@ class NavMotionTest {
     @Test
     fun goingUpTheRailTheNewPageDropsAndAMoveHalfwayReversesSmoothly() {
         show(Page.APPS)
-        knob(UiAction.RailPrev) // Apps -> Car
+        turn(-1) // Apps -> Car
         frame()
         frame()
         val rest = run { settle(); topOf("Original screen") }
-        knob(UiAction.RailNext) // back to Apps
+        railStep(1) // back to Apps
         settle()
-        knob(UiAction.RailPrev)
+        railStep(-1)
         val tops = mutableListOf<Float>()
         repeat(3) { frame(); tops += topOf("Original screen") }
         assertTrue("enters from above: ${tops.last()} vs $rest", tops.last() < rest - 2f)
         // Halfway, back down the rail: the Car page leaves from where it is.
-        knob(UiAction.RailNext)
+        railStep(1)
         repeat(6) {
             frame()
             runCatching { topOf("Original screen") }.getOrNull()?.let { tops += it }
@@ -241,7 +251,7 @@ class NavMotionTest {
     @Test
     fun movingPagesOnlyCrossfade() {
         show(Page.CAR, moving = true)
-        knob(UiAction.RailNext)
+        turn(1)
         val first = firstFramesOf("Play Store") { topOf(it) }
         repeat(10) {
             frame()
@@ -261,19 +271,26 @@ class NavMotionTest {
         RecomposeProbe.reset()
         RecomposeProbe.enabled = true
         try {
-            knob(UiAction.RailNext)
+            turn(1)
             repeat(40) { frame() } // the whole glide, shift and fade, ~640 ms
             val media = RecomposeProbe.count("Page:MEDIA")
             val root = RecomposeProbe.count("Root")
             assertTrue("the Media page composed $media times during the change", media in 1..4)
             assertTrue("Root recomposed $root times during the change", root <= 2)
-            // And the rail glide and the ring never recompose the page once it has arrived.
+            // And the ring never recomposes a page once it has arrived (Media has no page level, so on Apps: the
+            // knob's push enters the page, then two turns glide the ring).
+            railStep(1)
+            railStep(1)
+            railStep(1)
+            settle()
             RecomposeProbe.reset()
-            knob(UiAction.FocusNext)
+            knob(UiAction.Activate)
             repeat(30) { frame() }
             knob(UiAction.FocusNext)
             repeat(30) { frame() }
-            assertTrue("focus glide recomposed Media ${RecomposeProbe.count("Page:MEDIA")} times", RecomposeProbe.count("Page:MEDIA") <= 4)
+            knob(UiAction.FocusNext)
+            repeat(30) { frame() }
+            assertTrue("focus glide recomposed Apps ${RecomposeProbe.count("Page:APPS")} times", RecomposeProbe.count("Page:APPS") <= 4)
         } finally {
             RecomposeProbe.enabled = false
         }
@@ -310,7 +327,7 @@ class NavMotionTest {
     fun theRingAppearsOnTheFirstTurnSettlingFrom104AndIsVisibleAtOnce() {
         show(Page.APPS)
         assertEquals(0f, ring()[5], 0f)
-        knob(UiAction.FocusNext)
+        knob(UiAction.Activate) // the push enters the page: the ring appears on Waze
         var first = ring()
         repeat(6) { if (first[5] == 0f) { frame(); first = ring() } }
         assertTrue("fading in from the first frames: alpha ${first[5]}", first[5] > 0.1f)
@@ -328,7 +345,7 @@ class NavMotionTest {
     @Test
     fun theRingGlidesFullyVisibleAndATurnHalfwayGlidesOn() {
         show(Page.APPS)
-        knob(UiAction.FocusNext)
+        knob(UiAction.Activate) // enters on Waze
         settle()
         val start = ring()[0]
         knob(UiAction.FocusNext) // -> Spotify
@@ -358,7 +375,7 @@ class NavMotionTest {
     @Test
     fun aTouchFadesTheRingOut() {
         show(Page.APPS)
-        knob(UiAction.FocusNext)
+        knob(UiAction.Activate)
         settle()
         compose.onRoot().performTouchInput { down(androidx.compose.ui.geometry.Offset(8f, 8f)); up() }
         frame()
@@ -426,7 +443,7 @@ class NavMotionTest {
         repeat(6) { frame() }
         assertTrue(page()[1] > SETTLE_ALPHA)
         // A page change halfway doesn't restart or cut the settle.
-        knob(UiAction.RailNext)
+        turn(1)
         val alphas = (0 until 20).map { frame(); page()[1] }
         assertTrue(alphas.zipWithNext().all { (a, b) -> b >= a - 0.0001f })
         settle()
