@@ -353,7 +353,7 @@ internal class MusicPicksImpl(
                 api = api,
                 store = FilePicksStore { File(context.noBackupFilesDir, FilePicksStore.FILE_NAME) },
                 covers = CoverLoader(
-                    http = OkHttpSpotifyApi.sharedClient,
+                    httpClient = { OkHttpSpotifyApi.sharedClient },
                     dir = { File(context.cacheDir, CoverLoader.DIR_NAME) },
                     io = env.dispatchers.io,
                     scope = env.scope,

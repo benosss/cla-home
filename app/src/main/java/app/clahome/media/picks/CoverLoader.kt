@@ -38,7 +38,8 @@ internal fun interface CoverSource {
  * same cover share one load. HTTPS only, bodies over [MAX_BODY_BYTES] are refused. Never logs URLs.
  */
 internal class CoverLoader(
-    private val http: OkHttpClient,
+    /** Built on first download (on [io]), so constructing the loader never builds an OkHttp client on the main thread. */
+    httpClient: () -> OkHttpClient,
     private val dir: () -> File,
     private val io: CoroutineDispatcher,
     private val scope: CoroutineScope,
@@ -46,6 +47,8 @@ internal class CoverLoader(
     private val diskBytes: Long = DISK_BYTES,
     private val requireHttps: Boolean = true,
 ) : CoverSource {
+
+    private val http: OkHttpClient by lazy(httpClient)
 
     private val memory = object : LruCache<String, ImageBitmap>(memoryBytes) {
         override fun sizeOf(key: String, value: ImageBitmap): Int = value.asAndroidBitmap().allocationByteCount

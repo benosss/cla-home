@@ -48,7 +48,7 @@ class CoverLoaderTest {
     }
 
     private fun loader(requireHttps: Boolean = false) = CoverLoader(
-        http = OkHttpClient(),
+        httpClient = { OkHttpClient() },
         dir = { tmp.root.resolve("covers") },
         io = Dispatchers.IO,
         scope = scope,

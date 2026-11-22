@@ -32,6 +32,7 @@ import app.clahome.core.VisualizerSource
 import app.clahome.core.WazeHost
 import app.clahome.core.WeatherProvider
 import app.clahome.media.MediaModule
+import app.clahome.media.picks.MusicPicks
 import app.clahome.system.SystemModule
 import app.clahome.system.carplay.CarPlayModule
 import app.clahome.ui.UiModule
@@ -92,6 +93,7 @@ class AppGraph(context: Context) : AppServices {
     override val media: MediaRepository by lazy { MediaModule.mediaRepository(this) }
     override val visualizer: VisualizerSource by lazy { MediaModule.visualizerSource(this) }
     override val spotify: SpotifyHandoff by lazy { MediaModule.spotifyHandoff(this) }
+    override val musicPicks: MusicPicks by lazy { MediaModule.musicPicks(this) }
 
     // system/
     override val connectivity: ConnectivityProvider by lazy { SystemModule.connectivityProvider(this) }
