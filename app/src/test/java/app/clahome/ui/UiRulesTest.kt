@@ -57,8 +57,6 @@ import app.clahome.ui.pages.mediaSources
 import app.clahome.ui.pages.redactTopic
 import app.clahome.ui.pages.relayText
 import app.clahome.ui.pages.avgSpeedReason
-import app.clahome.ui.pages.avgSpeedStat
-import app.clahome.ui.pages.distanceStat
 import app.clahome.ui.pages.statusRows
 import app.clahome.ui.pages.transportControls
 import app.clahome.ui.pages.tripCells
@@ -88,7 +86,10 @@ class UiRulesTest {
         assertEquals(Tokens.SCREEN_W, Tokens.RAIL_X + Tokens.RAIL_W + Tokens.PAD)
         // Same widths as the v2 layout with the rail on the left: only the rail changed side.
         assertEquals(1920 - 24 - 160, Tokens.CONTENT_W)
-        assertEquals(324, Tokens.INFO_CARD_H)
+        // Round 3 (owner decision 2026-11-22): the clock/weather card 288 tall over the car card 360 tall.
+        assertEquals(288, Tokens.CLOCK_CARD_H)
+        assertEquals(360, Tokens.CAR_CARD_H)
+        assertEquals(Tokens.USABLE_H, Tokens.CLOCK_CARD_H + Tokens.GAP + Tokens.CAR_CARD_H)
         assertEquals(672, Tokens.USABLE_H)
     }
 
@@ -98,12 +99,16 @@ class UiRulesTest {
         assertEquals(0.75f, BlobMotion.phaseRate(30), 1e-6f)
         assertEquals(1f, BlobMotion.amplitude(0), 1e-6f)
         assertEquals(1.5f, BlobMotion.amplitude(80), 1e-6f)
-        // REQUIREMENTS A3/A11 (owner decision 2026-11-21): 0.39 parked to 0.47 from 126 km/h; night is 0.75 x day.
-        assertEquals(0.39f, BlobMotion.glow(0, night = false), 1e-6f)
-        assertEquals(0.47f, BlobMotion.glow(200, night = false), 1e-6f)
+        // REQUIREMENTS A3/A11 (owner pick 2026-11-22): 0.42 parked to 0.55 from 126 km/h; night is 0.75 x day.
+        assertEquals(0.42f, BlobMotion.glow(0, night = false), 1e-6f)
+        assertEquals(0.485f, BlobMotion.glow(63, night = false), 1e-5f)
+        assertEquals(0.55f, BlobMotion.glow(126, night = false), 1e-6f)
+        assertEquals(0.55f, BlobMotion.glow(200, night = false), 1e-6f)
+        assertEquals(0.315f, BlobMotion.glow(0, night = true), 1e-5f)
+        assertEquals(0.4125f, BlobMotion.glow(126, night = true), 1e-5f)
         assertEquals(0.75f * BlobMotion.glow(50, night = false), BlobMotion.glow(50, night = true), 1e-6f)
         assertTrue(BlobMotion.glow(126, night = true) <= BlobMotion.NIGHT_GLOW_MAX + 1e-6f)
-        // Livelier with speed (A4), never above 47 % (A3), never frozen: the phase always advances.
+        // Livelier with speed (A4), never above 55 % (A3), never frozen: the phase always advances.
         var last = 0f
         for (v in 0..250 step 10) {
             val g = BlobMotion.glow(v, night = false)
@@ -206,14 +211,17 @@ class UiRulesTest {
     }
 
     @Test
-    fun theOdometerStandsInForTheRangeThisCarNeverReports() {
+    fun theCarPageCarriesTheOdometerAverageSpeedAndTripTime() {
         // The car on 2026-11-21: engine running (RPM 702), CarRunInfo mileage (range) 0, totalMileage 701296 (0.1 km).
         val real = Samples.carParked.copy(rangeKm = null, rpm = 702, odometerKm = 70_129L, avgSpeedKmh = null, speedKmh = 0)
-        assertEquals(app.clahome.ui.pages.CarStat("Odometer", "70,129", "km"), distanceStat(real))
-        // A nonzero range takes the slot back.
-        assertEquals(app.clahome.ui.pages.CarStat("Range", "512", "km"), distanceStat(real.copy(rangeKm = 512)))
-        assertEquals(app.clahome.ui.pages.CarStat("Odometer", null, "km"), distanceStat(CarState()))
-        // Car page: no Range cell without a range; the odometer always.
+        // Round 3 (owner decision 2026-11-22): they left the Home car card for the Car page's trip card.
+        val cells = tripCells(Samples.carParked).associateBy { it.label }
+        assertEquals("34", cells.getValue("Average speed").value)
+        assertEquals("km/h", cells.getValue("Average speed").unit)
+        assertEquals("h:mm", cells.getValue("Trip time").unit)
+        assertEquals(Format.hoursMinutes(Samples.carParked.tripTimeMin), cells.getValue("Trip time").value)
+        assertEquals(null, tripCells(CarState()).first { it.label == "Odometer" }.value)
+        // No Range cell without a range; the odometer always.
         val labels = tripCells(real).map { it.label }
         assertEquals(listOf("Odometer", "Average speed", "Outside", "Trip time"), labels)
         assertEquals("Range", tripCells(real.copy(rangeKm = 480)).first().label)
@@ -228,8 +236,6 @@ class UiRulesTest {
         assertEquals("No signal", avgSpeedReason(parked.copy(stale = true)))
         assertEquals("No data", avgSpeedReason(CarState()))
         assertNull(avgSpeedReason(Samples.carParked))
-        assertEquals(app.clahome.ui.pages.CarStat("Avg speed", "34", "km/h"), avgSpeedStat(Samples.carParked))
-        assertEquals(app.clahome.ui.pages.CarStat("Avg speed", "Parked", ""), avgSpeedStat(parked))
         val cell = tripCells(parked).single { it.label == "Average speed" }
         assertNull(cell.value)
         assertEquals("Parked", cell.hint)

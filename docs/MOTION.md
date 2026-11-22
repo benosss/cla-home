@@ -2,7 +2,7 @@
 
 **Status:** owner direction, 2026-11-21: "iOS style smooth and fluid animations, following the best animation principles". Build it on top of the v2 design (main; the v3 refinement was rejected on 2026-11-21, so no D-DIN, TextRole or v3 styling). It merges after the owner has watched recordings of the real app.
 
-**Precedence:** docs/REQUIREMENTS.md wins over this file (section L is the summary of this file). In particular A3/A4/A11 (the glow drift never stops and is not a UI movement; its opacity is 0.39 parked, rising linearly with speed to 0.47 at 126 km/h and above, and 0.75 × that at night: about 0.29 to 0.35), G3 (nothing covers or dims the Waze map, except the volume bar) and the lockouts are unchanged. Motion never delays information or input.
+**Precedence:** docs/REQUIREMENTS.md wins over this file (section L is the summary of this file). In particular A3/A4/A11 (the glow drift never stops and is not a UI movement; its opacity is 0.42 parked, rising linearly with speed to 0.55 at 126 km/h and above, and 0.75 × that at night: 0.315 to about 0.41; owner pick 2026-11-22), G3 (nothing covers or dims the Waze map, except the volume bar) and the lockouts are unchanged. Motion never delays information or input.
 
 ## What "iOS feel" means here
 

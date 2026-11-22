@@ -50,7 +50,9 @@ object Tokens {
     const val CONTENT_RIGHT = RAIL_X - GAP // 1760: every page's content ends here, one gap before the rail
     const val CONTENT_W = CONTENT_RIGHT - CONTENT_X // 1736
     const val INFO_W = 400
-    const val INFO_CARD_H = (USABLE_H - GAP) / 2 // 324: the time/weather card above, the car card below
+    /** The info column (round 3, owner decision 2026-11-22): the clock/weather card above the car card. */
+    const val CLOCK_CARD_H = 288
+    const val CAR_CARD_H = USABLE_H - GAP - CLOCK_CARD_H // 360
     const val MUSIC_X = CONTENT_X + INFO_W + GAP // 448
     const val MUSIC_W = 560
     const val WAZE_X = MUSIC_X + MUSIC_W + GAP // 1032

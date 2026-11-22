@@ -132,12 +132,17 @@ class UiInteractionTest {
             compose.waitForIdle()
             val tops = listOf("Home", "Media", "Phone", "Car", "Apps").map { label ->
                 val b = compose.onNodeWithContentDescription(label).getBoundsInRoot()
-                // 80 px items centred in the 112 px rail at x 1784-1896.
-                assertEquals(label, app.clahome.ui.theme.Tokens.RAIL_X + 16, px(b.left))
-                assertEquals(label, app.clahome.ui.theme.Tokens.RAIL_X + 16 + 80, px(b.right))
+                // Round 3 (owner decision 2026-11-22): 96 px buttons centred in the 112 px rail at x 1784-1896.
+                assertEquals(label, app.clahome.ui.theme.Tokens.RAIL_X + 8, px(b.left))
+                assertEquals(label, app.clahome.ui.theme.Tokens.RAIL_X + 8 + 96, px(b.right))
+                assertEquals(label, 96, px(b.bottom) - px(b.top))
                 px(b.top)
             }
             assertEquals(tops.sorted(), tops)
+            // 36 px from the rail card's top and bottom edges to the first and last buttons (y 24-696).
+            val last = compose.onNodeWithContentDescription("Apps").getBoundsInRoot()
+            assertEquals(app.clahome.ui.theme.Tokens.PAD + app.clahome.ui.theme.Tokens.USABLE_H - 36, px(last.bottom))
+            if (p == Page.HOME) assertEquals(app.clahome.ui.theme.Tokens.PAD + 36, tops.first())
         }
     }
 

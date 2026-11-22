@@ -153,22 +153,8 @@ private fun BigButton(label: String, icon: ImageVector, modifier: Modifier, focu
  */
 internal data class TripCell(val label: String, val value: String?, val unit: String, val hint: String? = null)
 
-/** A label, a value (null = not reported) and its unit: one stat of the car card or the trip card. */
-internal data class CarStat(val label: String, val value: String?, val unit: String)
-
 /**
- * The Home car card's distance slot (B6, owner decision 2026-11-21): this car's CAN box never reports range (0 even
- * with the engine running, docs/car-data.md), so the slot shows the odometer, the stock way (whole km, grouped
- * digits: "70,129 km"). A nonzero range, if one ever arrives, takes the slot back.
- */
-internal fun distanceStat(car: CarState): CarStat {
-    val range = car.rangeKm?.takeIf { it > 0 }
-    return if (range != null) CarStat("Range", range.toString(), "km") else CarStat("Odometer", Format.number(car.odometerKm), "km")
-}
-
-/**
- * Why the average speed has no value yet, so it never reads as a bare "—": one short word that fits the Home car
- * card's narrow column. The trip computer needs a minute of trip and 100 m driven (TripComputer.averageKmh); this CAN
+ * Why the average speed has no value yet, so it never reads as a bare "—": one short word. The trip computer needs a minute of trip and 100 m driven (TripComputer.averageKmh); this CAN
  * box reports no average itself. "Parked": not driven yet this trip; "Starting": driving, the first minute. Null when
  * there is a value.
  */
@@ -180,32 +166,11 @@ internal fun avgSpeedReason(car: CarState): String? = when {
     else -> "Parked"
 }
 
-/** The average speed stat: the value in km/h, or the short reason it has none ([avgSpeedReason], no unit). */
-internal fun avgSpeedStat(car: CarState, label: String = "Avg speed"): CarStat =
-    car.avgSpeedKmh?.let { CarStat(label, it.toString(), "km/h") } ?: CarStat(label, avgSpeedReason(car), "")
-
 /**
- * A stat that has no value, with the reason in its place (grey: a reason, not a reading). Laid out like the Home car
- * card's stats (22 px label, value line below).
- */
-@Composable
-internal fun StatReason(label: String, reason: String, modifier: Modifier = Modifier) {
-    Column(modifier) {
-        BasicText(label, style = sub(22))
-        Spacer(Modifier.height(4.px))
-        BasicText(
-            reason,
-            style = text(24, FontWeight.SemiBold, color = Tokens.Sub),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 6.px),
-        )
-    }
-}
-
-/**
- * Trip card cells (B6). Range and average fuel only appear once a CAN box reports them: this car's never does
- * (docs/car-data.md, owner decision 2026-11-21), and a permanent "—" says nothing. The odometer always shows.
+ * Trip card cells (B6). Since round 3 (owner decision 2026-11-22) the odometer, the average speed and the trip time
+ * live only here: the Home car card shows the climate and the quick toggles instead. Range and average fuel only
+ * appear once a CAN box reports them: this car's never does (docs/car-data.md, owner decision 2026-11-21), and a
+ * permanent "—" says nothing. The odometer always shows, in whole km with grouped digits ("70,129").
  */
 internal fun tripCells(car: CarState): List<TripCell> = listOfNotNull(
     car.rangeKm?.takeIf { it > 0 }?.let { TripCell("Range", it.toString(), "km") },

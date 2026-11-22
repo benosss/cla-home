@@ -138,6 +138,12 @@ internal interface StockControl : StockHooks {
 
     /** Bring our HOME activity to the front (knob star while a stock screen or another app is in front). */
     fun showOurHome()
+
+    /**
+     * When (on the graph's clock) the owner last asked for a stock screen (original screen, radio, phone, BT music,
+     * settings, instrument) in this process; null if never. The standby recovery leaves such a screen in front.
+     */
+    val lastStockScreenRequestAtMs: Long?
 }
 
 /** The Android side of [StockLauncherImpl]; replaced by a recorder in tests. */
@@ -260,7 +266,14 @@ internal class StockLauncherImpl(
 
     override fun isInjectedHomeExpected(): Boolean = clock.nowMs() < homeGuardUntilMs
 
-    override fun changeMenu(menu: StockMenu) = submit(Job.Menu(menu))
+    @Volatile override var lastStockScreenRequestAtMs: Long? = null
+        private set
+
+    override fun changeMenu(menu: StockMenu) {
+        // Every menu that opens a stock screen comes from the owner's tap (Car page, Apps, Media, Settings, Phone).
+        if (menu.injectsHome) lastStockScreenRequestAtMs = clock.nowMs()
+        submit(Job.Menu(menu))
+    }
 
     override fun ensureRunning() = submit(Job.EnsureRunning)
 
