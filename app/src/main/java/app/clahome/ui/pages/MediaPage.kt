@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
@@ -28,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -45,18 +47,28 @@ import app.clahome.ui.Format
 import app.clahome.ui.LocalKnobFocus
 import app.clahome.ui.components.ClaCard
 import app.clahome.ui.components.IconTile
-import app.clahome.ui.components.MetalCircle
 import app.clahome.ui.components.ProgressBar
 import app.clahome.ui.components.NextTurnChip
 import app.clahome.ui.components.VisualizerBars
 import app.clahome.ui.components.visualizerEnergy
 import app.clahome.ui.components.focusRing
 import app.clahome.ui.components.tap
+import app.clahome.ui.home.NOW_PLAYING_ART
+import app.clahome.ui.home.PlayPauseButton
+import app.clahome.ui.home.SkipDirection
+import app.clahome.ui.home.TrackArtwork
+import app.clahome.ui.home.TrackLineText
 import app.clahome.ui.home.appColor
+import app.clahome.ui.home.rememberPauseScale
+import app.clahome.ui.home.rememberSkipDirection
+import app.clahome.ui.home.skipAction
+import app.clahome.ui.home.trackId
 import app.clahome.ui.home.isBluetoothSource
 import app.clahome.ui.home.songTint
 import app.clahome.ui.motion.CARD_TINT_MS
 import app.clahome.ui.motion.LocalMotion
+import app.clahome.ui.motion.iosVerticalScroll
+import app.clahome.ui.motion.sharedArtwork
 import app.clahome.ui.theme.Icon
 import app.clahome.ui.theme.Icons
 import app.clahome.ui.theme.LocalInk
@@ -97,8 +109,24 @@ private val NEXT_X = NOW_X + NOW_W + Tokens.GAP
 private val NEXT_W = Tokens.CONTENT_RIGHT - NEXT_X
 
 @Composable
-internal fun MediaPage(m: MediaModel, a: MediaActions) {
+internal fun MediaPage(m: MediaModel, actions: MediaActions) {
     val focus = LocalKnobFocus.current
+    // Previous and next (taps and the knob's push on them) tell the track change which way to slide.
+    val a = remember(actions) {
+        MediaActions(
+            openApp = actions.openApp,
+            openRadio = actions.openRadio,
+            openBtMusic = actions.openBtMusic,
+            prev = skipAction(SkipDirection.PREV, actions.prev),
+            playPause = actions.playPause,
+            next = skipAction(SkipDirection.NEXT, actions.next),
+            seekTo = actions.seekTo,
+            shuffle = actions.shuffle,
+            repeat = actions.repeat,
+            like = actions.like,
+            skipToQueueItem = actions.skipToQueueItem,
+        )
+    }
     val sources = mediaSources(m.media, m.moving, a)
     // Knob order: the four sources, the transport row left to right (only the controls that exist), then Up next.
     val transport = transportControls(m.media, a)
@@ -113,8 +141,10 @@ internal fun MediaPage(m: MediaModel, a: MediaActions) {
     }
 
     Box(Modifier.fillMaxSize()) {
-        ClaCard(Modifier.offset(Tokens.CONTENT_X.px, Tokens.PAD.px).size(SOURCES_W.px, Tokens.USABLE_H.px), padding = 24) {
-            Column {
+        // The list scrolls the iOS way (1:1 drag, iOS deceleration, rubber-band edges). Its viewport reaches
+        // [LIST_BLEED] into the card's padding so the knob's focus ring is never clipped at the edges.
+        ClaCard(Modifier.offset(Tokens.CONTENT_X.px, Tokens.PAD.px).size(SOURCES_W.px, Tokens.USABLE_H.px), padding = 24 - LIST_BLEED) {
+            Column(Modifier.fillMaxSize().iosVerticalScroll(rememberScrollState()).padding(LIST_BLEED.px)) {
                 BasicText("Sources", style = sub(22), modifier = Modifier.padding(start = 8.px, top = 8.px))
                 Spacer(Modifier.height(16.px))
                 sources.forEachIndexed { i, s -> SourceRow(s, focus.isFocused(i)) }
@@ -237,12 +267,28 @@ private fun NowPlayingCard(m: MediaModel, a: MediaActions, transport: List<Trans
         Column(Modifier.fillMaxSize()) {
             Row {
                 val artShape = RoundedCornerShape(24.px)
-                Box(Modifier.size(300.px).clip(artShape).background(Color(0xFF1A1A1F)), contentAlignment = Alignment.Center) {
-                    val art = media.art
-                    if (art != null) {
-                        Image(art, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alpha = if (m.night) 0.7f else 1f)
-                    } else {
-                        Icon(Icons.Music, 80, ink.silver.copy(alpha = 0.35f))
+                // Rests smaller while paused (0.92, iOS Music) and grows back on play; the scale is read in the layer.
+                val pauseScale = rememberPauseScale(media.isPlaying)
+                Box(
+                    Modifier
+                        .size(300.px)
+                        // The music card's artwork flies in here from Home, and back (parked).
+                        .sharedArtwork(NOW_PLAYING_ART)
+                        .graphicsLayer {
+                            scaleX = pauseScale.value
+                            scaleY = pauseScale.value
+                        }
+                        .clip(artShape)
+                        .background(Color(0xFF1A1A1F)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    // A track change dissolves to the new artwork (scale 0.98 to 1).
+                    TrackArtwork(media.trackId, media.art, Modifier.fillMaxSize()) { art ->
+                        if (art != null) {
+                            Image(art, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alpha = if (m.night) 0.7f else 1f)
+                        } else {
+                            Icon(Icons.Music, 80, ink.silver.copy(alpha = 0.35f))
+                        }
                     }
                 }
                 Spacer(Modifier.width(36.px))
@@ -254,11 +300,21 @@ private fun NowPlayingCard(m: MediaModel, a: MediaActions, transport: List<Trans
                         BasicText(if (handoff) "Continued from iPhone" else media.appLabel, style = sub(22))
                     }
                     Spacer(Modifier.height(24.px))
-                    BasicText(media.title, style = text(52, FontWeight.Bold), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    // On a track change each line that changes slides 24 px in the skip direction and crossfades;
+                    // a line that stays the same (the same artist, the same album) stands still.
+                    val direction = rememberSkipDirection(media)
+                    val track = media.trackId
+                    TrackLineText(media.title, track, direction, Modifier.fillMaxWidth()) {
+                        BasicText(it, style = text(52, FontWeight.Bold), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
                     Spacer(Modifier.height(10.px))
-                    BasicText(media.artist.orEmpty(), style = sub(26), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    TrackLineText(media.artist.orEmpty(), track, direction, Modifier.fillMaxWidth()) {
+                        BasicText(it, style = sub(26), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                     Spacer(Modifier.height(6.px))
-                    BasicText(media.album.orEmpty(), style = sub(20), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    TrackLineText(media.album.orEmpty(), track, direction, Modifier.fillMaxWidth()) {
+                        BasicText(it, style = sub(20), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                     Spacer(Modifier.weight(1f))
                     if (media.liked != null) {
                         // Liked = a filled heart in white; not liked = an outline in silver. The tile stays a plain
@@ -320,13 +376,16 @@ private fun NowPlayingCard(m: MediaModel, a: MediaActions, transport: List<Trans
             ) {
                 IconTile(Icons.Shuffle, size = 80, iconSize = 30, radius = 40, tint = ink.silver, enabled = media.shuffle != null, active = media.shuffle == true, focused = focused(TransportControl.Kind.SHUFFLE), onClick = a.shuffle)
                 IconTile(Icons.SkipBack, size = 88, iconSize = 42, radius = 44, tint = ink.silver, focused = focused(TransportControl.Kind.PREV), onClick = a.prev)
-                MetalCircle(96, if (media.isPlaying) Icons.Pause else Icons.Play, 40, focused = focused(TransportControl.Kind.PLAY_PAUSE), onClick = a.playPause)
+                PlayPauseButton(96, media.isPlaying, 40, focused = focused(TransportControl.Kind.PLAY_PAUSE), onClick = a.playPause)
                 IconTile(Icons.SkipForward, size = 88, iconSize = 42, radius = 44, tint = ink.silver, focused = focused(TransportControl.Kind.NEXT), onClick = a.next)
                 IconTile(Icons.Repeat, size = 80, iconSize = 30, radius = 40, tint = ink.silver, enabled = media.repeat != null, active = media.repeat == RepeatMode.ALL || media.repeat == RepeatMode.ONE, focused = focused(TransportControl.Kind.REPEAT), onClick = a.repeat)
             }
         }
     }
 }
+
+/** How far the scrolling lists' viewports reach into their cards' padding: room for the 8 px focus ring. */
+private const val LIST_BLEED = 12
 
 /** Up next rows on the Media page: at most [UP_NEXT_ROWS] (A12 caps lists at 6 while moving). */
 internal const val UP_NEXT_ROWS = 4
@@ -345,8 +404,9 @@ internal fun upNextEmptyText(media: MediaState?): String = when {
 private fun UpNextCard(m: MediaModel, queue: List<QueueItem>, a: MediaActions, modifier: Modifier, focusBase: Int) {
     val ink = LocalInk.current
     val focus = LocalKnobFocus.current
-    ClaCard(modifier, padding = 28) {
-        Column(Modifier.fillMaxSize()) {
+    // Scrolls the iOS way, like Sources; the viewport reaches into the padding so focus rings aren't clipped.
+    ClaCard(modifier, padding = 28 - LIST_BLEED) {
+        Column(Modifier.fillMaxSize().iosVerticalScroll(rememberScrollState()).padding(LIST_BLEED.px)) {
             m.nextTurn?.let { turn ->
                 NextTurnChip(turn, Modifier.fillMaxWidth(), maxWidth = NEXT_W)
                 Spacer(Modifier.height(28.px))

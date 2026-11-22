@@ -1,6 +1,7 @@
 package app.clahome.ui.home
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -63,13 +64,14 @@ import app.clahome.ui.components.CarOutline
 import app.clahome.ui.components.ClaCard
 import app.clahome.ui.components.Divider
 import app.clahome.ui.components.IconTile
-import app.clahome.ui.components.MetalCircle
 import app.clahome.ui.components.ProgressBar
 import app.clahome.ui.components.VisualizerBars
 import app.clahome.ui.components.visualizerEnergy
 import app.clahome.ui.components.tap
 import app.clahome.ui.motion.CARD_TINT_MS
 import app.clahome.ui.motion.LocalMotion
+import app.clahome.ui.motion.RollingText
+import app.clahome.ui.motion.sharedArtwork
 import app.clahome.ui.is24Hour
 import app.clahome.ui.theme.Icon
 import app.clahome.ui.theme.Icons
@@ -139,7 +141,8 @@ private fun TimeWeatherCard(m: HomeModel, modifier: Modifier) {
             // Connection and phone; a tap opens the quick controls (Wi-Fi, mobile data, phone Bluetooth).
             app.clahome.ui.components.QuickControlsStatusLine(m.connectivity)
             Spacer(Modifier.height(10.px))
-            BasicText(Format.time(m.wallMs, is24Hour()), style = text(88, FontWeight.SemiBold, letterSpacing = -3f))
+            // The minute rolls (a slow value, docs/MOTION.md); fixed-width figures, so nothing beside it shifts.
+            RollingText(Format.time(m.wallMs, is24Hour()), style = text(88, FontWeight.SemiBold, letterSpacing = -3f))
             Spacer(Modifier.height(4.px))
             BasicText(Format.date(m.wallMs), style = sub(24))
             Spacer(Modifier.height(20.px))
@@ -150,7 +153,7 @@ private fun TimeWeatherCard(m: HomeModel, modifier: Modifier) {
                 Spacer(Modifier.width(16.px))
                 // The car's own outside temperature wins over the forecast.
                 val temp = m.car.outsideTempC ?: m.weather?.tempC
-                BasicText(Format.temp(temp) ?: "—", style = text(46, FontWeight.SemiBold))
+                RollingText(Format.temp(temp) ?: "—", style = text(46, FontWeight.SemiBold))
                 Spacer(Modifier.width(16.px))
                 BasicText(
                     m.weather?.label ?: if (temp != null) "Outside" else "No weather",
@@ -207,15 +210,17 @@ private fun CarCard(car: CarState, status: CarStatus, modifier: Modifier) {
                 Pill(status.text, attentionColor(status.attention))
             }
             Spacer(Modifier.height(24.px))
-            // Stale values (E6) stay readable but dimmed; the pill says "No signal".
-            Row(Modifier.then(if (car.stale) Modifier.alpha(STALE_ALPHA) else Modifier), verticalAlignment = Alignment.CenterVertically) {
+            // Stale values (E6) stay readable but dimmed; the pill says "No signal". They grey over 300 ms and come
+            // back the same way (a status colour, docs/MOTION.md), read in the layer so the fade never recomposes.
+            val live = rememberStaleAlpha(car.stale)
+            Row(Modifier.graphicsLayer { alpha = live.value }, verticalAlignment = Alignment.CenterVertically) {
                 CarOutline(car.doors, 62.px, 142.px)
                 Spacer(Modifier.width(24.px))
                 Column(verticalArrangement = Arrangement.spacedBy(20.px)) {
                     Row {
                         // The odometer, since this car never reports range; a nonzero range takes the slot back (B6).
                         val distance = app.clahome.ui.pages.distanceStat(car)
-                        Stat(distance.label, distance.value, distance.unit, Modifier.width(STAT_COL_W.px))
+                        Stat(distance.label, distance.value, distance.unit, Modifier.width(STAT_COL_W.px), roll = true)
                         // This car's CAN box has no fuel field (B6, docs/car-data.md): the slot shows the average
                         // speed instead, unless a CAN box ever reports consumption.
                         val fuel = car.fuelL100
@@ -223,20 +228,25 @@ private fun CarCard(car: CarState, status: CarStatus, modifier: Modifier) {
                         else app.clahome.ui.pages.avgSpeedStat(car).let {
                             // A value, or the short reason there is none yet (never a bare "—").
                             if (it.unit.isEmpty() && it.value != null) app.clahome.ui.pages.StatReason(it.label, it.value)
-                            else Stat(it.label, it.value, it.unit)
+                            else Stat(it.label, it.value, it.unit, roll = true)
                         }
                     }
                     Row {
                         // The driver's side (right, RHD) set point, or "Off" (B7).
                         Stat("Climate", car.climate?.let { if (it.on) Format.temp(it.rightC) else "Off" }, null, Modifier.width(STAT_COL_W.px))
                         if (car.tpmsSupported) Stat("Tyres", if (lowTyre(car)) "Low" else "OK", null)
-                        else Stat("Trip time", Format.hoursMinutes(car.tripTimeMin), null)
+                        else Stat("Trip time", Format.hoursMinutes(car.tripTimeMin), null, roll = true)
                     }
                 }
             }
         }
     }
 }
+
+/** The car card's values: 1 live, [STALE_ALPHA] stale, crossing over 300 ms either way. Read it in a layer block. */
+@Composable
+internal fun rememberStaleAlpha(stale: Boolean): State<Float> =
+    animateFloatAsState(if (stale) STALE_ALPHA else 1f, LocalMotion.current.statusColorSpec(), label = "car-stale")
 
 @Composable
 internal fun Pill(label: String, color: Color) {
@@ -249,13 +259,18 @@ internal fun Pill(label: String, color: Color) {
     }
 }
 
+/**
+ * A car card stat. [roll]: a slow value (odometer, range, average speed, trip time) whose changed digits roll
+ * (docs/MOTION.md "Slow value changes"); anything that can change faster than once a second snaps.
+ */
 @Composable
-private fun Stat(label: String, value: String?, unit: String?, modifier: Modifier = Modifier) {
+private fun Stat(label: String, value: String?, unit: String?, modifier: Modifier = Modifier, roll: Boolean = false) {
     Column(modifier) {
         BasicText(label, style = sub(22))
         Spacer(Modifier.height(4.px))
         Row(verticalAlignment = Alignment.Bottom) {
-            BasicText(value ?: "—", style = text(30, FontWeight.SemiBold))
+            if (roll) RollingText(value ?: "—", style = text(30, FontWeight.SemiBold))
+            else BasicText(value ?: "—", style = text(30, FontWeight.SemiBold))
             if (unit != null && value != null) {
                 Spacer(Modifier.width(6.px))
                 BasicText(unit, style = sub(20), modifier = Modifier.padding(bottom = 3.px))
@@ -335,14 +350,21 @@ private fun NowPlaying(m: HomeModel, media: MediaState, a: HomeActions, c1: Stat
             VisualizerBars(m.levels, bars = 40, barWidth = 8, maxHeight = 44, energy = energy, c1 = c1, c2 = c2)
         }
         Spacer(Modifier.height(20.px))
-        BasicText(
-            media.title,
-            style = text(40, FontWeight.SemiBold, letterSpacing = -0.5f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        // On a track change the title and the artist each slide 24 px in the skip direction and crossfade; a line
+        // that stays the same (the same artist) stands still.
+        val direction = rememberSkipDirection(media)
+        TrackLineText(media.title, media.trackId, direction, Modifier.fillMaxWidth()) { title ->
+            BasicText(
+                title,
+                style = text(40, FontWeight.SemiBold, letterSpacing = -0.5f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         Spacer(Modifier.height(6.px))
-        BasicText(media.artist.orEmpty(), style = sub(26), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        TrackLineText(media.artist.orEmpty(), media.trackId, direction, Modifier.fillMaxWidth()) { artist ->
+            BasicText(artist, style = sub(26), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
         Spacer(Modifier.height(22.px))
         val now = m.nowMs
         ProgressBar(
@@ -351,9 +373,12 @@ private fun NowPlaying(m: HomeModel, media: MediaState, a: HomeActions, c1: Stat
         )
         Spacer(Modifier.weight(1f))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(56.px, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
-            IconTile(Icons.SkipBack, size = 88, iconSize = 48, radius = 44, tint = ink.silver, onClick = a.prev)
-            MetalCircle(92, if (media.isPlaying) Icons.Pause else Icons.Play, 38, onClick = a.playPause)
-            IconTile(Icons.SkipForward, size = 88, iconSize = 48, radius = 44, tint = ink.silver, onClick = a.next)
+            // The skip buttons tell the track change which way to slide.
+            val prev = remember(a.prev) { skipAction(SkipDirection.PREV, a.prev) }
+            val next = remember(a.next) { skipAction(SkipDirection.NEXT, a.next) }
+            IconTile(Icons.SkipBack, size = 88, iconSize = 48, radius = 44, tint = ink.silver, onClick = prev)
+            PlayPauseButton(92, media.isPlaying, 38, onClick = a.playPause)
+            IconTile(Icons.SkipForward, size = 88, iconSize = 48, radius = 44, tint = ink.silver, onClick = next)
         }
     }
 }
@@ -389,6 +414,8 @@ private fun Artwork(m: HomeModel, media: MediaState, a: HomeActions, c1: State<C
             .tap { if (locked) lockedTapped = true else a.openApp(artworkTarget(media.appPackage)) }
             .fillMaxWidth()
             .height(height.px)
+            // Flies into the Media page's Now Playing artwork and back (parked; a crossfade while moving).
+            .sharedArtwork(NOW_PLAYING_ART)
             // Soft shadow in c1; the colour is read in the layer block so the crossfade doesn't recompose.
             .graphicsLayer {
                 shadowElevation = 28f
@@ -400,17 +427,19 @@ private fun Artwork(m: HomeModel, media: MediaState, a: HomeActions, c1: State<C
             .background(Color(0xFF1A1A1F)),
         contentAlignment = Alignment.Center,
     ) {
-        val art = media.art
-        if (art != null) {
-            Image(
-                bitmap = art,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                alpha = if (m.night) 0.7f else 1f,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            Icon(Icons.Music, 64, ink.silver.copy(alpha = 0.35f))
+        // A track change dissolves to the new artwork (scale 0.98 to 1).
+        TrackArtwork(media.trackId, media.art, Modifier.fillMaxSize()) { art ->
+            if (art != null) {
+                Image(
+                    bitmap = art,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    alpha = if (m.night) 0.7f else 1f,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Icon(Icons.Music, 64, ink.silver.copy(alpha = 0.35f))
+            }
         }
         if (locked && lockedTapped) {
             Box(Modifier.fillMaxSize().background(Color(0xB30A0A0C)), contentAlignment = Alignment.Center) {
