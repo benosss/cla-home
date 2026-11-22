@@ -7,9 +7,13 @@ import android.view.Gravity
 import android.view.WindowManager
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.lifecycle.Lifecycle
@@ -22,7 +26,12 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import app.clahome.core.AppServices
 import app.clahome.core.OverlayEvent
+import app.clahome.ui.motion.LocalMotion
+import app.clahome.ui.motion.MotionMode
 import app.clahome.ui.motion.ProvideMotion
+import app.clahome.ui.motion.animateToLeading
+import app.clahome.ui.motion.motionLayer
+import app.clahome.ui.motion.rememberMotionAnimatable
 import app.clahome.ui.theme.Ink
 import app.clahome.ui.theme.LocalInk
 import kotlinx.coroutines.CoroutineScope
@@ -60,6 +69,21 @@ internal object OutsideOverlayRules {
             OverlayGeometry.BANNER_W,
             OverlayGeometry.BANNER_H,
         )
+    }
+}
+
+/**
+ * Fades [content] in once per overlay [kind] with the alert timing (legible within 150 ms, docs/MOTION.md); updates
+ * of the same overlay (a new volume level) stay in place. The window is exactly the element's size, so nothing
+ * travels here: it would be clipped at the window's edge. The window is removed at once when the overlay ends.
+ */
+@Composable
+private fun FadeInOnce(kind: String, content: @Composable (Modifier) -> Unit) {
+    val motion = LocalMotion.current
+    key(kind) {
+        val alpha = rememberMotionAnimatable(if (motion.mode == MotionMode.NONE) 1f else 0f)
+        LaunchedEffect(Unit) { alpha.animateToLeading(1f, motion.alertFade()) }
+        content(Modifier.motionLayer(alpha = { alpha.value }))
     }
 }
 
@@ -122,10 +146,10 @@ internal class OutsideOverlayWindow(private val context: Context, private val gr
                 val driving = graph.driving.state.collectAsStateWithLifecycle()
                 ProvideMotion(driving, graph.env.dispatchers.io) {
                     CompositionLocalProvider(LocalInk provides if (night) Ink.Night else Ink.Day) {
-                        Box(androidx.compose.ui.Modifier.fillMaxSize()) {
+                        Box(Modifier.fillMaxSize()) {
                             when (val e = event) {
-                                is OverlayEvent.SafetyAlert -> SafetyBannerBody(e)
-                                is OverlayEvent.VolumeFeedback -> VolumePillBody(e)
+                                is OverlayEvent.SafetyAlert -> FadeInOnce(OverlayEvent.SafetyAlert.KEY) { SafetyBannerBody(e, it) }
+                                is OverlayEvent.VolumeFeedback -> FadeInOnce(OverlayEvent.VolumeFeedback.KEY) { VolumePillBody(e, it) }
                                 else -> Unit
                             }
                         }
