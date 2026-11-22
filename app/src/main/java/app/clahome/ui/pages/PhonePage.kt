@@ -1,5 +1,7 @@
 package app.clahome.ui.pages
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -39,6 +42,8 @@ import app.clahome.ui.components.NextTurnChip
 import app.clahome.ui.components.focusRing
 import app.clahome.ui.components.tap
 import app.clahome.ui.is24Hour
+import app.clahome.ui.motion.LocalMotion
+import app.clahome.ui.motion.Springs
 import app.clahome.ui.theme.Icon
 import app.clahome.ui.theme.Icons
 import app.clahome.ui.theme.LocalInk
@@ -85,6 +90,7 @@ internal fun phoneOpensWhile(moving: Boolean, call: CallState): Boolean = !movin
 @Composable
 internal fun PhonePage(m: PhoneModel, a: PhoneActions) {
     val focus = LocalKnobFocus.current
+    val motion = LocalMotion.current
     val calls = m.recent.take(MAX_LIST_ROWS)
     val buttons = callButtons(m.call)
     val canOpen = phoneOpensWhile(m.moving, m.call)
@@ -108,7 +114,12 @@ internal fun PhonePage(m: PhoneModel, a: PhoneActions) {
                     m.nextTurn?.let { NextTurnChip(it, maxWidth = 400) }
                 }
                 Spacer(Modifier.weight(1f))
-                if (m.call.isActive) ActiveCall(m, a, buttons) else Spacer(Modifier.height(1.px))
+                // The call fades in where it lives and leaves with a slight shrink (exit token). Its own state changes
+                // (ringing, dialing, on call) animate in place inside it and never re-enter (docs/MOTION.md).
+                val shown = rememberLast(m.call) { it.isActive }
+                AnimatedVisibility(m.call.isActive, enter = motion.fadeIn(Springs.Smooth), exit = motion.scaleOut()) {
+                    ActiveCall(shown, m.nowMs, a, live = m.call.isActive)
+                }
                 Spacer(Modifier.weight(1f))
                 Row(
                     Modifier
@@ -137,33 +148,38 @@ internal fun PhonePage(m: PhoneModel, a: PhoneActions) {
             Column(Modifier.fillMaxSize()) {
                 BasicText("Recent calls", style = sub(22))
                 Spacer(Modifier.height(16.px))
-                if (calls.isEmpty()) BasicText("No calls since the car started", style = sub(24))
-                calls.forEachIndexed { i, c -> CallRow(c, focus.isFocused(openIndex + 1 + i), canOpen, a.openPhone) }
+                // iOS drag, fling and rubber band (docs/MOTION.md "Lists and grids").
+                Column(Modifier.weight(1f).fillMaxWidth().iosList(rememberScrollState())) {
+                    if (calls.isEmpty()) BasicText("No calls since the car started", style = sub(24))
+                    calls.forEachIndexed { i, c -> CallRow(c, focus.isFocused(openIndex + 1 + i), canOpen, a.openPhone) }
+                }
             }
         }
     }
 }
 
+/** Which part of a call is showing; a change of phase animates in place, an update within one never does. */
+private fun phaseOf(call: CallState): Int = when (call) {
+    is CallState.Ringing -> 1
+    is CallState.Dialing -> 2
+    is CallState.Active -> 3
+    CallState.Idle -> 0
+}
+
+/**
+ * The call in progress: who, its state and its buttons. [live] is false while it leaves after the call ended (it then
+ * still shows the last state, and its buttons no longer act). A change of state (ringing to on call) crossfades the
+ * label and the buttons in place on the smooth token; the timer's seconds snap (docs/MOTION.md rule 9).
+ */
 @Composable
-private fun ActiveCall(m: PhoneModel, a: PhoneActions, buttons: List<String>) {
+private fun ActiveCall(call: CallState, nowMs: State<Long>, a: PhoneActions, live: Boolean) {
     val focus = LocalKnobFocus.current
-    val call = m.call
+    val motion = LocalMotion.current
     val (name, number) = when (call) {
         is CallState.Ringing -> call.name to call.number
         is CallState.Dialing -> call.name to call.number
         is CallState.Active -> call.name to call.number
         CallState.Idle -> return
-    }
-    // The timer recomposes this label once a second, not on every 500 ms tick.
-    val label by remember(call) {
-        derivedStateOf {
-            when (call) {
-                is CallState.Ringing -> "Incoming call"
-                is CallState.Dialing -> "Calling…"
-                is CallState.Active -> "On call · ${Format.duration(m.nowMs.value - call.sinceMs)}"
-                CallState.Idle -> ""
-            }
-        }
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(96.px).background(LocalInk.current.metal, CircleShape), contentAlignment = Alignment.Center) {
@@ -171,24 +187,48 @@ private fun ActiveCall(m: PhoneModel, a: PhoneActions, buttons: List<String>) {
         }
         Spacer(Modifier.width(24.px))
         Column(Modifier.weight(1f)) {
-            BasicText(label, style = sub(22))
+            AnimatedContent(call, contentKey = ::phaseOf, transitionSpec = { motion.fadeThrough() }, label = "call-state") { c ->
+                CallLabel(c, nowMs)
+            }
             BasicText(name ?: number ?: "Unknown", style = text(40, FontWeight.Bold), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        buttons.forEachIndexed { i, b ->
-            if (i > 0) Spacer(Modifier.width(16.px))
-            when (b) {
-                "Answer" -> CallButton("Answer", Icons.Phone, Tokens.Answer, focus.isFocused(i), a.answer)
-                else -> CallButton(b, Icons.Close, Tokens.Critical, focus.isFocused(i), a.hangUp)
+        AnimatedContent(call, contentKey = ::phaseOf, transitionSpec = { motion.fadeThrough() }, contentAlignment = Alignment.CenterEnd, label = "call-buttons") { c ->
+            Row {
+                callButtons(c).forEachIndexed { i, b ->
+                    if (i > 0) Spacer(Modifier.width(16.px))
+                    // Only the buttons of the state on screen act (not the ones fading out, nor after the call ended).
+                    val acts = live && c == call
+                    when (b) {
+                        "Answer" -> CallButton("Answer", Icons.Phone, Tokens.Answer, focus.isFocused(i) && acts, acts, a.answer)
+                        else -> CallButton(b, Icons.Close, Tokens.Critical, focus.isFocused(i) && acts, acts, a.hangUp)
+                    }
+                }
             }
         }
     }
 }
 
+/** "Incoming call", "Calling…" or "On call · 1:35". The timer recomposes this label once a second, not per tick. */
+@Composable
+private fun CallLabel(call: CallState, nowMs: State<Long>) {
+    val label by remember(call) {
+        derivedStateOf {
+            when (call) {
+                is CallState.Ringing -> "Incoming call"
+                is CallState.Dialing -> "Calling…"
+                is CallState.Active -> "On call · ${Format.duration(nowMs.value - call.sinceMs)}"
+                CallState.Idle -> ""
+            }
+        }
+    }
+    BasicText(label, style = sub(22))
+}
+
 /** 110 px square with its label under the icon, like the call card's buttons (never colour alone). */
 @Composable
-private fun CallButton(label: String, icon: ImageVector, color: Color, focused: Boolean, onClick: () -> Unit) {
+private fun CallButton(label: String, icon: ImageVector, color: Color, focused: Boolean, enabled: Boolean, onClick: () -> Unit) {
     Column(
-        Modifier.tap(onClick = onClick).focusRing(focused, 28).size(110.px).background(color, RoundedCornerShape(28.px)),
+        Modifier.tap(enabled = enabled, onClick = onClick).focusRing(focused, 28).size(110.px).background(color, RoundedCornerShape(28.px)),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
