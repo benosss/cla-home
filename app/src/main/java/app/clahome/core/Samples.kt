@@ -31,9 +31,9 @@ object Samples {
     val media = MediaState(
         appPackage = Packages.SPOTIFY,
         appLabel = "Spotify",
-        title = "Midnight City",
-        artist = "M83",
-        album = "Hurry Up, We're Dreaming",
+        title = "Glass Harbour",
+        artist = "Aster Vale",
+        album = "Low Tide",
         art = null,
         durationMs = 243_000L,
         positionMs = 81_000L,

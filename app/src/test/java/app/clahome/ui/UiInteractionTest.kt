@@ -405,7 +405,7 @@ class UiInteractionTest {
 
     @Test
     fun routeFromIphoneShowsBrieflyAndNeverOverAnAlert() {
-        fake.lastRoute.value = SharedRoute("Queen Victoria Street", fake.now - 1_000)
+        fake.lastRoute.value = SharedRoute("Harbour Lane", fake.now - 1_000)
         show(Page.HOME)
         compose.onNodeWithText("Route from iPhone", substring = true).assertExists()
         compose.runOnIdle { fake.overlays.post(OverlayEvent.SafetyAlert(listOf(SafetyIssue.BOOT), 20)) }
@@ -415,14 +415,14 @@ class UiInteractionTest {
 
     @Test
     fun anOldRouteIsNotAnnounced() {
-        fake.lastRoute.value = SharedRoute("Queen Victoria Street", fake.now - 60_000)
+        fake.lastRoute.value = SharedRoute("Harbour Lane", fake.now - 60_000)
         show(Page.HOME)
         compose.onAllNodesWithText("Route from iPhone", substring = true).assertCountEquals(0)
     }
 
     @Test
     fun nextTurnChipShowsOnEveryPageButHome() {
-        fake.turn.value = app.clahome.core.NextTurn(app.clahome.core.Maneuver.RIGHT, "300 m", "Queen Victoria Street", 0)
+        fake.turn.value = app.clahome.core.NextTurn(app.clahome.core.Maneuver.RIGHT, "300 m", "Harbour Lane", 0)
         show(Page.HOME)
         compose.onAllNodesWithText("300 m").assertCountEquals(0)
         for (p in listOf(Page.MEDIA, Page.PHONE, Page.CAR, Page.APPS, Page.SETTINGS, Page.SPOTIFY_SIGN_IN)) {

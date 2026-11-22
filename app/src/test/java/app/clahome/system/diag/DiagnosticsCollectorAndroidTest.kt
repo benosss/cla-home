@@ -47,7 +47,7 @@ class DiagnosticsCollectorAndroidTest {
         assertTrue(out, out.contains("\nmedia.package: com.spotify.music\n"))
         assertTrue(out, out.contains("\ncar.frames: unavailable (skipped (--no-frames))\n"))
         assertTrue(out, out.contains("\napp.sdk: 28\n"))
-        for (bad in listOf(topic, "ntfy.sh", "Alex Morgan", "7700 900123", "iPhone", "Midnight City", "M83", "Fake Street", "300 m")) {
+        for (bad in listOf(topic, "ntfy.sh", "Alex Morgan", "7700 900123", "iPhone", "Glass Harbour", "Aster Vale", "Fake Street", "300 m")) {
             assertFalse("'$bad' leaked into the dump", out.contains(bad))
         }
     }

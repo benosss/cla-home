@@ -1,6 +1,7 @@
 # CLA Home: visual design spec (final v2, approved by the owner)
 
-The approved mocks live in the owner's Claude doc ("Final design (v2)" tab). This file is the build reference.
+The approved mocks live in the owner's Claude doc ("Final design (v2)" tab; round 3 in its "Final Home" tab). This file is the build reference.
+Round 3 (the final Home: rail 96/46, clock/weather card, car card option C, music card V1 with chips, soft-blob glow, standby recovery) is specified in [docs/ROUND3.md](ROUND3.md); the sections below are updated to match it.
 **All sizes are physical px on the 1920×720 screen.** The device density is 240, so implement with a helper `Px(n) = (n / displayMetrics.density).dp` (equivalently n/1.5 dp) so the layout matches pixel for pixel.
 
 ## Tokens
@@ -69,16 +70,18 @@ Order left→right: info column 400 (x 24) · music card 560 (x 448) · Waze pan
    - Anything open (a door, the boot or the bonnet, live data only): the top-down car outline (132 × 276) with every open part swung open and amber `#F59E0B`; a 2 px amber border and a warm fill rgba(30,22,8,0.92); the climate stays top right; under it an amber alert icon, "<Part>" / "open" 26/600 amber and the place 22 sub ("Driver door / open / Front right": RHD, the driver's door is front right; "Passenger door" front left; "Rear door" rear left/right; "Boot" rear; "Bonnet" front). Several: "2 doors open", "Boot and 1 door open", "Boot, bonnet and 2 doors open", with up to two door places listed.
    - The faces swap in place (docs/MOTION.md swap); border and fill cross over 300 ms. Odometer, trip time and average speed are on the Car page only.
 
-**Music card** (560 wide):
+**Music card V1** (560 × 672, padding 28; round 3, owner decision 2026-11-22, docs/ROUND3.md sections 5-6; `ui/home/MusicCard.kt`, `MusicCardPicks.kt`, `MusicCardIdle.kt`):
 - Background `linear-gradient(165°, c1@33% 0%, c2@12% 42%, rgba(14,14,18,0.92) 72%)`, border 1 px `rgba(255,255,255,0.10)`.
-- Source row 22 px sub: app dot (Spotify `#1ED760`, YT Music `#FF0033`) + app name.
-- Album art 200 tall, full width, radius 20, soft shadow in c1.
-- Visualiser: 40 bars, 8 px wide, max 44 tall, gradient c2→c1, opacity 0.9, margin-top 18. Energy scales with speed: `energy = 0.45 + 0.55·min(1, v/100)` multiplies the bar amplitude (on top of the real audio levels).
-- Title 40/600 (letter-spacing −0.5, single line, ellipsis); artist 26 sub.
-- Progress: 4 px track `rgba(255,255,255,0.16)`, fill silver. Display-only on Home (no thumb).
-- Transport row, bottom-centred, gap 56: previous (88 hit area, 48 icon), play/pause (92 metal circle, 38 icon `#0B0B0D`), next (88/48). No shuffle or repeat on Home.
-- After a Spotify handoff: show "Continued from iPhone" in the source row for 4 s.
-- Empty state (nothing playing): neutral grey card with "Nothing playing" and buttons to open Spotify and YT Music.
+- **No source label** (the old "• Spotify" row is gone).
+- Top row: album art 160 × 160, radius 18, soft shadow in c1 (a tap opens the song's app; locked while moving with the "Opens when you're parked" hint, A12); beside it, 24 px away, the title 38/600 (letter-spacing −0.5, one line, ellipsis), the artist 26 sub, and 16 px under the artist the visualiser: 22 bars, 6 px wide, 4 px apart, 30 tall, gradient c2→c1. Energy scales with speed: `energy = 0.45 + 0.55·min(1, v/100)`.
+- After a Spotify handoff, "Continued from iPhone" (22 sub) swaps in place of the visualiser for 4 s.
+- Progress 20 px below: 4 px track `rgba(255,255,255,0.16)`, fill silver. Display-only on Home (no thumb).
+- Transport 20 px below, centred, gap 56: previous (88 hit area, 48 icon), play/pause (92 metal circle, 38 icon `#0B0B0D`), next (88/48). No shuffle or repeat on Home.
+- Flexible space, then the chip switcher: "Up next", "Recent", "Playlists". Chips 60 tall, padding 0 22, radius 30, 22 px text, gap 10. Active: white 16 % fill, 1.5 px white-30 % border, 600, white. Inactive: transparent, 1.5 px white-14 % border, sub text. Default: Up next when the queue has items, else Recent; the owner's pick survives page changes.
+- Covers 16 px under the chips: 4 covers, 116 px square, radius 14, spread across the width; under each a title 22/600 in at most 2 lines (wrapped at word boundaries, the overflow ellipsized after the last whole word) and a subtitle 22 sub on one line. A gradient placeholder until the cover loads, then a fade; night dims covers to 70 %. Loading shows still placeholder tiles (no spinner); empty shows one short line; a missing scope or sign-in shows "Sign in to Spotify to see this" with a Sign in button (locked while moving: it opens a keyboard).
+- What the chips show: Up next = the playing app's queue (a tap skips to it); Recent = Spotify recently played; Playlists = the owner's playlists ("N songs"). A Recent or Playlists tap plays on the car at once (REQUIREMENTS M2). Chips and covers stay live while moving (owner decision 2026-11-21, M3).
+- While the car isn't on AUX, the car-audio hint ("The car is on Radio. Switch it to AUX to hear this." with a button to the car's radio screen) swaps in place of the chips and covers.
+- **Nothing playing:** "Nothing playing" (32/600) over "Tap a cover to play" (22 sub); the Spotify and YT Music buttons top right (locked while moving); chips Recent (default) and Playlists 14 px under the header; six 136 px covers in a 3 × 2 grid, row gap 12, 16 px under the chips, each with a small play badge and the same 2-line title rule. Bottom padding 24 (two rows of 136 px covers with 2-line titles need it). The background glow turns neutral grey: blobs `#4A4F5A` and `#353943` (`ui/home` `glowColors`, used by UiModule's BlobBackground).
 
 **Waze panel**: card radius 28, padding 0, hosting the live Waze app; screen rect (1032, 24)–(1760, 696), which is exactly what `setPanelBounds` reports. Our only overlays are the expand button (80×80, radius 24, `rgba(10,10,12,0.88)`, top-right inset 24) that opens Waze full screen, and the search button left of it (gap 16). Waze draws its own banner, ETA and controls.
 
@@ -146,5 +149,5 @@ Grid of large tiles (icon 96, label 24, tile ≥ 200×180):
 ## Motion and lockouts
 
 - **Moving** = speed > 5 km/h.
-- While moving: no video, no keyboard, lists ≤ 6 rows, Media seek disabled, Apps tiles locked except Waze.
+- While moving: no video, no keyboard, lists ≤ 6 rows, Media seek disabled, Apps tiles locked except Waze. The Home music card's chips and covers stay live (owner decision 2026-11-21, REQUIREMENTS M3).
 - Screen transitions: 200 ms fade/slide, no bouncy springs.

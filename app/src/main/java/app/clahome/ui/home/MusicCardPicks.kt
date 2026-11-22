@@ -59,6 +59,7 @@ import app.clahome.media.picks.MusicPicks
 import app.clahome.media.picks.Pick
 import app.clahome.media.picks.PickList
 import app.clahome.media.picks.PickTab
+import app.clahome.ui.RecomposeProbe
 import app.clahome.ui.components.tap
 import app.clahome.ui.motion.LocalMotion
 import app.clahome.ui.motion.Springs
@@ -222,6 +223,7 @@ internal fun PicksArea(
     modifier: Modifier = Modifier,
     coversHeight: Int? = null,
 ) {
+    RecomposeProbe.Mark("PicksArea")
     // A chip on show is a chip opened: refresh its list (the picks rate-limit this themselves).
     LaunchedEffect(picks, shown) { picks.refresh(shown) }
     val motion = LocalMotion.current

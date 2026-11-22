@@ -4,6 +4,7 @@ This file holds every requirement the owner has decided. It is the audit baselin
 
 **Sources:**
 - the owner's conversation of 2026-11-20
+- docs/ROUND3.md (round 3 build spec, owner decisions 2026-11-21/22; section M below records them)
 - Claude doc "Final design (v2)": https://claude.ai/artifact/4CbqYRw7Zvb33VuV6YDjBz
 - docs/SPEC.md (platform facts)
 - docs/DESIGN.md (pixel spec)
@@ -25,6 +26,7 @@ If a source and this file disagree, this file wins. Each item has an ID and an o
 - **A3** Only the music card follows the song: its tint, the visualiser, and 3 soft glows in the song's colours drifting behind the cards.
   - Text is always white or grey, never tinted.
   - Tint behind text stays dark.
+  - With nothing playing the glow uses neutral grey blobs (#4A4F5A, #353943) instead of song colours (round 3, owner decision 2026-11-22, M2).
   - Glow opacity (owner pick 2026-11-22, raised from the 2026-11-21 39–47%; the same three soft blobs, only stronger): 42% parked, rising linearly with speed to 55% at 126 km/h and above (where DESIGN's min(0.6, 0.42 + v/700) curve tops out). Night is 0.75 × the day value: 31.5% parked, about 41% at most (A11).
 - **A4** Motion is always a gentle drift, even when parked, and gets livelier with speed using the DESIGN.md formulas (glow, phase rate, amplitude, visualiser energy). It never freezes while driving; the owner overrode the reviewer on this.
 - **A5** Right side rail, icons only with no labels, exactly 5 items top to bottom: Home, Media, Phone, Car, Apps.
@@ -35,14 +37,14 @@ If a source and this file disagree, this file wins. Each item has an ID and an o
 - **A6** Home layout, left to right: info column, music card, Waze panel, rail at the right edge (same widths, gaps and padding as before; DESIGN.md "Global layout").
   - Left column, top (288 tall, owner decision 2026-11-22): connection (SIM, hotspot or Wi-Fi), phone status, clock, outside temperature (from the car) and today's weather.
   - Left column, bottom (360 tall): car card. Owner decision 2026-11-22 (round 3, option C): normally a status badge ("All closed"), the climate (mode over the driver's set point) and three round toggles (Wi-Fi, mobile data, phone Bluetooth, which opens the stock phone screen); the odometer, trip time and average speed moved to the Car page. When a door, the boot or the bonnet is open, the card becomes the top-down car with the open parts swung open in amber (#F59E0B), a 2 px amber border and a warm fill, and says what is open and where ("Driver door / open / Front right"; several: "2 doors open", "Boot and 1 door open"). It turns amber for warnings too.
-  - Middle: music card, 560 px wide.
+  - Middle: music card, 560 px wide. Owner decision 2026-11-22 (round 3, V1, M2): art beside the title, then progress, transport and an Up next / Recent / Playlists chip switcher with four covers; no source label. With nothing playing: "Nothing playing", the Spotify and YT Music buttons, Recent / Playlists chips and six covers.
   - Right of the music card: live Waze panel (728 px), then the rail.
 - **A7** "Continued from iPhone" shows for a few seconds after a Spotify handoff.
 - **A8** Secondary text is at least 22–26 px. Targets are at least 80 px: previous/next 88, heart 80, map button 80. Shuffle and repeat are not on Home.
 - **A9** Outside temperature is shown once, from the car. Weather shows conditions, not a second temperature.
 - **A10** Status tiles are flat and don't look like buttons. Trip time replaces RPM. The climate card is read-only.
 - **A11** Night mode follows the car's low-beam signal: art dims to 70%, the glow to 0.75 × the day value (31.5% parked, about 41% at most; owner pick 2026-11-22), whites to #E0E0E0.
-- **A12** Lockouts above 5 km/h: no video, no keyboard, full app screens only when parked, lists capped at 6 rows. Waze and CarPlay are exceptions: both are driving interfaces and can open while moving (owner decision, 2026-11-21). The stock phone screen (dialpad, contacts) stays locked while moving except during a call; calls work from the wheel and the call card (owner decision, 2026-11-21).
+- **A12** Lockouts above 5 km/h: no video, no keyboard, full app screens only when parked, lists capped at 6 rows. Waze and CarPlay are exceptions: both are driving interfaces and can open while moving (owner decision, 2026-11-21). The stock phone screen (dialpad, contacts) stays locked while moving except during a call; calls work from the wheel and the call card (owner decision, 2026-11-21). The Home music card's chips and covers are an exception too and stay live while moving, for the passenger (owner decision 2026-11-21, M3); that card's Spotify sign-in button and its Spotify / YT Music app buttons stay locked.
 - **A13** Pages follow DESIGN.md: Home, Media, Phone, Car, Apps, Settings. Every page and overlay has a Roborazzi screenshot test.
 - **A14** Hidden pages and panels draw nothing. For example, the Waze card must not show on other pages.
 
@@ -204,3 +206,14 @@ If a source and this file disagree, this file wins. Each item has an ID and an o
 - **L7** Smooth: transform and alpha only, draw-phase reads, bounded recomposition during transitions, the display's full 47.35 Hz (21.1 ms per frame) on the MT6771, and AOT compile at install.
 - **L8** Respects the system animator duration scale (0 = alpha-only crossfades).
 - **L9** Verified with recordings of the real app (GIF plus filmstrip per moment, parked and moving) for the owner's sign-off, and with goldens that are unchanged at rest.
+
+## M. Round 3: the final Home (owner decisions 2026-11-21/22; build spec docs/ROUND3.md)
+- **M1** Car card option C (owner decision 2026-11-22): see A6. Normal face: "All closed" badge, climate mode over the driver's set point, Wi-Fi / Data / Bluetooth round toggles. Anything open: the top-down car with the open parts swung open in amber, a 2 px amber border and a warm fill, "<Part> / open / <place>" (RHD: the driver's door is front right). The two faces swap in place with the MOTION.md swap, never a blink. The odometer, trip time and average speed moved to the Car page (B6).
+- **M2** Music card V1 (owner decision 2026-11-22): 560 × 672, padding 28; 160 px art beside a 38 px title and 26 px artist, the 22-bar visualiser, progress, transport (92 px play, gap 56); a chip switcher with four 116 px covers (titles wrap at word boundaries, at most 2 lines). No source label: "Continued from iPhone" takes the visualiser's place. Nothing playing: "Nothing playing" / "Tap a cover to play", Spotify and YT Music buttons, Recent (default) and Playlists chips, six 136 px covers in a 3 × 2 grid, neutral grey glow (A3).
+  - Chips and their data (owner decision 2026-11-21): **Up next** = the playing app's media-session queue (a tap skips to the item); **Recent** = Spotify recently played (`GET /v1/me/player/recently-played`, one entry per track, newest first); **Playlists** = the owner's playlists (`GET /v1/me/playlists`, Spotify's image, "N songs"). Not "Top songs".
+  - A Recent or Playlists tap plays on the car at once (Spotify Premium): `PUT /v1/me/player/play` on the unit's Spotify device (uris for a track, context_uri for a playlist); if the Web API can't do it, a `spotify:` deep link into the unit's Spotify app.
+  - The extra scopes need one fresh Spotify sign-in; until then (or signed out) a list shows "Sign in to Spotify to see this" with a button to the sign-in flow, never an error. Lists are cached (shown at once, refreshed in the background on chip open, Home in view and track change, at most once a minute per list); offline shows the cached copy quietly. Covers load off the main thread, downscaled to the drawn size, with a memory and a 16 MB disk cache (docs/SECURITY.md).
+- **M3** No lock while moving for the music card's chips and covers (owner decision 2026-11-21): the passenger may switch chips and tap covers while the car moves. This overrides A12 for those two controls only; the card's sign-in button (it opens a keyboard) and its Spotify / YT Music app buttons (full app screens) stay locked.
+- **M4** Background glow, soft blobs (owner pick 2026-11-22): today's three blobs, paths and drift unchanged; strength 0.42 parked, linear to 0.55 at 126 km/h and above, night 0.75 × (0.315 to about 0.41). See A3, A11.
+- **M5** Icon rail 96 × 96 buttons, radius 30, 46 px icons (owner decision 2026-11-22): see A5. Clock/weather card 400 × 288 (A6).
+- **M6** Standby recovery (seen on the car 2026-11-22): see H10.

@@ -111,7 +111,7 @@ class ScreenshotTest {
         compose.waitForIdle()
     }
 
-    private val turn = NextTurn(Maneuver.RIGHT, "300 m", "Queen Victoria Street", 0)
+    private val turn = NextTurn(Maneuver.RIGHT, "300 m", "Harbour Lane", 0)
 
     // ---- Home ----
 
@@ -343,7 +343,7 @@ class ScreenshotTest {
 
     @Test
     fun settings() {
-        fake.lastRoute.value = SharedRoute("Borough Market, London", fake.now - 300_000)
+        fake.lastRoute.value = SharedRoute("Harbour Lane Market", fake.now - 300_000)
         shoot("settings", Page.SETTINGS)
     }
 
@@ -440,7 +440,7 @@ class ScreenshotTest {
 
     @Test
     fun routeFromIphone() {
-        fake.lastRoute.value = SharedRoute("Borough Market, London", fake.now - 500)
+        fake.lastRoute.value = SharedRoute("Harbour Lane Market", fake.now - 500)
         shoot("overlay_route")
     }
 

@@ -20,6 +20,7 @@
    `deploy/collect.sh` (read-only evidence into `deploy/captures/`), a monotonic versionCode, AOT compile at install
    and update, the service dump (`system/diag/`), install.sh's stale-update guard, and `docs/CAR-TEST.md` (the staged
    on-car plan).
+7. **Round 3, the final Home (2026-11-22, `r3/home`).** `r3/cards` (rail 96/46, clock card, car card option C, glow 0.42-0.55, standby recovery), `r3/picks-data` (Up next / Recent / Playlists data, play on the car) and `r3/music-card` (music card V1, nothing-playing card) merged and wired (`AppGraph.musicPicks`); spec in `docs/ROUND3.md`, owner decisions in REQUIREMENTS M1-M6, every golden re-recorded and viewed.
 
 Nothing was installed on, pushed to or run on the head unit by the build agents. The deploy scripts were only
 rehearsed with `--dry-run` against the fake adb (`deploy/testing/`). (One device finding came from the car on

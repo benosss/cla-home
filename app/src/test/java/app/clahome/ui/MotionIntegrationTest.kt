@@ -5,7 +5,9 @@ import androidx.compose.animation.core.TargetBasedAnimation
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -16,6 +18,8 @@ import app.clahome.core.Page
 import app.clahome.core.QueueItem
 import app.clahome.core.Samples
 import app.clahome.core.SpeedSource
+import app.clahome.media.picks.PickTab
+import app.clahome.ui.home.PLAY_PREFIX
 import app.clahome.ui.motion.FRAME_NANOS
 import app.clahome.ui.motion.MotionPolicy
 import app.clahome.ui.motion.Springs
@@ -37,8 +41,9 @@ import kotlin.math.abs
 /**
  * The cross-area motion checks of docs/MOTION.md on the real UI and a paused clock, after the four motion areas and
  * the knob remap were merged:
- * - bounded recomposition: a page change, the call card arriving, the volume bar with five quick level changes and a
- *   track change recompose the page content a small, bounded number of times, never once per frame (L7);
+ * - bounded recomposition: a page change, the call card arriving, the volume bar with five quick level changes, a
+ *   track change, a music card chip switch and a cover tap recompose the page content a small, bounded number of
+ *   times, never once per frame (L7);
  * - one retarget across modules: rail taps Home, Media, Car, Home inside 200 ms end on Home without a jump (L1);
  * - the driving rules: with moving = true no spring the policy hands out has damping under 1 (L4).
  */
@@ -144,6 +149,34 @@ class MotionIntegrationTest {
         assertTrue("track change: $counts", counts.getValue("TrackText") <= 6)
         assertTrue("track change: $counts", counts.getValue("Root") <= 2)
     }
+
+    @Test
+    fun aChipSwitchRecomposesTheMusicCardABoundedNumberOfTimes() {
+        show(Page.HOME)
+        val counts = recompositions("Root", "Page:HOME", "PicksArea") {
+            chip("Recent").performSemanticsAction(SemanticsActions.OnClick)
+            frames(40) // ~850 ms: the pill slide and the in-place swap of the covers
+        }
+        // The pick lives in the card's memory: the chip area recomposes for it, never the page or the root, and
+        // nothing recomposes per frame while the pill slides and the covers swap.
+        assertTrue("chip switch: $counts", counts.getValue("Page:HOME") == 0)
+        assertTrue("chip switch: $counts", counts.getValue("Root") == 0)
+        assertTrue("chip switch: $counts", counts.getValue("PicksArea") in 1..3)
+        assertEquals(PickTab.RECENT, fake.picks.refreshed.last())
+    }
+
+    @Test
+    fun aCoverTapRecomposesNothingOnHome() {
+        show(Page.HOME)
+        val counts = recompositions("Root", "Page:HOME", "PicksArea") {
+            compose.onNodeWithContentDescription("${PLAY_PREFIX}Coastline").performSemanticsAction(SemanticsActions.OnClick)
+            frames(30) // the press feedback and its release
+        }
+        assertEquals("cover tap: $counts", mapOf("Root" to 0, "Page:HOME" to 0, "PicksArea" to 0), counts)
+        assertEquals(listOf(FakeMusicPicks.UP_NEXT[1]), fake.picks.played)
+    }
+
+    private fun chip(label: String) = compose.onNode(hasText(label) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected))
 
     // ---- One retarget across modules ----
 

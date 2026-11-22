@@ -18,7 +18,7 @@ The app is platform-signed and installed in `/system/priv-app/ClaHome/`. It does
 | `SYSTEM_ALERT_WINDOW` | signature\|appop (granted by the platform certificate; not privileged, no whitelist entry) | `OutsideOverlayWindow`: the safety banner (G1.2) and the volume pill (B8) over Waze / CarPlay full screen, in a not-focusable, not-touchable `TYPE_APPLICATION_OVERLAY` window sized to the element. |
 | `RECORD_AUDIO` | dangerous | `android.media.audiofx.Visualizer` on the global output mix (session 0) for the music bars. |
 | `MODIFY_AUDIO_SETTINGS` | normal | Required by `Visualizer` alongside `RECORD_AUDIO`. |
-| `INTERNET` | normal | Spotify Web API (handoff, auth), Open-Meteo weather and the ntfy.sh "Send to CLA" subscription. HTTPS only (network security config: no cleartext, system CAs only). |
+| `INTERNET` | normal | Spotify Web API (handoff, auth, the music card's Recent and Playlists lists, cover images and play on the car; scopes and caches in docs/SECURITY.md), Open-Meteo weather and the ntfy.sh "Send to CLA" subscription. HTTPS only (network security config: no cleartext, system CAs only). |
 | `ACCESS_NETWORK_STATE` | normal | Connectivity status row (SIM / Wi-Fi / Hotspot / Offline) and "network is up" trigger for the Spotify handoff. |
 | `ACCESS_WIFI_STATE` | normal | Wi-Fi signal bars and telling home Wi-Fi from the iPhone hotspot. |
 | `READ_PHONE_STATE` | dangerous | `TelephonyManager.getDataNetworkType()` for the "SIM 4G" label, and the SIM's subscriber id to scope the data-usage query to this SIM (never stored or logged). Calls come from the stock BT module, not telephony. |

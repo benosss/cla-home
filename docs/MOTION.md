@@ -76,6 +76,9 @@ Visibility thresholds: 0.5 px for offsets, 0.002 for alpha, 0.0005 for scale.
 | Overlay replaced | The old one leaves (exit) while the new one arrives (smooth). Updates to the same overlay animate in place and never re-enter. | |
 | Track change | The artwork crossfades with scale 0.98 to 1. Title and artist slide 24 px in the skip direction and crossfade. Card tint 900 ms, glow 1.5 s. | smooth |
 | Play / pause | The icon morphs (crossfade, scale 0.8 to 1). On Media, the artwork shrinks to 0.92 while paused and grows back on play (iOS Music). | bouncy (parked), smooth (moving) |
+| Music card chip switch (round 3) | The active pill slides to the new chip; the covers swap in place (the old list is gone before the new one fades in, in a fixed-height area, so nothing reflows). Loading, covers, empty and sign-in swap the same way. A cover that arrives fades in over its placeholder. Live while moving (REQUIREMENTS M3), with the moving rules. | snappy |
+| Car card closed / open (round 3) | The normal face and the open face (amber car) swap in place; the border and fill cross over 300 ms. Never a blink. | swap |
+| Handoff notice, car-audio hint (round 3) | "Continued from iPhone" swaps in place of the visualiser; the car-audio hint swaps in place of the chips and covers. | swap |
 | Home to Media | The artwork flies from the music card into the Now Playing artwork (shared element). Moving: crossfade. | gentle |
 | Slow value changes | Changed digits roll up (increase) or down (decrease) and crossfade; unchanged digits stay still. Fixed-width figures, so nothing shifts. | smooth |
 | Stale data | The value greys over 300 ms; fresh data restores it the same way. | 300 ms colour |
