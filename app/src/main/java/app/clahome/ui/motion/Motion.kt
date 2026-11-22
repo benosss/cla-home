@@ -283,10 +283,22 @@ data class MotionPolicy(val moving: Boolean, val reduceMotion: Boolean, val anim
     fun fadeOut(token: SpringToken = Springs.Exit): ExitTransition = fadeOutOf(leading(fade(token)))
 
     /**
-     * Fade through: the new content fades in (smooth) while the old one fades out faster (exit). No size animation,
-     * so nothing is laid out per frame.
+     * A page's fade in: the critically damped press curve (the alert timing), so the new page is legible (alpha 0.9)
+     * in about 120 ms. Pages are see-through cards over the glow: on the smooth fade, old and new would cover only
+     * about 60 % between them mid-fade, a dip with two layouts of text on top of each other (docs/MOTION.md
+     * "Deviations": page alpha on press, page movement on smooth / exit).
      */
-    fun fadeThrough(): ContentTransform = ContentTransform(fadeIn(), fadeOut(), sizeTransform = null)
+    private fun pageFadeIn(): EnterTransition = fadeInOf(alertFade())
+
+    /** A page's fade out, on the same press curve: under 0.1 by about 100 ms, so the ghost under the new page is faint. */
+    private fun pageFadeOut(): ExitTransition = fadeOutOf(leading(fade(Springs.Press)))
+
+    /**
+     * Fade through (a page change while moving, with reduce motion, or with no direction): the new page fades in
+     * while the old one fades out, both on the press curve, so together they always cover more than 90 %. No size
+     * animation, so nothing is laid out per frame.
+     */
+    fun fadeThrough(): ContentTransform = ContentTransform(pageFadeIn(), pageFadeOut(), sizeTransform = null)
 
     /** Fade in with the alert timing: legible (alpha 0.9) within 150 ms, never overshooting. */
     fun alertFadeIn(): EnterTransition = fadeInOf(alertFade())
@@ -342,8 +354,9 @@ data class MotionPolicy(val moving: Boolean, val reduceMotion: Boolean, val anim
 
     /**
      * A page change along the rail. [direction] > 0 = going down the rail (the new page rises), < 0 = going up (it
-     * drops), 0 = no direction (a crossfade). The new page shifts [Distances.PAGE_SHIFT_PX] and fades in (smooth);
-     * the old one fades out faster (exit) with half the shift. Moving or with reduce motion: a crossfade only.
+     * drops), 0 = no direction (a crossfade). The new page shifts [Distances.PAGE_SHIFT_PX] in (smooth) and the old
+     * one half as far out (exit); both alphas run on the press curve ([fadeThrough]). Moving or with reduce motion: a
+     * crossfade only.
      */
     fun pageShift(direction: Int): ContentTransform {
         val shift = pageShiftPx
@@ -351,8 +364,8 @@ data class MotionPolicy(val moving: Boolean, val reduceMotion: Boolean, val anim
         val sign = if (direction > 0) 1 else -1
         val exitShift = shift / 2
         return ContentTransform(
-            slideInVertically(leading(intOffset(Springs.Smooth))) { sign * shift } + fadeIn(),
-            slideOutVertically(leading(intOffset(Springs.Exit))) { -sign * exitShift } + fadeOut(),
+            slideInVertically(leading(intOffset(Springs.Smooth))) { sign * shift } + pageFadeIn(),
+            slideOutVertically(leading(intOffset(Springs.Exit))) { -sign * exitShift } + pageFadeOut(),
             sizeTransform = null,
         )
     }
@@ -365,8 +378,8 @@ data class MotionPolicy(val moving: Boolean, val reduceMotion: Boolean, val anim
         if (mode != MotionMode.FULL || direction == 0) return fadeThrough()
         val sign = if (direction > 0) 1 else -1
         return ContentTransform(
-            slideInHorizontally(leading(intOffset(Springs.Smooth))) { sign * Distances.PUSH_PX } + fadeIn(),
-            slideOutHorizontally(leading(intOffset(Springs.Exit))) { -sign * Distances.PUSH_PX / 3 } + fadeOut(),
+            slideInHorizontally(leading(intOffset(Springs.Smooth))) { sign * Distances.PUSH_PX } + pageFadeIn(),
+            slideOutHorizontally(leading(intOffset(Springs.Exit))) { -sign * Distances.PUSH_PX / 3 } + pageFadeOut(),
             sizeTransform = null,
         )
     }

@@ -11,7 +11,6 @@ import app.clahome.core.InputRouter
 import app.clahome.core.OverlayEvent
 import app.clahome.core.Page
 import app.clahome.core.UiAction
-import app.clahome.core.knobPressPlaysMusic
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -40,11 +39,9 @@ class InputMapper(private val skipIntervalMs: Long = TRACK_SKIP_INTERVAL_MS) {
     /*
      * Owner decision 2026-11-21 (REQUIREMENTS F4): turn and slide up/down walk the rail tabs (or, once the push has
      * entered a page, its items: the UI keeps that level), slide left/right skip tracks on every page, push plays/pauses
-     * on Home and Media and enters/opens elsewhere.
+     * on Home and Media and enters/opens elsewhere (decided by the UI's handleKnob: the push is always Activate).
      */
     fun map(event: InputEvent, context: InputContext): UiAction? {
-        // With the ringing/dialing call card up the knob works the card (G1), so the push presses its button.
-        val pressPlays = knobPressPlaysMusic(context.page) && !context.callCardShown
         return when (event.key) {
             // The wheel keys work app-wide (e.g. with Waze full screen). With a call ringing or active the
             // stock launcher answers / hangs up on them, so they mean nothing else (no double handling).
@@ -52,11 +49,11 @@ class InputMapper(private val skipIntervalMs: Long = TRACK_SKIP_INTERVAL_MS) {
             InputKey.HANG_UP -> if (released(event) && !context.callActive) UiAction.PrevTrack else null
             // Knob keys only mean something while our UI is in front; otherwise the stock launcher already
             // injected them as DPAD keys into the foreground app.
-            else -> if (!context.homeVisible) null else knob(event, context, pressPlays)
+            else -> if (!context.homeVisible) null else knob(event, context)
         }
     }
 
-    private fun knob(event: InputEvent, context: InputContext, pressPlays: Boolean): UiAction? = when (event.key) {
+    private fun knob(event: InputEvent, context: InputContext): UiAction? = when (event.key) {
         // One BTN_DOWN per detent, no throttle: the UI coalesces a fast spin into one tab change.
         InputKey.TURN_RIGHT -> if (event.btnState == ButtonState.DOWN) UiAction.FocusNext else null
         InputKey.TURN_LEFT -> if (event.btnState == ButtonState.DOWN) UiAction.FocusPrev else null
@@ -64,7 +61,10 @@ class InputMapper(private val skipIntervalMs: Long = TRACK_SKIP_INTERVAL_MS) {
             null
         } else {
             when (event.key) {
-                InputKey.PRESS -> if (pressPlays) UiAction.PlayPause else UiAction.Activate
+                // Always Activate: the UI decides what the push does (play/pause on Home and Media, the call card's
+                // button while it is up, enter/open elsewhere), after committing a fast knob spin (KnobTabs), so a
+                // push never acts on a page the spin was only passing through.
+                InputKey.PRESS -> UiAction.Activate
                 // During a call the stock launcher owns the call; a slide must not skip the music under it.
                 InputKey.LEFT -> if (context.callActive) null else skip(event.atMs, UiAction.PrevTrack)
                 InputKey.RIGHT -> if (context.callActive) null else skip(event.atMs, UiAction.NextTrack)

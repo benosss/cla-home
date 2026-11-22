@@ -82,7 +82,7 @@ private fun rememberSettleLayer(startSettling: Boolean): SettleLayer {
 
 /** A layer for [settle], scaling about [origin]. Put it right after the element's position. */
 internal fun Modifier.settleLayer(settle: SettleLayer, origin: TransformOrigin = TransformOrigin.Center): Modifier =
-    semantics { this[SettleProbe] = settle.probe }.motionLayer(alpha = settle.alphaProvider, scale = settle.scaleProvider, origin = origin)
+    semantics { this[SettleProbe] = settle.probe }.motionLayer(alpha = settle.alphaProvider, scale = settle.scaleProvider, origin = origin, modulateAlpha = true)
 
 /**
  * Back to Home from another app: when the activity starts again after a stop, the page content settles in (scale

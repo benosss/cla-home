@@ -76,8 +76,13 @@ class KnobLevelsTest {
         now += gapMs
         val before = page()
         val pending = handleKnob(action, fake, focus, overlayFocus, overlay, tabs, now)
-        // The UI gives every page a new focus: so does this test.
-        if (page() != before) focus = KnobFocus().also { it.bind(3) { i -> activated += i } }
+        // The UI gives every page a new focus (entering at once after a push that committed a spin): so does this test.
+        if (page() != before) {
+            focus = KnobFocus().also {
+                if (tabs.takeEnter(page())) it.enterOnBind()
+                it.bind(3) { i -> activated += i }
+            }
+        }
         return pending
     }
 
@@ -161,16 +166,57 @@ class KnobLevelsTest {
     }
 
     @Test
-    fun homeAndMediaHaveNoPageLevel() {
+    fun homeAndMediaHaveNoPageLevelAndThePushPlaysOrPauses() {
         for (p in listOf(Page.HOME, Page.MEDIA)) {
             open(p)
-            knob(UiAction.Activate) // the mapper sends PlayPause here; a stray Activate does nothing
+            fake.mediaCommands.clear()
+            knob(UiAction.Activate) // the mapper sends every push as Activate; here it plays/pauses
             assertFalse(focus.inPage)
             assertTrue(activated.isEmpty())
-            knob(UiAction.PlayPause)
-            knob(UiAction.NextTrack) // transport is AppGraph's
+            assertEquals(listOf("playPause"), fake.mediaCommands)
+            knob(UiAction.NextTrack) // transport keys are AppGraph's
+            assertEquals(listOf("playPause"), fake.mediaCommands)
             assertEquals(p, page())
         }
+    }
+
+    @Test
+    fun aPushDuringASpinEntersTheSpinsPageAndNeverTogglesTheMusic() {
+        open(Page.HOME)
+        fake.mediaCommands.clear()
+        knob(UiAction.FocusNext) // Media shows
+        assertTrue(knob(UiAction.FocusNext, gapMs = 120)) // Phone pending: the page is still Media
+        assertEquals(Page.PHONE, tabs.pending)
+        knob(UiAction.Activate, gapMs = 80) // pushed before the spin was shown
+        assertEquals(Page.PHONE, page())
+        assertTrue("the push entered Phone", focus.inPage)
+        assertEquals(0, focus.index)
+        assertTrue("Media's push would have toggled the music", fake.mediaCommands.isEmpty())
+        assertNull(tabs.pending)
+        assertNull(tabs.flush(page())) // nothing left for the spin's end
+    }
+
+    @Test
+    fun aPushDuringASpinThatEndsOnMediaPlaysOrPauses() {
+        open(Page.CAR)
+        fake.mediaCommands.clear()
+        knob(UiAction.FocusPrev) // Phone shows
+        assertTrue(knob(UiAction.FocusPrev, gapMs = 100)) // Media pending
+        knob(UiAction.Activate, gapMs = 50)
+        assertEquals(Page.MEDIA, page())
+        assertFalse(focus.inPage)
+        assertEquals(listOf("playPause"), fake.mediaCommands)
+    }
+
+    @Test
+    fun backDuringASpinDropsItAndActsOnThePageOnScreen() {
+        open(Page.HOME)
+        knob(UiAction.FocusNext) // Media shows
+        assertTrue(knob(UiAction.FocusNext, gapMs = 100)) // Phone pending
+        knob(UiAction.Back, gapMs = 50)
+        assertEquals(Page.HOME, page()) // up from Media
+        assertNull(tabs.pending)
+        assertNull(tabs.flush(page()))
     }
 
     @Test
@@ -320,6 +366,29 @@ class KnobTabsTest {
         // The driver tapped Apps: the spin's Phone is dropped and this step shows at once, from Apps.
         assertEquals(Page.CAR, t.step(Page.APPS, -1, 100))
         assertNull(t.flush(Page.CAR))
+    }
+
+    @Test
+    fun aSpinThatWasNeverFlushedCountsFromTheScreen() {
+        // The spin's flush died with a lifecycle stop: a step a second later counts from the page on screen.
+        val t = KnobTabs(windowMs = 200)
+        assertEquals(Page.MEDIA, t.step(Page.HOME, 1, 0))
+        assertNull(t.step(Page.MEDIA, 1, 100)) // Phone pending, never flushed
+        assertEquals(Page.PHONE, t.step(Page.MEDIA, 1, 1_100))
+        assertNull(t.flush(Page.PHONE))
+    }
+
+    @Test
+    fun cancelDropsAPendingSpin() {
+        val t = KnobTabs(windowMs = 200)
+        assertEquals(Page.MEDIA, t.step(Page.HOME, 1, 0))
+        assertNull(t.step(Page.MEDIA, 1, 100))
+        assertEquals(Page.PHONE, t.pending)
+        t.cancel()
+        assertNull(t.pending)
+        assertNull(t.flush(Page.MEDIA))
+        // The next detent, even within the window, counts from the screen and shows at once.
+        assertEquals(Page.PHONE, t.step(Page.MEDIA, 1, 150))
     }
 
     @Test

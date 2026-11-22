@@ -306,7 +306,8 @@ private fun CallOverlay(
             // A backdrop: it never scales when pressed.
             Box(
                 Modifier
-                    .overlayLayer("call-dim", dim, handOff)
+                    // One solid rect: it fades without an offscreen buffer.
+                    .overlayLayer("call-dim", dim, handOff, modulateAlpha = true)
                     .size(dimRight.px, Tokens.SCREEN_H.px)
                     .background(Color(0x80000000))
                     .tap(pressFeedback = false) { },

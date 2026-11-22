@@ -22,7 +22,7 @@ class KeyPolicyTest {
         val p = KeyPolicy()
         assertEquals(KeyOutcome(UiAction.FocusNext), p.handle(down(InputKey.TURN_RIGHT), home))
         assertEquals(KeyOutcome(UiAction.ScrollDown), p.handle(up(InputKey.DOWN), home))
-        assertEquals(KeyOutcome(UiAction.PlayPause), p.handle(up(InputKey.PRESS), home))
+        assertEquals(KeyOutcome(UiAction.Activate), p.handle(up(InputKey.PRESS), home)) // the UI plays/pauses (handleKnob)
         assertEquals(KeyOutcome(UiAction.Activate), p.handle(up(InputKey.PRESS), carPage))
         assertEquals(KeyOutcome(UiAction.NextTrack), p.handle(up(InputKey.RIGHT), carPage))
         assertEquals(KeyOutcome(UiAction.NextTrack), p.handle(up(InputKey.PICK_UP, at = 1_000), carPage))

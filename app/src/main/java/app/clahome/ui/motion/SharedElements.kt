@@ -54,7 +54,8 @@ fun Modifier.sharedArtwork(key: Any): Modifier {
     val visibility = LocalPageVisibilityScope.current
     val motion = LocalMotion.current
     if (shared == null || visibility == null || !motion.sharedElements) return this
-    val bounds = remember(motion) { BoundsTransform { _, _ -> motion.rect(Springs.Gentle) } }
+    // One frame ahead, like the page fade around it: the art is already on its way on the first frame.
+    val bounds = remember(motion) { BoundsTransform { _, _ -> leading(motion.rect(Springs.Gentle)) } }
     return with(shared) {
         this@sharedArtwork.sharedElement(rememberSharedContentState(key), visibility, boundsTransform = bounds)
     }
@@ -71,7 +72,7 @@ fun Modifier.sharedSurface(key: Any): Modifier {
     val visibility = LocalPageVisibilityScope.current
     val motion = LocalMotion.current
     if (shared == null || visibility == null || !motion.sharedElements) return this
-    val bounds = remember(motion) { BoundsTransform { _, _ -> motion.rect(Springs.Gentle) } }
+    val bounds = remember(motion) { BoundsTransform { _, _ -> leading(motion.rect(Springs.Gentle)) } }
     return with(shared) {
         this@sharedSurface.sharedBounds(
             rememberSharedContentState(key),

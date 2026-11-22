@@ -214,9 +214,10 @@ internal fun overlayTag(name: String) = "overlay:$name"
  * The fade is a layer of its own inside the moving one. A software canvas (the recordings, drawn from the paused test
  * clock) fades a layer through a buffer the size of the layer's untransformed bounds, which would cut off an element
  * that is both moving and fading; nested, the buffer moves with the element. The car's hardware renderer draws the
- * same pixels either way.
+ * same pixels either way. [modulateAlpha]: a single drawing (the call card's dim, one rect) fades without an offscreen
+ * buffer ([motionLayer]).
  */
-internal fun Modifier.overlayLayer(name: String, values: OverlayLayerValues, extraAlpha: State<Float>? = null): Modifier {
+internal fun Modifier.overlayLayer(name: String, values: OverlayLayerValues, extraAlpha: State<Float>? = null, modulateAlpha: Boolean = false): Modifier {
     val alpha: () -> Float = if (extraAlpha == null) ({ values.alpha }) else ({ values.alpha * extraAlpha.value })
     return this
         .semantics {
@@ -224,7 +225,7 @@ internal fun Modifier.overlayLayer(name: String, values: OverlayLayerValues, ext
         }
         .testTag(overlayTag(name))
         .motionLayer(scale = { values.scale }, translationX = { values.translationX }, translationY = { values.translationY })
-        .motionLayer(alpha = alpha)
+        .motionLayer(alpha = alpha, modulateAlpha = modulateAlpha)
 }
 
 /**

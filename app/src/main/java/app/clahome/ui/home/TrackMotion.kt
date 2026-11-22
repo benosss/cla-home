@@ -4,6 +4,8 @@ import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
@@ -20,6 +22,8 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -37,12 +41,16 @@ import app.clahome.ui.RecomposeProbe
 import app.clahome.ui.components.focusRing
 import app.clahome.ui.components.tap
 import app.clahome.ui.motion.LocalMotion
+import app.clahome.ui.motion.LocalPageVisibilityScope
 import app.clahome.ui.motion.MotionMode
 import app.clahome.ui.motion.MotionPolicy
 import app.clahome.ui.motion.Springs
 import app.clahome.ui.motion.fadeTo
+import app.clahome.ui.motion.leading
 import app.clahome.ui.motion.motionScale
 import app.clahome.ui.motion.rememberMotionAnimatable
+import app.clahome.ui.motion.swapAlphaIn
+import app.clahome.ui.motion.swapAlphaOut
 import app.clahome.ui.theme.Icon
 import app.clahome.ui.theme.Icons
 import app.clahome.ui.theme.LocalInk
@@ -149,10 +157,10 @@ internal class TrackLine(val text: String, val track: TrackId) {
 }
 
 /**
- * A line of the song card that moves on a track change: when its text changes with the song, the new text slides in
- * 24 px from the skip direction while fading in (smooth) and the old one leaves half as far the other way, faster
- * (exit). The same song with the line filled in later, moving, or reduce motion: a crossfade in place. A line whose
- * text stays the same doesn't move at all.
+ * A line of the song card that moves on a track change: when its text changes with the song, the old text leaves 24 px
+ * the other way (exit) and the new one slides in 24 px from the skip direction (smooth), swapping in place
+ * ([trackTextTransform]). The same song with the line filled in later, moving, or reduce motion: the swap in place. A
+ * line whose text stays the same doesn't move at all.
  *
  * The line takes the new text's height at once (the leaving text still draws over the space it had), so a two-line
  * title turning into a one-line title moves the lines under it straight away, with the information, instead of
@@ -190,24 +198,25 @@ internal fun TrackLineText(text: String, track: TrackId, direction: Int, modifie
 }
 
 /**
- * The track-change transition for a line of text (pure, so the token and distance rules are unit-tested). The old
- * text clears on the fast critically damped fade the alerts use (press token: 82 % gone by 100 ms) rather than the
- * exit fade, so two different titles never sit on top of each other half visible; it still leaves on the exit spring
- * (half the shift). Moving or reduce motion: the same fades, in place.
+ * The track-change transition for a line of text (pure, so the token and distance rules are unit-tested). The two
+ * texts swap in place (Swap.kt, like the Phone page's call states): one smooth progress drives both fades, the old
+ * text is gone by 35 % of it and only then does the new one fade in, so two titles are never drawn on top of each
+ * other. Parked the new text slides in 24 px from the skip direction (smooth) and the old one leaves the full 24 px the
+ * other way (exit), so it clearly goes. Moving or reduce motion: the same swap, in place. Every spec starts one frame
+ * ahead, so the slide and the fade move together from the first frame.
  */
 internal fun trackTextTransform(motion: MotionPolicy, direction: Int): ContentTransform {
     val shift = motion.trackShiftPx
-    if (direction == 0 || shift == 0) return ContentTransform(motion.fadeIn(Springs.Smooth), motion.fadeOut(TEXT_CLEAR), sizeTransform = null)
+    val fadeIn = fadeIn(motion.swapAlphaIn(Springs.Smooth))
+    val fadeOut = fadeOut(motion.swapAlphaOut(Springs.Smooth))
+    if (direction == 0 || shift == 0) return ContentTransform(fadeIn, fadeOut, sizeTransform = null)
     val sign = if (direction > 0) 1 else -1
     return ContentTransform(
-        slideInHorizontally(motion.intOffset(Springs.Smooth)) { sign * shift } + motion.fadeIn(Springs.Smooth),
-        slideOutHorizontally(motion.intOffset(Springs.Exit)) { -sign * shift / 2 } + motion.fadeOut(TEXT_CLEAR),
+        slideInHorizontally(leading(motion.intOffset(Springs.Smooth))) { sign * shift } + fadeIn,
+        slideOutHorizontally(leading(motion.intOffset(Springs.Exit))) { -sign * shift } + fadeOut,
         sizeTransform = null,
     )
 }
-
-/** How fast the old text of a line clears on a track change: the alerts' fade (see [trackTextTransform]). */
-private val TEXT_CLEAR = Springs.Press
 
 /** The artwork's scale when a new one starts to dissolve in, parked. */
 internal const val ART_ENTER_SCALE = 0.98f
@@ -324,19 +333,27 @@ internal const val ICON_MORPH_SCALE = 0.8f
 
 /** The play / pause icon morph (pure): bouncy in parked (the policy makes it smooth moving), exit out. */
 internal fun playPauseTransform(motion: MotionPolicy): ContentTransform = ContentTransform(
-    scaleIn(motion.scale(Springs.Bouncy), initialScale = ICON_MORPH_SCALE) + motion.fadeIn(Springs.Smooth),
-    scaleOut(motion.scale(Springs.Exit), targetScale = ICON_MORPH_SCALE) + motion.fadeOut(Springs.Exit),
+    scaleIn(leading(motion.scale(Springs.Bouncy)), initialScale = ICON_MORPH_SCALE) + motion.fadeIn(Springs.Smooth),
+    scaleOut(leading(motion.scale(Springs.Exit)), targetScale = ICON_MORPH_SCALE) + motion.fadeOut(Springs.Exit),
     sizeTransform = null,
 )
 
 /**
  * The Media page artwork's scale: 1 playing, 0.92 paused, on gentle parked and smooth moving (docs/MOTION.md
- * "Play / pause"). Read it in a layer block.
+ * "Play / pause"). Read it in a layer block. Parked, while the page is still arriving (the artwork flight from Home)
+ * the art stays at full size, so it flies as the card's art and doesn't shrink on the first frame; once the page has
+ * landed it breathes down to 0.92, like iOS Music.
  */
 @Composable
 internal fun rememberPauseScale(playing: Boolean): State<Float> {
-    val token = if (LocalMotion.current.mode == MotionMode.MOVING) Springs.Smooth else Springs.Gentle
-    return motionScale(if (playing) 1f else PAUSED_ART_SCALE, token, "art-pause")
+    val motion = LocalMotion.current
+    val token = if (motion.mode == MotionMode.MOVING) Springs.Smooth else Springs.Gentle
+    val page = LocalPageVisibilityScope.current
+    val arriving by remember(page) {
+        derivedStateOf { page != null && page.transition.targetState == EnterExitState.Visible && page.transition.currentState != EnterExitState.Visible }
+    }
+    val hold = motion.sharedElements && arriving
+    return motionScale(if (playing || hold) 1f else PAUSED_ART_SCALE, token, "art-pause")
 }
 
 /** The key that pairs Home's music card artwork with the Media page's Now Playing artwork (the flight). */

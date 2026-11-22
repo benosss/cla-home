@@ -40,9 +40,13 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -51,6 +55,8 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -148,7 +154,10 @@ object UiModule {
         val stock by graph.stockEvents.status.collectAsStateWithLifecycle()
         val queued by graph.overlays.visible.collectAsStateWithLifecycle()
         val overlay = overlayFor(queued, page)
-        val focus = remember(page) { KnobFocus() }
+        // The knob's fast-spin state, shared by the action collector and the rail (its pill follows every detent).
+        val tabs = remember { KnobTabs() }
+        // A new page always starts at tab level, unless a knob push committed the spin that brought it (KnobTabs).
+        val focus = remember(page) { KnobFocus().also { if (tabs.takeEnter(page)) it.enterOnBind() } }
         // A fresh focus for every overlay (and for a ringing call turning into an active one), on Answer when ringing.
         val overlayFocus = remember(overlay?.key, overlayButtons(overlay)) { KnobFocus(initialOverlayFocus(overlay)) }
         // The stock MCU backlight-off (B14) leaves Android interactive: pause the glow and visualiser ourselves (J2).
@@ -164,7 +173,7 @@ object UiModule {
         }
 
         BindOverlayFocus(overlayFocus, overlay, overlayActions)
-        KnobActions(graph, focus, overlayFocus, overlay)
+        KnobActions(graph, focus, overlayFocus, overlay, tabs)
         ClearKnobFocusWhenIdle(focus)
         VisualizerLease(graph, on = media != null && (page == Page.HOME || page == Page.MEDIA))
         SetupCodeTimeout(ui, page, moving)
@@ -193,7 +202,7 @@ object UiModule {
                             .clearFocusOnTouch(focus),
                     ) {
                         BlobBackground(media?.colors ?: MediaColors.Neutral, speed, night, active = !stock.standby && !screenOff)
-                        Rail(page, onSelect = graph.navigator::navigate, onHomeLongPress = graph.stockLauncher::closeScreen, modifier = Modifier.settleLayer(boot.rail))
+                        KnobRail(page, tabs, graph, Modifier.settleLayer(boot.rail))
                         // A direct child of this Box, outside the pages' shared-element layout: the Waze panel hosts a
                         // separate surface and never animates (L6, G3). MotionRulesTest keeps it that way.
                         WazePanel(graph, onHome = page == Page.HOME, night = night)
@@ -225,13 +234,42 @@ private fun Pages(page: Page, focus: KnobFocus, modifier: Modifier, content: @Co
             modifier = Modifier.fillMaxSize(),
         ) { p ->
             val pageFocus = if (p == page) focus else remember { KnobFocus() }
+            // A page leaving towards Home never draws over the map, nor takes its touches (G3): the map is live at once.
+            val clear = if (page == Page.HOME && p != Page.HOME) Modifier.graphicsLayer { clip = true; shape = OutsideWaze } else Modifier
             ProvideVisibilityScope(this) {
-                FocusRingLayer(Modifier.fillMaxSize()) {
+                FocusRingLayer(Modifier.fillMaxSize().then(clear), inPage = { pageFocus.inPage }) {
                     CompositionLocalProvider(LocalKnobFocus provides pageFocus) { content(p) }
                 }
             }
         }
     }
+}
+
+/**
+ * Everything but the Waze card's rect: the clip of a page that is leaving towards Home. A layer clip limits both the
+ * drawing and the hit testing, so the old page fades out around the live map, never over it, and a tap on the map
+ * reaches Waze at once. Drawn in the page's own coordinates (the pages fill the screen).
+ */
+private val OutsideWaze: Shape = object : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline = Outline.Generic(
+        Path().apply {
+            fillType = PathFillType.EvenOdd
+            addRect(androidx.compose.ui.geometry.Rect(Offset.Zero, size))
+            addRect(androidx.compose.ui.geometry.Rect(Offset(Tokens.WAZE_X.toFloat(), Tokens.PAD.toFloat()), Size(Tokens.WAZE_W.toFloat(), Tokens.USABLE_H.toFloat())))
+        },
+    )
+}
+
+/** The rail, with its pill on the tab a fast knob spin is heading for ([KnobTabs.pending]) while the page catches up. */
+@Composable
+private fun KnobRail(page: Page, tabs: KnobTabs, graph: AppServices, modifier: Modifier) {
+    Rail(
+        page,
+        selected = tabs.pending ?: page,
+        onSelect = graph.navigator::navigate,
+        onHomeLongPress = graph.stockLauncher::closeScreen,
+        modifier = modifier,
+    )
 }
 
 /** The page content's centre (x 24-1760 of 1920, full height): the resume settle scales about it. */
@@ -314,7 +352,7 @@ private fun PageContent(graph: AppServices, page: Page, now: State<Long>, drivin
             val wall by rememberWallTime()
             HomePage(
                 HomeModel(car, media, connectivity, weather, wall, now, levels, speed, night, carStatus(car, warnings), moving),
-                HomeActions(graph.media::previous, graph.media::playPause, graph.media::next, graph.media::openApp, graph.waze::openFullScreen),
+                HomeActions(graph.media::previous, graph.media::playPause, graph.media::next, graph.media::openApp),
             )
         }
         Page.MEDIA -> MediaPage(
@@ -524,7 +562,7 @@ private fun startSafely(context: Context, intent: Intent, options: Bundle? = nul
  * draws nothing (A14), while the embedded display keeps running without a surface, so switching pages never
  * relaunches Waze. The panel rect is reported only while it is really on screen, and re-sent whenever the
  * panel comes back (the layout doesn't move, so a position callback alone wouldn't). On Home it also draws the
- * search button next to HomePage's expand button.
+ * two buttons over the map (search and expand), which stay still with it.
  */
 @Composable
 private fun WazePanel(graph: AppServices, onHome: Boolean, night: Boolean) {
@@ -570,8 +608,9 @@ private fun WazePanel(graph: AppServices, onHome: Boolean, night: Boolean) {
                     drawRoundRect(Tokens.CardBorder, cornerRadius = CornerRadius(r), style = Stroke(1f))
                 },
             )
-            // Search, left of HomePage's expand button: Waze full screen, where its "Where to?" has room.
+            // Search, left of the expand button: Waze full screen, where its "Where to?" has room.
             WazeSearchButton(graph.waze::openSearch, Modifier.offset(WAZE_SEARCH_X.px, WAZE_BUTTON_INSET.px))
+            WazeExpandButton(graph.waze::openFullScreen, Modifier.offset(WAZE_EXPAND_X.px, WAZE_BUTTON_INSET.px))
         }
     }
 }
@@ -620,24 +659,28 @@ private fun Modifier.clearFocusOnTouch(focus: KnobFocus): Modifier = pointerInpu
 
 /** Knob/wheel actions for the UI while it is visible. Media transport is handled app-wide by AppGraph. */
 @Composable
-private fun KnobActions(graph: AppServices, focus: KnobFocus, overlayFocus: KnobFocus, overlay: OverlayEvent?) {
+private fun KnobActions(graph: AppServices, focus: KnobFocus, overlayFocus: KnobFocus, overlay: OverlayEvent?, tabs: KnobTabs) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val currentFocus by rememberUpdatedState(focus)
     val currentOverlayFocus by rememberUpdatedState(overlayFocus)
     val currentOverlay by rememberUpdatedState(overlay)
-    val tabs = remember { KnobTabs() }
-    LaunchedEffect(graph, lifecycle) {
+    LaunchedEffect(graph, lifecycle, tabs) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var spinEnd: Job? = null
-            graph.inputRouter.actions.collect { action ->
-                if (handleKnob(action, graph, currentFocus, currentOverlayFocus, currentOverlay, tabs)) {
-                    // A fast spin: show the tab it lands on once the knob stops.
-                    spinEnd?.cancel()
-                    spinEnd = launch {
-                        delay(tabs.windowMs)
-                        tabs.flush(graph.navigator.page.value)?.let(graph.navigator::navigate)
+            try {
+                graph.inputRouter.actions.collect { action ->
+                    if (handleKnob(action, graph, currentFocus, currentOverlayFocus, currentOverlay, tabs)) {
+                        // A fast spin: show the tab it lands on once the knob stops.
+                        spinEnd?.cancel()
+                        spinEnd = launch {
+                            delay(tabs.windowMs)
+                            tabs.flush(graph.navigator.page.value)?.let(graph.navigator::navigate)
+                        }
                     }
                 }
+            } finally {
+                // Stopped mid-spin: its flush dies here, so its tab is dropped (the next detent counts from the screen).
+                tabs.cancel()
             }
         }
     }
@@ -648,8 +691,10 @@ private fun KnobActions(graph: AppServices, focus: KnobFocus, overlayFocus: Knob
  * ([overlayTakesKnob]: call card, warnings off Home/Media), turn, slide up/down and push go to its buttons. Otherwise
  * at tab level turn and slide up/down switch the rail tab ([KnobTabs]) and a push on Phone, Car, Apps or Settings
  * enters the page; inside it they move the ring and open the focused item, and Back returns to tab level. Back at tab
- * level dismisses a warning, else goes up a page. Returns true when [tabs] holds a fast spin's tab for
- * [KnobTabs.flush]. (Track keys and play/pause are AppGraph's.)
+ * level dismisses a warning, else goes up a page. The push on Home and Media plays/pauses the music (the mapper sends
+ * every knob push as [UiAction.Activate], so the page it acts on is decided here, after a fast spin is committed).
+ * A push during a spin first shows the spin's tab and then acts on it (entering Phone, Car, Apps or Settings); Back and
+ * Home drop the spin. Returns true when [tabs] holds a fast spin's tab for [KnobTabs.flush]. (Track keys are AppGraph's.)
  */
 internal fun handleKnob(
     action: UiAction,
@@ -661,6 +706,20 @@ internal fun handleKnob(
     nowMs: Long = graph.env.clock.nowMs(),
 ): Boolean {
     val nav = graph.navigator
+    when (action) {
+        UiAction.Activate -> tabs.flush(nav.page.value)?.let { target ->
+            nav.navigate(target)
+            // The push acts on the page the spin showed (the rail's pill is already there), never the one in between.
+            when {
+                overlayTakesKnob(overlay, target) -> overlayFocus.activate()
+                knobEntersPage(target) -> tabs.enterOnArrival(target) // as soon as it is composed (a new focus)
+                else -> graph.media.playPause()
+            }
+            return false
+        }
+        UiAction.Back, UiAction.Home -> tabs.cancel()
+        else -> Unit
+    }
     val page = nav.page.value
     val toOverlay = overlayTakesKnob(overlay, page)
     val inPage = !toOverlay && knobEntersPage(page) && focus.inPage
@@ -694,6 +753,7 @@ internal fun handleKnob(
         UiAction.Activate -> when {
             toOverlay -> overlayFocus.activate()
             knobEntersPage(page) -> focus.activate() // enters the page, or opens the focused item
+            else -> graph.media.playPause() // Home and Media (F4)
         }
         UiAction.NextTrack, UiAction.PrevTrack, UiAction.PlayPause -> Unit
     }

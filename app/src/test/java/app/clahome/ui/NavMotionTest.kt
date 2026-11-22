@@ -4,6 +4,20 @@ import android.os.Bundle
 import android.view.View
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import app.clahome.ui.components.FocusRingLayer
+import app.clahome.ui.components.focusRing
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsNode
@@ -183,6 +197,41 @@ class NavMotionTest {
         assertSmooth(tops, maxStep = 12f)
         assertEquals(pagedTop, tops.last(), 1f)
         // The pill rides along and ends on Media.
+        assertEquals(itemTop("Media"), pillY(), 0.01f)
+    }
+
+    @Test
+    fun duringAFastKnobSpinThePillFollowsEveryDetentBeforeThePageChanges() {
+        show(Page.HOME)
+        turn(1) // Media shows at once
+        frame()
+        turn(1) // the env clock stands still: coalesced, Phone pending
+        frame()
+        repeat(6) { frame() } // ~100 ms: well inside the 200 ms spin window
+        assertEquals("the page waits for the spin's end", Page.MEDIA, fake.navigator.page.value)
+        assertTrue("the pill is on its way to Phone: ${pillY()} vs ${itemTop("Phone")}", pillY() > itemTop("Media") + 20f)
+        settle()
+        assertEquals(Page.PHONE, fake.navigator.page.value)
+        assertEquals(itemTop("Phone"), pillY(), 0.01f)
+    }
+
+    @Test
+    fun movingTheItemsTakeTheirPlacesAtOnceWhenTheClockComesAndThePillDoesntJump() {
+        show(Page.HOME, moving = true)
+        val homeTop = itemTop("Phone")
+        val from = pillY()
+        fake.navigator.navigate(Page.MEDIA)
+        val tops = mutableListOf<Float>()
+        val pills = mutableListOf(from)
+        repeat(20) { frame(); tops += itemTop("Phone"); pills += pillY() }
+        settle()
+        val pagedTop = itemTop("Phone")
+        assertTrue("the clock makes room: $homeTop -> $pagedTop", pagedTop > homeTop + 10f)
+        // No glide beside the driver: the items are in place from the first frame.
+        tops.forEach { assertEquals(pagedTop, it, 0.5f) }
+        // The pill glides on from where it was drawn, critically damped, to Media.
+        assertSmooth(pills, maxStep = 60f)
+        assertTrue("no overshoot while moving: $pills", pills.max() <= itemTop("Media") + 0.01f)
         assertEquals(itemTop("Media"), pillY(), 0.01f)
     }
 
@@ -370,6 +419,41 @@ class NavMotionTest {
         assertTrue("it moved right the whole time (momentum kept)", lefts.zipWithNext().take(8).all { (a, b) -> b >= a - 0.5f })
         settle()
         assertEquals(tileBounds("YT Music").left, ring()[0], 0.5f)
+    }
+
+    @Test
+    fun theRingStaysUpWhileFocusMovesIntoARowThatIsStillBeingComposed() {
+        var focused by mutableIntStateOf(4)
+        val parked = app.clahome.ui.motion.MotionPolicy(moving = false, reduceMotion = false, animate = true)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            CompositionLocalProvider(LocalAnimate provides true, app.clahome.ui.motion.LocalMotion provides parked) {
+                FocusRingLayer(Modifier.size(800.dp, 400.dp), inPage = { focused >= 0 }) {
+                    val grid = rememberLazyGridState()
+                    // Like the Apps page: the focused tile is scrolled into view, so a row below is composed late.
+                    LaunchedEffect(focused) { if (focused >= 0) grid.scrollToItem(focused) }
+                    LazyVerticalGrid(GridCells.Fixed(4), state = grid, modifier = Modifier.size(800.dp, 200.dp)) {
+                        items(16) { i -> Box(Modifier.padding(8.dp).focusRing(focused == i, 12).height(84.dp)) }
+                    }
+                }
+            }
+        }
+        settle()
+        assertEquals(1f, ring()[5], 0.001f)
+        setFocused { focused = 12 } // two rows down: not composed yet
+        val alphas = (0 until 40).map { frame(); ring()[5] }
+        assertTrue("fully visible on every frame: $alphas", alphas.all { it >= 0.99f })
+        settle()
+        assertEquals(1f, ring()[5], 0.001f)
+        // And when the knob leaves the page level it does fade out.
+        setFocused { focused = -1 }
+        settle()
+        assertEquals(0f, ring()[5], 0.003f)
+    }
+
+    private fun setFocused(write: () -> Unit) = compose.runOnUiThread {
+        write()
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
     }
 
     @Test

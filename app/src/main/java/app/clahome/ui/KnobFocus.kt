@@ -5,6 +5,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -31,6 +32,7 @@ class KnobFocus(initial: Int = -1) {
     private var columns = 1
     private var entry = 0
     private var enteredFor: Any? = null
+    private var enterWhenBound = false
     private var onActivate: (Int) -> Unit = {}
 
     /** The ring is showing: the knob is inside the page (page level). */
@@ -51,6 +53,18 @@ class KnobFocus(initial: Int = -1) {
             enteredFor = enterFor
             if (enterFor != null) enter()
         }
+        if (enterWhenBound && count > 0) {
+            enterWhenBound = false
+            enter()
+        }
+    }
+
+    /**
+     * Enters the page as soon as it declares its items: a knob push that arrived while a fast spin was still heading
+     * for this page, before the page was composed ([KnobTabs.takeEnter]).
+     */
+    fun enterOnBind() {
+        if (count > 0) enter() else enterWhenBound = true
     }
 
     /** Enters the page: the ring appears on the entry item (nothing to focus: stays at tab level). */
@@ -97,6 +111,7 @@ class KnobFocus(initial: Int = -1) {
     /** Clears the highlight and leaves the page level (knob Back, a touch, idle). */
     fun clear() {
         index = -1
+        enterWhenBound = false
     }
 }
 
@@ -134,34 +149,44 @@ internal const val TAB_SPIN_COALESCE_MS = 200L
  * Rail tab steps from the knob at tab level (owner decision 2026-11-21): one tab per detent or slide, down the rail
  * (Home, Media, Phone, Car, Apps) for clockwise/down, clamped at both ends (no wrap-around; a page off the rail counts
  * as its rail parent). A deliberate step shows at once. Steps that follow the previous one within [windowMs] (a fast
- * spin) keep counting but aren't shown: [flush], [windowMs] after the spin stops, shows the final tab, so a quick spin
- * lands on the right tab without flashing every page in between.
- * Thread confinement: the UI's action collector (main thread).
+ * spin) keep counting but the page doesn't change yet: [flush], [windowMs] after the spin stops, shows the final tab,
+ * so a quick spin lands on the right tab without flashing every page in between. Meanwhile [pending] is observable:
+ * the rail's pill follows every detent (docs/MOTION.md: motion never delays information or input).
+ * A knob push during a spin commits it first ([flush], then the push acts on that page; [takeEnter]); Back, Home and
+ * a lifecycle stop drop it ([cancel]).
+ * Thread confinement: the UI's action collector and composition (main thread).
  */
+@Stable
 internal class KnobTabs(val windowMs: Long = TAB_SPIN_COALESCE_MS) {
-    /** The tab a fast spin is heading for, not shown yet. */
-    private var pending: Page? = null
+    /** The tab a fast spin is heading for, not shown as a page yet (the rail's pill already shows it). */
+    var pending by mutableStateOf<Page?>(null)
+        private set
 
     /** The page our last navigation left on screen; anything else means a touch or other navigation came between. */
     private var shown: Page? = null
     private var lastStepAtMs: Long? = null
+
+    /** A page a knob push asked to enter while the spin heading for it was being committed. */
+    private var enterOnArrival: Page? = null
 
     /** A fast spin's tab is waiting for [flush]. */
     val spinning: Boolean get() = pending != null
 
     /** One step of [delta] tabs from [current] at [atMs]. Returns the page to show now, or null (coalesced, or at an end). */
     fun step(current: Page, delta: Int, atMs: Long): Page? {
-        if (current != shown) {
-            // A touch or another navigation came between: count from what is on screen, and show this step at once.
+        val last = lastStepAtMs
+        if (current != shown || (last != null && atMs - last !in 0 until STALE_FACTOR * windowMs)) {
+            // A touch or another navigation came between, or a spin was never flushed (its flush died with a
+            // lifecycle stop): count from what is on screen, and show this step at once.
             pending = null
             lastStepAtMs = null
         }
         val base = pending ?: current
         val target = NavigatorImpl.railNeighbour(base, delta)
-        val last = lastStepAtMs
+        val previous = lastStepAtMs
         lastStepAtMs = atMs
         if (target == NavigatorImpl.railPageOf(base)) return null // at the end of the rail
-        if (last != null && atMs - last in 0 until windowMs) {
+        if (previous != null && atMs - previous in 0 until windowMs) {
             pending = target
             return null
         }
@@ -177,5 +202,28 @@ internal class KnobTabs(val windowMs: Long = TAB_SPIN_COALESCE_MS) {
         if (current != shown) return null
         shown = target
         return target
+    }
+
+    /** Drops a spin that hasn't been shown (Back, Home, the activity stopping). */
+    fun cancel() {
+        pending = null
+        lastStepAtMs = null
+    }
+
+    /** The next page composed as [page] should enter its page level at once (a push that committed a spin). */
+    fun enterOnArrival(page: Page) {
+        enterOnArrival = page
+    }
+
+    /** True once if [page] was asked to enter its page level when it arrives ([enterOnArrival]). */
+    fun takeEnter(page: Page): Boolean {
+        if (enterOnArrival != page) return false
+        enterOnArrival = null
+        return true
+    }
+
+    private companion object {
+        /** A pending spin older than this many windows was never flushed. */
+        const val STALE_FACTOR = 2
     }
 }

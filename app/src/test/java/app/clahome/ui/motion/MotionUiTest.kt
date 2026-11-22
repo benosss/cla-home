@@ -249,6 +249,16 @@ class MotionUiTest {
         // 300 px of finger travel past the top edge moves the content less than that (the rubber band).
         assertTrue("stretched by $stretched", stretched.value > 10f && stretched.value < 200f)
         compose.onNodeWithTag("list").performTouchInput { up() }
+        // The spring back is critically damped: it eases onto the edge, never stopping dead mid-swing.
+        val offsets = (0 until 40).map {
+            compose.mainClock.advanceTimeByFrame()
+            (compose.onNodeWithTag("row0").getBoundsInRoot().top - top).value
+        }
+        // The finger's speed carries it a little further out first; from its peak it only comes back, never past.
+        val peak = offsets.indexOf(offsets.max())
+        offsets.drop(peak).zipWithNext().forEach { (a, b) -> assertTrue("one way back, never past the edge: $offsets", b <= a + 0.01f && b >= -0.01f) }
+        val lastStep = offsets.zipWithNext().last { (a, b) -> a - b > 0.001f }.let { (a, b) -> a - b }
+        assertTrue("lands softly (last step $lastStep dp): $offsets", lastStep < 1f)
         compose.mainClock.advanceTimeBy(1_500)
         assertEquals(top, compose.onNodeWithTag("row0").getBoundsInRoot().top)
         assertFalse(stretched.value.isNaN())

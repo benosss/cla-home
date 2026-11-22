@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
@@ -93,8 +94,10 @@ object RollingDiff {
 /**
  * [text] in [style] with fixed-width figures; when it changes, only the changed characters roll (up if the value
  * went up, down if it went down, [direction] overrides the guess) by 0.4 em and crossfade, on the smooth token.
- * Reduce motion: a crossfade in place. Tests: the new text at once. The roll is drawn from two text layouts with
- * per-character clips and offsets, so a running roll redraws without recomposing or relaying out.
+ * Interruptible (MOTION principle 2): a value that changes again mid-roll rolls on from what is on screen, so a
+ * half-rolled digit never snaps back to rest and rolls again (the climate set point under quick rocker taps). The roll
+ * starts one frame ahead. Reduce motion: a crossfade in place. Tests: the new text at once. The roll is drawn from the
+ * text layouts with per-character clips and offsets, so a running roll redraws without recomposing or relaying out.
  * Reads like a text to tests and accessibility. Single line; its width follows the text.
  */
 @Composable
@@ -103,29 +106,36 @@ fun RollingText(text: String, style: TextStyle, modifier: Modifier = Modifier, d
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer(cacheSize = 4)
     val layout = remember(text, style, density) { measurer.measure(AnnotatedString(text), style.tabular(), softWrap = false, maxLines = 1) }
-    val shown = remember { arrayOfNulls<RollTarget>(1) }
-    val frame = remember(text, layout) {
-        val old = shown[0]?.takeIf { motion.mode != MotionMode.NONE && it.text != text }
-        RollFrame(old, RollTarget(text, layout), old?.let { RollingDiff.of(it.text, text, direction) })
-    }
-    SideEffect { shown[0] = frame.new }
+    val rollPx = emPx(style, density) * Distances.DIGIT_ROLL_EM
+    val travel = if (motion.mode == MotionMode.FULL || motion.mode == MotionMode.MOVING) rollPx else 0f
     val progress = remember { Animatable(1f, Thresholds.PROGRESS) }
+    val shown = remember { arrayOfNulls<RollFrame>(1) }
+    val frame = remember(text, layout) {
+        val target = RollTarget(text, layout, layout.size.width.toFloat())
+        val previous = shown[0]
+        if (previous == null || motion.mode == MotionMode.NONE || previous.new.text == text) {
+            RollFrame.rest(target)
+        } else {
+            // Where the running roll is now (not a read that recomposes: only this frame's starting point).
+            val q = if (previous.started) Snapshot.withoutReadObservation { progress.value } else 0f
+            RollFrame.next(previous, q, target, direction, travel)
+        }
+    }
+    SideEffect { shown[0] = frame }
     LaunchedEffect(frame) {
-        if (frame.old == null || frame.change?.any != true) {
+        if (!frame.rolls) {
             progress.snapTo(1f)
             return@LaunchedEffect
         }
         progress.snapTo(0f)
         frame.started = true
-        progress.animateTo(1f, motion.fade(Springs.Smooth))
+        progress.glideTo(1f, motion.fade(Springs.Smooth), 0f, interrupted = false)
     }
-    val rollPx = emPx(style, density) * Distances.DIGIT_ROLL_EM
-    val travel = if (motion.mode == MotionMode.FULL || motion.mode == MotionMode.MOVING) rollPx else 0f
     Spacer(
         modifier
             .semantics {
                 this.text = AnnotatedString(text)
-                getTextLayoutResult { it.add(frame.new.layout) }
+                getTextLayoutResult { it.add(layout) }
             }
             .layout { measurable, constraints ->
                 val placeable = measurable.measure(constraints.copy(minWidth = layout.size.width, maxWidth = layout.size.width, minHeight = layout.size.height, maxHeight = layout.size.height))
@@ -133,7 +143,7 @@ fun RollingText(text: String, style: TextStyle, modifier: Modifier = Modifier, d
             }
             .drawBehind {
                 val p = if (frame.started) progress.value else 0f
-                drawRoll(frame, p, travel)
+                drawRoll(frame, p)
             },
     )
 }
@@ -150,43 +160,104 @@ fun <T : Comparable<T>> RollingNumber(value: T, style: TextStyle, modifier: Modi
     RollingText(format(value), style, modifier, direction)
 }
 
-private class RollTarget(val text: String, val layout: TextLayoutResult) {
+/** One text as the roll draws it. [layout] is null only in the unit tests of the roll's plan. */
+internal class RollTarget(val text: String, val layout: TextLayoutResult?, val width: Float) {
     /** Each character's box, from the layout (letter spacing included). */
-    val boxes: List<Rect> by lazy { text.indices.map { layout.getBoundingBox(it) } }
+    val boxes: List<Rect> by lazy { val l = checkNotNull(layout); text.indices.map { l.getBoundingBox(it) } }
 }
 
+/**
+ * One rolling character: character [index] of [target], drawn [dx] to the right (texts are right-aligned), going from
+ * offset [fromY] and alpha [fromA] to [toY] / [toA] as the roll's progress goes from 0 to 1.
+ */
+internal class RollGlyph(val target: RollTarget, val index: Int, val dx: Float, val fromY: Float, val fromA: Float, val toY: Float, val toA: Float) {
+    fun y(p: Float): Float = fromY + (toY - fromY) * p
+    fun alpha(p: Float): Float = (fromA + (toA - fromA) * p).coerceIn(0f, 1f)
+}
+
+/**
+ * What a roll draws: the new text's characters that stand still ([still]) and the [glyphs] that move: the new text's
+ * changed characters arriving, and the leaving ones (from the previous text, and from older ones still fading out when
+ * the value changed mid-roll). Every glyph starts where it is on screen, so a change mid-roll never jumps.
+ */
 @Stable
-private class RollFrame(val old: RollTarget?, val new: RollTarget, val change: RollingDiff.Change?) {
-    /** Set when the roll's animation has started; until then the old text is what is on screen. */
+internal class RollFrame(val new: RollTarget, val still: BooleanArray, val glyphs: List<RollGlyph>) {
+    /** Set when the roll's animation has started; until then its progress is 0 (what is on screen). */
     var started by mutableStateOf(false)
-}
 
-private fun DrawScope.drawRoll(frame: RollFrame, p: Float, travel: Float) {
-    val new = frame.new
-    val old = frame.old
-    val change = frame.change
-    if (old == null || change == null || p >= 1f) {
-        drawText(new.layout)
-        return
-    }
-    val a = p.coerceIn(0f, 1f)
-    val shift = travel * change.direction
-    val h = size.height
-    new.boxes.forEachIndexed { i, box ->
-        clipRect(box.left, -h, box.right, 2 * h) {
-            if (!change.newChanged[i]) {
-                drawText(new.layout)
-            } else {
-                translate(top = (1f - p) * shift) { drawText(new.layout, alpha = a) }
+    val rolls: Boolean get() = glyphs.isNotEmpty()
+
+    companion object {
+        /** Below this alpha a leaving glyph is dropped when the value changes again. */
+        private const val GONE = 0.01f
+
+        /** [target] at rest: nothing moves. */
+        fun rest(target: RollTarget) = RollFrame(target, BooleanArray(target.text.length) { true }, emptyList())
+
+        /**
+         * The roll from [previous], seen at its progress [q], to [target]. [direction] overrides the guess (+1 up,
+         * -1 down); [shiftPx] is the roll's travel (0: a crossfade). Pure.
+         */
+        fun next(previous: RollFrame, q: Float, target: RollTarget, direction: Int?, shiftPx: Float): RollFrame {
+            val old = previous.new
+            val change = RollingDiff.of(old.text, target.text, direction)
+            if (!change.any) return rest(target)
+            val shift = shiftPx * change.direction
+            val live = q < 1f
+            // The previous roll's arriving characters, as they are now (null: at rest).
+            val arriving = arrayOfNulls<RollGlyph>(old.text.length)
+            if (live) previous.glyphs.forEach { if (it.target === old) arriving[it.index] = it }
+            val lengthShift = target.text.length - old.text.length
+            val dx = target.width - old.width
+            val still = BooleanArray(target.text.length)
+            val glyphs = ArrayList<RollGlyph>()
+            for (i in target.text.indices) {
+                val g = arriving.getOrNull(i - lengthShift)
+                when {
+                    change.newChanged[i] -> glyphs += RollGlyph(target, i, 0f, shift, 0f, 0f, 1f)
+                    // The same character, still arriving: it carries on from where it is.
+                    g != null -> glyphs += RollGlyph(target, i, 0f, g.y(q), g.alpha(q), 0f, 1f)
+                    else -> still[i] = true
+                }
             }
+            for (j in old.text.indices) {
+                if (!change.oldChanged[j]) continue
+                val g = arriving[j]
+                val fromY = g?.y(q) ?: 0f
+                val fromA = g?.alpha(q) ?: 1f
+                if (fromA > GONE) glyphs += RollGlyph(old, j, dx, fromY, fromA, -shift, 0f)
+            }
+            // Older characters still on their way out keep going.
+            if (live) {
+                previous.glyphs.forEach { g ->
+                    if (g.target === old) return@forEach
+                    val a = g.alpha(q)
+                    if (a > GONE) glyphs += RollGlyph(g.target, g.index, g.dx + dx, g.y(q), a, g.toY, 0f)
+                }
+            }
+            return RollFrame(target, still, glyphs)
         }
     }
-    // The old text, right-aligned with the new one; only its changed characters, leaving.
-    val dx = new.layout.size.width - old.layout.size.width.toFloat()
-    old.boxes.forEachIndexed { j, box ->
-        if (!change.oldChanged[j]) return@forEachIndexed
-        clipRect(box.left + dx, -h, box.right + dx, 2 * h) {
-            translate(left = dx, top = -p * shift) { drawText(old.layout, alpha = 1f - a) }
+}
+
+private fun DrawScope.drawRoll(frame: RollFrame, p: Float) {
+    val new = frame.new
+    val layout = new.layout ?: return
+    if (!frame.rolls || p >= 1f) {
+        drawText(layout)
+        return
+    }
+    val h = size.height
+    new.boxes.forEachIndexed { i, box ->
+        if (frame.still[i]) clipRect(box.left, -h, box.right, 2 * h) { drawText(layout) }
+    }
+    for (g in frame.glyphs) {
+        val a = g.alpha(p)
+        if (a <= 0f) continue
+        val glyphLayout = g.target.layout ?: continue
+        val box = g.target.boxes[g.index]
+        clipRect(box.left + g.dx, -h, box.right + g.dx, 2 * h) {
+            translate(left = g.dx, top = g.y(p)) { drawText(glyphLayout, alpha = a) }
         }
     }
 }

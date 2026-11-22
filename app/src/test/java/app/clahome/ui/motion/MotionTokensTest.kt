@@ -283,6 +283,43 @@ class MotionTokensTest {
         assertEquals(-1, RollingDiff.of("10", "11", direction = -1).direction)
     }
 
+    @Test
+    fun aValueThatChangesAgainMidRollRollsOnFromTheScreen() {
+        // The climate set point under quick rocker taps: 21 -> 22, then 22 -> 23 150 ms into the first roll.
+        fun target(text: String) = RollTarget(text, null, text.length * 30f)
+        val shift = 20f
+        val first = RollFrame.next(RollFrame.rest(target("21")), 1f, target("22"), null, shift)
+        val q = progressAt(150)
+        val second = RollFrame.next(first, q, target("23"), null, shift)
+        // Continuity: at the start of the second roll every glyph is where the first roll had it.
+        val leaving22 = second.glyphs.single { it.target.text == "22" }
+        val arriving22 = first.glyphs.single { it.target.text == "22" }
+        assertEquals(arriving22.y(q), leaving22.y(0f), 0.001f)
+        assertEquals(arriving22.alpha(q), leaving22.alpha(0f), 0.001f)
+        // The second-to-last text is never back at full alpha: it leaves from where it was, fading.
+        for (p in (0..20).map { it / 20f }) {
+            assertTrue("22 at $p: ${leaving22.alpha(p)}", leaving22.alpha(p) < 0.99f)
+        }
+        // The first text keeps fading out from where it was instead of popping off.
+        val leaving21 = second.glyphs.single { it.target.text == "21" }
+        assertEquals(first.glyphs.single { it.target.text == "21" }.alpha(q), leaving21.alpha(0f), 0.001f)
+        assertEquals(0f, leaving21.alpha(1f), 0f)
+        // The unchanged "2" stands still; the new 3 arrives from below, from alpha 0.
+        assertTrue(second.still[0] && !second.still[1])
+        val arriving23 = second.glyphs.single { it.target.text == "23" }
+        assertEquals(shift, arriving23.y(0f), 0f)
+        assertEquals(0f, arriving23.alpha(0f), 0f)
+        assertEquals(1f, arriving23.alpha(1f), 0f)
+        // At rest: a still frame, nothing moving.
+        assertFalse(RollFrame.next(second, 1f, target("23"), null, shift).rolls)
+    }
+
+    /** The smooth token's progress [ms] after the roll starts (one frame ahead, critically damped). */
+    private fun progressAt(ms: Long): Float {
+        val parked = MotionPolicy(moving = false, reduceMotion = false, animate = true)
+        return TargetBasedAnimation(leading(parked.fade(Springs.Smooth)), Float.VectorConverter, 0f, 1f).getValueFromNanos(ms * 1_000_000L)
+    }
+
     private fun durationMs(spec: FiniteAnimationSpec<Float>): Long =
         TargetBasedAnimation(spec, Float.VectorConverter, 0f, 1f).durationNanos / 1_000_000L
 }

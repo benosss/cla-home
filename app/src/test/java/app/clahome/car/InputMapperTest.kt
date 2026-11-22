@@ -80,10 +80,12 @@ class InputMapperTest {
     }
 
     @Test
-    fun pushPlaysOnHomeAndMediaAndEntersEveryOtherPage() {
+    fun thePushIsAlwaysActivateAndTheUiDecidesWhatItDoes() {
+        // The UI plays/pauses on Home and Media (handleKnob), after committing a fast knob spin: deciding it here, from
+        // the page a spin is only passing through, would toggle the music instead of entering the spin's page.
         val m = InputMapper()
-        assertEquals(UiAction.PlayPause, m.map(ev(InputKey.PRESS, ButtonState.UP), home))
-        assertEquals(UiAction.PlayPause, m.map(ev(InputKey.PRESS, ButtonState.UP), media))
+        assertEquals(UiAction.Activate, m.map(ev(InputKey.PRESS, ButtonState.UP), home))
+        assertEquals(UiAction.Activate, m.map(ev(InputKey.PRESS, ButtonState.UP), media))
         for (p in listOf(Page.PHONE, Page.CAR, Page.APPS, Page.SETTINGS, Page.SPOTIFY_SIGN_IN)) {
             assertEquals(p.name, UiAction.Activate, m.map(ev(InputKey.PRESS, ButtonState.UP), home.copy(page = p)))
         }

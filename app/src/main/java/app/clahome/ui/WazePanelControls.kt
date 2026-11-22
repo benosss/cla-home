@@ -19,14 +19,14 @@ import app.clahome.ui.theme.LocalInk
 import app.clahome.ui.theme.Tokens
 import app.clahome.ui.theme.px
 
-/** Size of the buttons over the Waze panel (the expand button in HomePage and the search button here). */
+/** Size of the buttons over the Waze panel (expand and search, both drawn by the panel). */
 internal const val WAZE_BUTTON = 80
 
 /** Inset of those buttons from the panel's top-right corner, and the gap between them. */
 internal const val WAZE_BUTTON_INSET = 24
 internal const val WAZE_BUTTON_GAP = 16
 
-/** The expand button's x inside the panel: its top-right corner, inset [WAZE_BUTTON_INSET] (HomePage). */
+/** The expand button's x inside the panel: its top-right corner, inset [WAZE_BUTTON_INSET]. */
 internal const val WAZE_EXPAND_X = Tokens.WAZE_W - WAZE_BUTTON_INSET - WAZE_BUTTON
 
 /** Search's x inside the panel: left of the expand button. */
@@ -45,15 +45,26 @@ private val SearchIcon: ImageVector = ImageVector.Builder("search", 24.dp, 24.dp
  * own "Where to?" search has room (Home puts it back in the panel, B11).
  */
 @Composable
-internal fun WazeSearchButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
+internal fun WazeSearchButton(onClick: () -> Unit, modifier: Modifier = Modifier) = WazeButton(SearchIcon, "Waze search", onClick, modifier)
+
+/**
+ * Waze full screen, in the panel's top-right corner (inset 24): the only other thing we draw over the map. It lives
+ * with the panel, like search, so the pair never moves with a page change or the resume settle (the map doesn't).
+ */
+@Composable
+internal fun WazeExpandButton(onClick: () -> Unit, modifier: Modifier = Modifier) = WazeButton(Icons.Expand, "Waze full screen", onClick, modifier)
+
+/** A button over the map: 80 px, dark glass, a 34 px silver icon. It press-scales its own layer, never the panel's. */
+@Composable
+private fun WazeButton(icon: ImageVector, label: String, onClick: () -> Unit, modifier: Modifier) {
     Box(
         modifier
-            .semantics { contentDescription = "Waze search" }
+            .semantics { contentDescription = label }
             .tap(onClick = onClick)
             .size(WAZE_BUTTON.px)
             .background(Color(0xE00A0A0C), RoundedCornerShape(24.px)),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(SearchIcon, 34, LocalInk.current.silver)
+        Icon(icon, 34, LocalInk.current.silver)
     }
 }

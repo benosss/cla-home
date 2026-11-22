@@ -136,7 +136,7 @@ class SurfacesMotionTest {
     }
 
     @Test
-    fun theStrategyPillSlidesAtOnceAndConfirmsWithABounceWhenParked() {
+    fun theStrategyPillSlidesAtOnceOnSnappyLikeTheRailPillWhenParked() {
         show(Page.SETTINGS)
         assertEquals(0f, probe(SegmentPosition), 0f)
         change { pick(WazeStrategy.TILE) }
@@ -147,7 +147,8 @@ class SurfacesMotionTest {
             frame()
             highest = maxOf(highest, probe(SegmentPosition))
         }
-        assertTrue("bouncy overshoots parked: $highest", highest > 2.02f)
+        // A selection indicator, like the rail's pill: snappy's small overshoot (under 1 %), never bouncy's 4.6 %.
+        assertTrue("snappy parked: $highest", highest > 2.002f && highest < 2.03f)
         compose.mainClock.advanceTimeBy(1_000)
         assertEquals(2f, probe(SegmentPosition), 0.002f)
     }

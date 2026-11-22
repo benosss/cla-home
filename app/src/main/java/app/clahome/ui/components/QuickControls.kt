@@ -28,6 +28,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -285,7 +288,11 @@ private fun ToggleRow(s: QuickToggleState, onToggle: (QuickToggleKind) -> Unit) 
     }
 }
 
-/** An 88x48 px switch: metal track with a dark knob on the right when on, a grey track with the knob left when off. */
+/**
+ * An 88x48 px switch: metal track with a dark knob on the right when on, a grey track with the knob left when off.
+ * Like a UISwitch, the track's metal fill and the knob's colour follow the knob across (the same spring), drawn in the
+ * draw phase; busy holds the knob in the middle and keeps the fill of the current state.
+ */
 @Composable
 private fun Switch(on: Boolean, busy: Boolean, enabled: Boolean) {
     val ink = LocalInk.current
@@ -295,28 +302,44 @@ private fun Switch(on: Boolean, busy: Boolean, enabled: Boolean) {
         else -> 0f
     }
     // A small toggle: the snappy token (critically damped while moving, L4), interruptible; tests snap.
-    val position by animateFloatAsState(
-        targetValue = target,
-        animationSpec = LocalMotion.current.move(Springs.Snappy, Thresholds.PROGRESS),
-        label = "switch",
-    )
+    val motion = LocalMotion.current
+    val position = animateFloatAsState(targetValue = target, animationSpec = motion.move(Springs.Snappy, Thresholds.PROGRESS), label = "switch")
+    val fill = animateFloatAsState(targetValue = if (on) 1f else 0f, animationSpec = motion.move(Springs.Snappy, Thresholds.PROGRESS), label = "switch-fill")
     val trackW = 88
     val knob = 40
     val inset = 4
+    val metal = ink.metal
+    val silver = ink.silver
     Box(
         Modifier
             .size(trackW.px, 48.px)
             .alpha(if (enabled) (if (busy) 0.7f else 1f) else 0.4f)
-            .then(if (on) Modifier.background(ink.metal, CircleShape) else Modifier.background(Color(0x2EFFFFFF), CircleShape)),
+            .drawBehind {
+                val f = fill.value.coerceIn(0f, 1f)
+                val r = CornerRadius(size.minDimension / 2f)
+                if (f < 1f) drawRoundRect(SWITCH_OFF_TRACK, cornerRadius = r)
+                if (f > 0f) drawRoundRect(metal, cornerRadius = r, alpha = f)
+            },
     ) {
         Box(
             Modifier
-                .offset { IntOffset((inset + (trackW - knob - 2 * inset) * position).toInt(), inset) }
+                .offset { IntOffset((inset + (trackW - knob - 2 * inset) * position.value).toInt(), inset) }
                 .size(knob.px)
-                .background(if (on) Tokens.OnMetal else ink.silver, CircleShape),
+                .drawBehind {
+                    val f = fill.value
+                    val color = when {
+                        f >= 1f -> Tokens.OnMetal
+                        f <= 0f -> silver
+                        else -> lerp(silver, Tokens.OnMetal, f)
+                    }
+                    drawRoundRect(color, cornerRadius = CornerRadius(size.minDimension / 2f))
+                },
         )
     }
 }
+
+/** The switch's grey track (off). */
+private val SWITCH_OFF_TRACK = Color(0x2EFFFFFF)
 
 private fun iconFor(kind: QuickToggleKind): ImageVector = when (kind) {
     QuickToggleKind.WIFI -> Wifi

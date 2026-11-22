@@ -159,15 +159,15 @@ What replaces it:
 - `Modifier.rubberBand()` is a nested-scroll connection placed before the scrollable:
   - Past an edge, it moves the content by the iOS rubber band, in a clipped layer (no relayout).
   - Dragging back undoes the stretch first.
-  - On release it springs back with the release token. A fling that hits an edge bounces with the velocity it had left.
-  - It never swings past the edge: it is critically damped while moving or with reduce motion, and parked it stops at 0 instead of overshooting.
+  - On release it springs back with the release token's response, critically damped in every mode (motion review 2026-11-21): like UIScrollView it lands on the edge with no speed left. A fling that hits an edge bounces out with the velocity it had left and comes back without crossing.
+  - It never swings past the edge; a stop at 0 remains only as a safety net.
 - `rememberIosFlingBehavior()` decays at 0.998 per ms (k = 2.002/s), so 3000 px/s travels about 1500 px.
 - The foundation only provides these. Each list adopts them in its own area's work.
 
 **Shared elements.** `SharedElementsLayout` wraps only the page `AnimatedContent`. The Waze panel stays a direct child of the root `Box`. `SharedElements.kt` is the one file that opts in to the experimental API. `Modifier.sharedArtwork(key)` and `Modifier.sharedSurface(key)` do nothing while moving, with reduce motion, in tests, or with no scope.
 
 **Conversions (same behaviour, token specs).**
-- The page fade is now `motion.fadeThrough()`: smooth in, exit out.
+- The page fade is now `motion.fadeThrough()`: smooth in, exit out. (Since the motion review: both alphas on the press curve, see below.)
 - The overlay fades are now `motion.alertFadeThrough()`; the route banner uses `motion.alertFadeIn()` / `motion.fadeOut()`.
 - The song colours use `colorSpec`: card tint 900 ms (it was 1500), glow colours 1500 ms.
 - The quick-controls switch uses the snappy token (it was a raw critically damped spring).
@@ -191,11 +191,11 @@ The four areas (`motion/nav`, `motion/overlays`, `motion/media`, `motion/surface
   - Every ready-made transition and `alertFade()` now start one frame ahead. That includes page changes, which used to sit still for about two frames.
   - `glideTo` (moved here from nav's `components/Glide.kt`) takes the spring's first step at once on a fresh start. On a retarget it only runs ahead, so it never stands still for a frame and never steps twice.
   - `animateToLeading` is now `glideTo` from the Animatable's own velocity and running state. The press feedback, the setup-code reveal and the Settings pill use it, which fixed the one-frame stall on its second frame.
-- `Swap.kt` (new at the merge): `swapInPlace(token)`, `swapInAlpha`, `swapOutAlpha` and `SWAP_POINT` (0.35).
+- `Swap.kt` (new at the merge): `swapInPlace(token)`, `swapAlphaIn(token)` / `swapAlphaOut(token)` (the two sides as alpha specs, since the motion review), `swapInAlpha`, `swapOutAlpha` and `SWAP_POINT` (0.35).
   - It is a fade-through for content that replaces other content in the same spot. One spring progress drives both sides: the old content is gone by 35 % and only then does the new one fade in.
   - The Phone page's call states (the label, and the buttons from Answer to Hang up) use it. The setup-code reveal shares its curves.
-- `Layers.kt`: `motionLayer` gives a fade that comes with a move or scale its own inner layer. Without it, the software-drawn recordings cut such an element off at its unmoved bounds. An element that only fades or only moves keeps one layer.
-- `Press.kt`, `RollingText.kt`, `Scroll.kt` and `SharedElements.kt` are unchanged from the foundation.
+- `Layers.kt`: `motionLayer` gives a fade that comes with a move or scale its own inner layer. `modulateAlpha = true` fades without an offscreen buffer (since the motion review). Without it, the software-drawn recordings cut such an element off at its unmoved bounds. An element that only fades or only moves keeps one layer.
+- `Press.kt`, `RollingText.kt`, `Scroll.kt` and `SharedElements.kt` were unchanged from the foundation at the merge (the motion review then changed all four, above).
 
 **Where each area's moments live.**
 
@@ -216,11 +216,26 @@ The four areas (`motion/nav`, `motion/overlays`, `motion/media`, `motion/surface
 
 **Deviations from the spec above (owner may decide).**
 - **The call morph** is a draw-phase shared-bounds morph (`CallMorph.kt`): one rounded surface whose bounds and corners go from the card's to the banner's on gentle, with two scaled contents crossfading. It is not a `SharedTransitionLayout`. On SDK 28 that layout can only draw into a hardware canvas, so it can't be recorded, and it is heavier on the MT6771. `SharedElements.kt` stays the only experimental opt-in.
-- **Old track text clears on the alert fade.** It fades out on the press token instead of exit (its slide stays on exit), which keeps the double exposure to about 100 ms.
-- **Page changes overlap.** Old and new pages overlap for about 100 ms (smooth in, exit out), as specified. Fading the old page out on the press token would shorten that.
+- **Track text swaps in place** (since the motion review; it used to clear on the alert fade). See below.
+- **Page alpha runs on the press curve** (since the motion review; it used to be smooth in, exit out). See below.
 - **Phone call states use the swap.** They use `swapInPlace` rather than the spec's simultaneous crossfade, so Answer and Hang up are never drawn on top of each other.
 - **Outside Home, overlays only fade.** The safety banner and the volume bar fade in (alert timing) without sliding, because `OutsideOverlayWindow` is exactly the element's size.
 - **After answering on the Phone page, the knob ring moves to Open phone.** The ring keeps its index and the button row shrinks, so it glides to Open phone instead of Hang up. That is deliberate: a second push opens the phone screen and never hangs up.
+
+**Motion review fixes (2026-11-21).** An iOS motion designer and a car-OS performance and safety reviewer reviewed `motion/ios`; docs/REVIEW.md "Motion review (2026-11-21)" has every finding and its outcome. What changed, and the departures from the spec it adds:
+- **Page alpha on press, page movement on smooth / exit.** A page change, a push and the moving crossfade fade the new page in and the old one out on the critically damped press curve (`pageFadeIn`/`pageFadeOut` in `Motion.kt`); the shift and the push travel stay on smooth in and exit out. On smooth, two see-through pages covered only about 60 % between them at 100 ms, a brightness dip with two layouts of text on top of each other. Now coverage stays above 90 %, the ghost of the old page is a faint 10 %, and the new page is legible (alpha 0.9) about 150 ms sooner.
+- **The map stays clear during a page change (G3).** A page leaving towards Home is clipped out of the Waze card's rect by a layer clip (`OutsideWaze` in `UiModule.kt`), which limits its drawing and its hit testing, so it never fades out over the live map and a tap on the map reaches Waze at once. `MapStaysClearTest` checks it, parked and moving.
+- **The map's two buttons live in the panel.** Expand moved from HomePage into `WazePanel`, next to search (`WazeExpandButton`, `WazePanelControls.kt`). Both stay still with the map through page changes and the resume settle; each press-scales its own layer; the panel itself never animates.
+- **While moving, the rail's items don't glide.** When the clock comes or goes, the items take their new places at once while moving and with reduce motion, and only the clock fades (in on smooth; out at once, with its place). The pill glides on from where it was drawn. Parked, the items still glide.
+- **The rail's pill follows a fast knob spin.** `KnobTabs.pending` is observable and the rail is drawn with `selected = tabs.pending ?: page`: the pill glides to each detent's tab (retargeting with its speed) while the page commits once, when the spin stops.
+- **A knob push commits a fast spin first.** The mapper now sends every knob push as `UiAction.Activate`; `handleKnob` commits a pending spin, then acts on that page (play/pause on Home and Media, enter on Phone, Car, Apps, Settings: `KnobTabs.enterOnArrival`, `KnobFocus.enterOnBind`). Back and Home drop a pending spin, and so does a lifecycle stop; a spin older than two windows is dropped on the next detent.
+- **The knob ring holds** (`FocusRingLayer(inPage = ...)`): while the knob stays at page level, a moment with no claiming item (a grid row still scrolling into view) keeps the ring fully up where it is, for up to 500 ms; the next claim glides from there.
+- **Rolling digits are interruptible.** A value that changes mid-roll rolls on from what is on screen: every glyph (arriving, leaving, and older ones still fading out) starts where it is drawn (`RollFrame.next`), and the roll starts one frame ahead.
+- **Track text swaps in place.** Title and artist use the Swap curves (`swapAlphaIn`/`swapAlphaOut`, new public accessors in `Swap.kt`): the old text is gone by 35 % of the smooth progress before the new one fades in, so two titles are never drawn on top of each other. Parked the new text slides in 24 px (smooth) and the old one leaves the full 24 px the other way (exit). The slides and the play/pause scale now start one frame ahead.
+- **The artwork flight** starts one frame ahead (`leading` on the bounds transform), and parked the Media art stays at full size while the page is still arriving, then breathes down to 0.92 when paused (also when Media is entered from another page while paused).
+- **Smaller ones:** the Settings segmented pill uses snappy (a selection indicator, like the rail's pill) and keeps its speed on a quick re-pick; the switch's metal fill and knob colour follow the knob (same pixels at rest); press feedback keeps its speed when a release interrupts a press; the Phone page's call states swap on snappy parked and on the press curve while moving or with reduce motion (legible in about 180 / 120 ms); the call dim, the rail clock and the settle layers fade without an offscreen buffer (`motionLayer(modulateAlpha = true)`).
+- **Boot settle:** it plays only when speed is already known and parked at the first composition. On a cold boot CAN hasn't reported yet, so it is normally skipped (fail closed). Waiting for the speed would either hold the first frame back or make content that is already on screen jump into the settle, so it stays like this.
+- **Open, needs the car (DEVICE-VERIFY):** the gfxinfo captures in docs/CAR-TEST.md 3.3, including whether the pages' `SharedElementsLayout` (a lookahead pass over every page) fits the 21.1 ms budget, and whether the page crossfade's offscreen layers do.
 
 **Verification at the merge.**
 - `MotionIntegrationTest` covers:

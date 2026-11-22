@@ -31,14 +31,18 @@ fun swapInAlpha(progress: Float): Float = ((progress - SWAP_POINT) / (1f - SWAP_
  * they never overlap; both start one frame ahead ([leading]). No size animation. Reduce motion: the same swap on its
  * short crossfade; tests snap. A reversal halfway carries on from each side's current alpha, without a jump.
  */
-fun MotionPolicy.swapInPlace(token: SpringToken = Springs.Smooth): ContentTransform {
-    val progress = fade(token)
-    return ContentTransform(
-        fadeInOf(leading(swapped(progress, ::swapInAlpha))),
-        fadeOutOf(leading(swapped(progress) { p -> 1f - swapOutAlpha(p) })),
-        sizeTransform = null,
-    )
-}
+fun MotionPolicy.swapInPlace(token: SpringToken = Springs.Smooth): ContentTransform =
+    ContentTransform(fadeInOf(swapAlphaIn(token)), fadeOutOf(swapAlphaOut(token)), sizeTransform = null)
+
+/**
+ * The incoming side of a swap as an alpha spec (for a fade in that comes with a slide, like the track text): invisible
+ * until [SWAP_POINT] of [token]'s progress, then fading in. Starts one frame ahead; tests snap.
+ */
+fun MotionPolicy.swapAlphaIn(token: SpringToken = Springs.Smooth): FiniteAnimationSpec<Float> = leading(swapped(fade(token), ::swapInAlpha))
+
+/** The outgoing side of a swap as an alpha spec: gone by [SWAP_POINT] of [token]'s progress. Starts one frame ahead. */
+fun MotionPolicy.swapAlphaOut(token: SpringToken = Springs.Smooth): FiniteAnimationSpec<Float> =
+    leading(swapped(fade(token)) { p -> 1f - swapOutAlpha(p) })
 
 /** [progress] (a 0..1 spec) mapped through [curve]: the value goes from its start to its target as curve(progress). */
 private fun swapped(progress: FiniteAnimationSpec<Float>, curve: (Float) -> Float): FiniteAnimationSpec<Float> =

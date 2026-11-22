@@ -38,7 +38,10 @@ import app.clahome.ui.motion.Thresholds
 import app.clahome.ui.motion.glideTo
 import app.clahome.ui.motion.rememberMotionAnimatable
 import app.clahome.ui.theme.LocalInk
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /*
@@ -58,14 +61,17 @@ internal val LocalFocusRingHost = staticCompositionLocalOf<FocusRingHost?> { nul
 /**
  * Hosts the knob focus ring for [content] (a page): the ring is drawn over the content at the focused item's bounds.
  * The content gets this layer's constraints as they are (a page root expects tight, full-screen constraints).
+ * [inPage]: the knob is at the page's level (its KnobFocus). While it is, the ring stays up even when no item claims it
+ * for a moment: focus moving into a grid row that is still being scrolled into view and composed.
  */
 @Composable
-internal fun FocusRingLayer(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+internal fun FocusRingLayer(modifier: Modifier = Modifier, inPage: () -> Boolean = { false }, content: @Composable () -> Unit) {
     val motion = LocalMotion.current
     val policy by rememberUpdatedState(motion)
+    val knobInPage by rememberUpdatedState(inPage)
     val color = LocalInk.current.silver
     val host = rememberFocusRingHost()
-    LaunchedEffect(host) { host.follow { policy } }
+    LaunchedEffect(host) { host.follow({ policy }, { knobInPage() }) }
     Box(
         modifier
             .onPlaced { host.coordinates = it }
@@ -148,17 +154,26 @@ internal class FocusRingHost(
         }
     }
 
-    /** Follows the claims until cancelled. [policy] is read at each change. */
-    suspend fun follow(policy: () -> MotionPolicy) = coroutineScope {
-        snapshotFlow { Claim(claimOwner, claimRect, claimRadius, claimClip) }.collect { c ->
+    /**
+     * Follows the claims until cancelled. [policy] is read at each change. [inPage] (observed): the knob is at page
+     * level, so a moment with no claim is focus on its way to an item that isn't composed yet, not a clear.
+     */
+    suspend fun follow(policy: () -> MotionPolicy, inPage: () -> Boolean = { false }) = coroutineScope {
+        var hold: Job? = null
+        snapshotFlow { Claim(claimOwner, claimRect, claimRadius, claimClip, claimOwner == null && inPage()) }.collect { c ->
             val motion = policy()
+            hold?.cancel()
+            hold = null
             when {
-                c.owner == null -> {
-                    anchorOwner = null
-                    val v = alpha.velocity
-                    val running = alpha.isRunning
-                    launch { alpha.glideTo(0f, motion.fade(Springs.Exit), v, running) }
+                c.owner == null && c.held && anchorOwner != null -> {
+                    // Stays fully up where it is; the next claim glides from here. If nothing claims it soon (an
+                    // item that never comes into view), it fades out after all.
+                    hold = launch {
+                        delay(HOLD_MS)
+                        clearAnchor(motion)
+                    }
                 }
+                c.owner == null -> clearAnchor(motion)
                 c.rect == null -> Unit // laid out on this frame; the ring stays where it is until then
                 c.owner === anchorOwner -> {
                     anchorRadius = c.radius
@@ -207,6 +222,14 @@ internal class FocusRingHost(
         }
     }
 
+    /** Focus cleared: the ring fades out where it is (exit). */
+    private fun CoroutineScope.clearAnchor(motion: MotionPolicy) {
+        anchorOwner = null
+        val v = alpha.velocity
+        val running = alpha.isRunning
+        launch { alpha.glideTo(0f, motion.fade(Springs.Exit), v, running) }
+    }
+
     private fun ringLeft() = anchorRect.left + deltas[0].value
     private fun ringTop() = anchorRect.top + deltas[1].value
     private fun ringRight() = anchorRect.right + deltas[2].value
@@ -252,7 +275,7 @@ internal class FocusRingHost(
     /** Test hook: the ring's rect (left, top, right, bottom), scale and alpha as drawn now. */
     val probe: () -> FloatArray = { floatArrayOf(ringLeft(), ringTop(), ringRight(), ringBottom(), ringScale.value, alpha.value) }
 
-    private data class Claim(val owner: Any?, val rect: Rect?, val radius: Float, val clip: Rect)
+    private data class Claim(val owner: Any?, val rect: Rect?, val radius: Float, val clip: Rect, val held: Boolean)
 
     companion object {
         /** The ring settles in from this scale when it first appears. */
@@ -260,6 +283,9 @@ internal class FocusRingHost(
 
         /** Above this alpha the ring counts as on screen: a new item glides to, rather than appears. */
         private const val VISIBLE = 0.05f
+
+        /** How long the ring waits, fully up, for the item the knob moved to (a grid row scrolling into view). */
+        private const val HOLD_MS = 500L
     }
 }
 

@@ -262,7 +262,18 @@ deploy/collect.sh --label s3-home-music --reset-gfx --framestats
 deploy/collect.sh --label s3-pages --reset-gfx --framestats
 # moment: knob spins and track changes
 deploy/collect.sh --label s3-knob --framestats
+# motion moments (docs/MOTION.md "Performance"), one capture each, parked:
+# moment: Media (or Apps, Settings) to Home, ten times
+deploy/collect.sh --label s3-to-home --reset-gfx --framestats
+# moment: Apps grid flings, top to bottom and back, ten times
+deploy/collect.sh --label s3-apps-fling --reset-gfx --framestats
+# moment: back to Home from Waze full screen (the resume settle), five times
+deploy/collect.sh --label s3-resume-settle --reset-gfx --framestats
+# moment: a call rings and is answered (a test call), three times
+deploy/collect.sh --label s3-call-answer --reset-gfx --framestats
 ```
+- [ ] Each motion capture: 90th percentile frame time under 21 ms (the 47.35 Hz panel's 21.1 ms budget) and under 5 % janky frames. Write the numbers into the session notes.
+- [ ] If `s3-to-home` or `s3-apps-fling` misses the budget: the orchestrator builds a temporary APK with the pages' `SharedElementsLayout` replaced by a plain `Box` and repeats both captures (motion review 2026-11-21, perf F4: the shared-element layout's lookahead pass), to decide whether the artwork flight must become a draw-phase flight like the call morph.
 - [ ] Cold start (owner's Mac, parked; restarts CLA Home):
   ```sh
   adb shell am force-stop app.clahome

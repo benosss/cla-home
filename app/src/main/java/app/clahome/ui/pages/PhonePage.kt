@@ -43,6 +43,7 @@ import app.clahome.ui.components.focusRing
 import app.clahome.ui.components.tap
 import app.clahome.ui.is24Hour
 import app.clahome.ui.motion.LocalMotion
+import app.clahome.ui.motion.MotionMode
 import app.clahome.ui.motion.Springs
 import app.clahome.ui.motion.swapInPlace
 import app.clahome.ui.theme.Icon
@@ -173,13 +174,16 @@ private fun phaseOf(call: CallState): Int = when (call) {
 /**
  * The call in progress: who, its state and its buttons. [live] is false while it leaves after the call ended (it then
  * still shows the last state, and its buttons no longer act). A change of state (ringing to on call) crossfades the
- * label and the buttons in place on the smooth token as a swap (the old ones are gone before the new ones fade in, so
- * Answer and Hang up never double-expose in the same spot); the timer's seconds snap (docs/MOTION.md rule 9).
+ * label and the buttons in place as a swap (the old ones are gone before the new ones fade in, so Answer and Hang up
+ * never double-expose in the same spot). Call state is information: the swap runs on the snappy token parked (legible
+ * in about 180 ms) and on the press curve while moving or with reduce motion (about 120 ms, the alert timing). The
+ * timer's seconds snap (docs/MOTION.md rule 9).
  */
 @Composable
 private fun ActiveCall(call: CallState, nowMs: State<Long>, a: PhoneActions, live: Boolean) {
     val focus = LocalKnobFocus.current
     val motion = LocalMotion.current
+    val swap = if (motion.mode == MotionMode.FULL) Springs.Snappy else Springs.Press
     val (name, number) = when (call) {
         is CallState.Ringing -> call.name to call.number
         is CallState.Dialing -> call.name to call.number
@@ -192,12 +196,12 @@ private fun ActiveCall(call: CallState, nowMs: State<Long>, a: PhoneActions, liv
         }
         Spacer(Modifier.width(24.px))
         Column(Modifier.weight(1f)) {
-            AnimatedContent(call, contentKey = ::phaseOf, transitionSpec = { motion.swapInPlace() }, label = "call-state") { c ->
+            AnimatedContent(call, contentKey = ::phaseOf, transitionSpec = { motion.swapInPlace(swap) }, label = "call-state") { c ->
                 CallLabel(c, nowMs)
             }
             BasicText(name ?: number ?: "Unknown", style = text(40, FontWeight.Bold), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        AnimatedContent(call, contentKey = ::phaseOf, transitionSpec = { motion.swapInPlace() }, contentAlignment = Alignment.CenterEnd, label = "call-buttons") { c ->
+        AnimatedContent(call, contentKey = ::phaseOf, transitionSpec = { motion.swapInPlace(swap) }, contentAlignment = Alignment.CenterEnd, label = "call-buttons") { c ->
             Row {
                 callButtons(c).forEachIndexed { i, b ->
                     if (i > 0) Spacer(Modifier.width(16.px))

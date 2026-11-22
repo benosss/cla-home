@@ -24,6 +24,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -69,7 +71,7 @@ import app.clahome.ui.components.tap
 import app.clahome.ui.motion.LocalMotion
 import app.clahome.ui.motion.MotionMode
 import app.clahome.ui.motion.Springs
-import app.clahome.ui.motion.animateToLeading
+import app.clahome.ui.motion.glideTo
 import app.clahome.ui.motion.Thresholds
 import app.clahome.ui.motion.motionAlpha
 import app.clahome.ui.motion.motionLayer
@@ -84,6 +86,7 @@ import app.clahome.ui.theme.sub
 import app.clahome.ui.theme.text
 import kotlin.math.floor
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 internal class SettingsModel(
     val carHealth: SourceHealth,
@@ -419,9 +422,10 @@ private class SegmentBounds(n: Int) {
 }
 
 /**
- * The Waze strategy choice (an iOS segmented control): one metal pill slides from the old choice to the new one and
- * confirms with the bouncy token when parked (smooth while moving, docs/MOTION.md); each label turns dark as the pill
- * covers it. The pill and the label tints are drawn from the animated position, so the slide never recomposes. At
+ * The Waze strategy choice (an iOS segmented control): one metal pill slides from the old choice to the new one on the
+ * snappy token, like the rail's pill and the switches (a selection indicator, not a confirmation: critically damped
+ * while moving, docs/MOTION.md); each label turns dark as the pill covers it. A quick re-pick glides on with the speed
+ * the pill has. The pill and the label tints are drawn from the animated position, so the slide never recomposes. At
  * rest it draws exactly the old per-segment backgrounds: metal for the choice, grey for the others.
  */
 @Composable
@@ -430,8 +434,17 @@ private fun StrategySegments(strategies: List<WazeStrategy>, preferred: WazeStra
     val ink = LocalInk.current
     val target = strategies.indexOf(preferred).coerceAtLeast(0)
     val pos = rememberMotionAnimatable(target.toFloat())
-    // Started one frame ahead, so the frame right after the pick already shows the pill on its way.
-    LaunchedEffect(target) { pos.animateToLeading(target.toFloat(), motion.move(Springs.Bouncy, Thresholds.PROGRESS)) }
+    val latest by rememberUpdatedState(target)
+    val policy by rememberUpdatedState(motion)
+    // One collector for the control's life: each pick starts its glide in a child after reading the running glide's
+    // speed (a cancelled Animatable forgets it), one frame ahead, so a re-pick carries on without a stop.
+    LaunchedEffect(pos) {
+        snapshotFlow { latest }.collect { t ->
+            val v = pos.velocity
+            val running = pos.isRunning
+            launch { pos.glideTo(t.toFloat(), policy.move(Springs.Snappy, Thresholds.PROGRESS), v, running) }
+        }
+    }
     val bounds = remember(strategies.size) { SegmentBounds(strategies.size) }
     val probe: () -> Float = remember(pos) { { pos.value } }
     val metal = ink.metal

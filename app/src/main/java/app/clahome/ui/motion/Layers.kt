@@ -4,6 +4,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 
@@ -39,6 +40,12 @@ fun motionAlpha(target: Float, token: SpringToken, label: String): State<Float> 
  * layer's untransformed bounds, which would cut off an element that is moving and fading at once; nested, the buffer
  * moves with the element. The car's hardware renderer draws the same pixels either way, and an element that only
  * fades or only moves keeps a single layer.
+ *
+ * [modulateAlpha]: apply the alpha to each drawing operation instead of to the layer as a whole
+ * ([CompositingStrategy.ModulateAlpha]), so a fade costs no offscreen buffer. The same pixels for an element whose
+ * drawings don't overlap (one text, one rect); for a big container (the resume settle over the pages) overlapping
+ * translucent drawings blend a little differently mid-fade, which is not visible at its 0.6 to 1, and spares the weak
+ * GPU a full-screen buffer for 600 ms on every return to Home.
  */
 fun Modifier.motionLayer(
     alpha: () -> Float = ONE,
@@ -46,6 +53,7 @@ fun Modifier.motionLayer(
     translationX: () -> Float = ZERO,
     translationY: () -> Float = ZERO,
     origin: TransformOrigin = TransformOrigin.Center,
+    modulateAlpha: Boolean = false,
 ): Modifier {
     val transforms = scale !== ONE || translationX !== ZERO || translationY !== ZERO
     val fades = alpha !== ONE
@@ -57,7 +65,15 @@ fun Modifier.motionLayer(
         this.translationY = translationY()
         transformOrigin = origin
     }
-    return if (!fades) moved else moved.graphicsLayer { this.alpha = alpha() }
+    if (!fades) return moved
+    return if (modulateAlpha) {
+        moved.graphicsLayer {
+            this.alpha = alpha()
+            compositingStrategy = CompositingStrategy.ModulateAlpha
+        }
+    } else {
+        moved.graphicsLayer { this.alpha = alpha() }
+    }
 }
 
 private val ONE: () -> Float = { 1f }

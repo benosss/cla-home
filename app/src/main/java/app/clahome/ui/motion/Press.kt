@@ -14,7 +14,7 @@ import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.semantics
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 
 /**
  * Press feedback (docs/MOTION.md "Any press", REQUIREMENTS L2), built into `Modifier.tap`: everything after this
@@ -23,7 +23,8 @@ import kotlinx.coroutines.flow.collectLatest
  *
  * It only watches [source]'s [PressInteraction]s, so it works the same with long press, and the knob (which
  * activates without pressing) is unaffected. Reduce motion dims instead of scaling; tests snap.
- * The spring starts one frame ahead ([animateToLeading]), so the first frame after finger-down already shows it.
+ * The spring starts one frame ahead ([glideTo]), so the first frame after finger-down already shows it, and a release
+ * that interrupts the press carries on with the speed it had.
  * The value is read only in the layer block: pressing never recomposes anything.
  */
 @Composable
@@ -33,14 +34,19 @@ fun Modifier.pressFeedback(source: InteractionSource): Modifier {
     val progress = remember { Animatable(0f, PRESS_PROGRESS_THRESHOLD) }
     LaunchedEffect(source) {
         val pressed = mutableListOf<PressInteraction.Press>()
-        source.interactions.collectLatest { i ->
+        // Each change starts its spring in a child after reading the running one's speed and state: a cancelled
+        // Animatable forgets them, so a release right after a quick press would restart from a standstill.
+        source.interactions.collect { i ->
             when (i) {
                 is PressInteraction.Press -> pressed += i
                 is PressInteraction.Release -> pressed -= i.press
                 is PressInteraction.Cancel -> pressed -= i.press
-                else -> return@collectLatest
+                else -> return@collect
             }
-            progress.pressTo(if (pressed.isEmpty()) 0f else 1f, policy)
+            val target = if (pressed.isEmpty()) 0f else 1f
+            val velocity = progress.velocity
+            val running = progress.isRunning
+            launch { progress.pressTo(target, policy, velocity, running) }
         }
     }
     val reduced = motion.mode == MotionMode.REDUCED
@@ -62,11 +68,14 @@ fun Modifier.pressFeedback(source: InteractionSource): Modifier {
         .graphicsLayer(layer)
 }
 
-/** Down: the press token. Up: the release token (it overshoots a little parked, like iOS). */
-private suspend fun Animatable<Float, AnimationVector1D>.pressTo(target: Float, motion: MotionPolicy) {
+/**
+ * Down: the press token. Up: the release token (it overshoots a little parked, like iOS). From [velocity], one frame
+ * ahead ([glideTo]; [interrupted]: a spring was running when this change came).
+ */
+private suspend fun Animatable<Float, AnimationVector1D>.pressTo(target: Float, motion: MotionPolicy, velocity: Float, interrupted: Boolean) {
     when (motion.mode) {
         MotionMode.NONE, MotionMode.REDUCED -> snapTo(target)
-        else -> animateToLeading(target, motion.move(if (target > 0f) Springs.Press else Springs.Release, PRESS_PROGRESS_THRESHOLD))
+        else -> glideTo(target, motion.move(if (target > 0f) Springs.Press else Springs.Release, PRESS_PROGRESS_THRESHOLD), velocity, interrupted)
     }
 }
 

@@ -38,6 +38,7 @@ import app.clahome.core.Page
 import app.clahome.ui.components.ClaCard
 import app.clahome.ui.components.tap
 import app.clahome.ui.motion.LocalMotion
+import app.clahome.ui.motion.MotionMode
 import app.clahome.ui.motion.MotionPolicy
 import app.clahome.ui.motion.Springs
 import app.clahome.ui.motion.Thresholds
@@ -61,21 +62,25 @@ import kotlin.math.roundToInt
  *
  * Motion (docs/MOTION.md "Rail item change"): ONE metal pill glides from the old item to the new one on the snappy
  * token, and each icon turns from silver to dark exactly where the pill covers it, so the tints cross over as it
- * passes. Leaving Home brings the rail clock in: the items glide to their new places (snappy) while the clock fades
- * in, instead of jumping. At rest it is pixel for pixel the v2 rail: a metal 80 px pill behind the active icon.
+ * passes. Leaving Home brings the rail clock in: parked, the items glide to their new places (snappy) while the clock
+ * fades in, instead of jumping; while moving (and with reduce motion) the items take their places at once and only the
+ * clock fades (one thing moves at a time, and nothing travels beside the driver), with the pill gliding on from where
+ * it was drawn. At rest it is pixel for pixel the v2 rail: a metal 80 px pill behind the active icon.
  * Everything animated is read in the placement or draw phase: a glide never recomposes the rail.
- * [modifier] goes right after the card's position (the boot settle layer).
+ * [selected] is the item the pill goes to: the page's, or the tab a fast knob spin is heading for (the page follows
+ * when the spin stops). [modifier] goes right after the card's position (the boot settle layer).
  */
 @Composable
-internal fun Rail(page: Page, onSelect: (Page) -> Unit, onHomeLongPress: () -> Unit, modifier: Modifier = Modifier) {
+internal fun Rail(page: Page, onSelect: (Page) -> Unit, onHomeLongPress: () -> Unit, modifier: Modifier = Modifier, selected: Page = page) {
     val ink = LocalInk.current
     val motion = LocalMotion.current
     val policy by rememberUpdatedState(motion)
-    val active = Page.rail.indexOf(NavigatorImpl.railPageOf(page))
+    val active = Page.rail.indexOf(NavigatorImpl.railPageOf(selected))
     val withClock = page != Page.HOME
     val delta = rememberMotionAnimatable(0f, Thresholds.OFFSET_PX)
     val presence = rememberMotionAnimatable(if (withClock) 1f else 0f, Thresholds.PROGRESS)
-    val state = remember { RailMotion(active, withClock, delta, presence) }
+    val clockAlpha = rememberMotionAnimatable(if (withClock) 1f else 0f, Thresholds.ALPHA)
+    val state = remember { RailMotion(active, withClock, delta, presence, clockAlpha) }
     val target by rememberUpdatedState(RailTarget(active, withClock))
     // One collector for the rail's life: a new target interrupts the running glide with the speed it has.
     LaunchedEffect(state) { state.follow({ target }, { policy }) }
@@ -96,7 +101,8 @@ internal fun Rail(page: Page, onSelect: (Page) -> Unit, onHomeLongPress: () -> U
                     BasicText(
                         Format.time(wall, is24Hour()),
                         style = text(26, FontWeight.SemiBold),
-                        modifier = Modifier.layoutId(CLOCK).motionLayer(alpha = state.clockAlphaProvider),
+                        // One text: it fades without an offscreen buffer.
+                        modifier = Modifier.layoutId(CLOCK).motionLayer(alpha = state.clockAlphaProvider, modulateAlpha = true),
                     )
                 }
                 Page.rail.forEachIndexed { i, p ->
@@ -182,8 +188,8 @@ private fun RailItem(
 /**
  * The rail's motion state. The pill rides on the item it belongs to ([anchor]) plus a [delta] that springs to 0: a
  * change of item re-anchors it and turns the distance into delta, keeping its velocity, so a quick second tap or
- * knob slide glides on from wherever the pill is. [presence] is 0 on Home and 1 with the clock (the item layout).
- * Main thread only.
+ * knob slide glides on from wherever the pill is. [presence] is 0 on Home and 1 with the clock (the item layout);
+ * [clockAlpha] is the clock's fade. Main thread only.
  */
 @Stable
 internal class RailMotion(
@@ -191,6 +197,7 @@ internal class RailMotion(
     withClock: Boolean,
     private val delta: Animatable<Float, AnimationVector1D>,
     private val presence: Animatable<Float, AnimationVector1D>,
+    private val clockAlpha: Animatable<Float, AnimationVector1D>,
 ) {
     /** The item the pill rides on; changed only by [glideTo], together with [delta]. */
     var anchor by mutableIntStateOf(initialIndex)
@@ -208,7 +215,7 @@ internal class RailMotion(
     fun pillY(): Float = geometry.itemY(anchor, presence.value) + delta.value
 
     val pillYProvider: () -> Float = { pillY() }
-    val clockAlphaProvider: () -> Float = { presence.value.coerceIn(0f, 1f) }
+    val clockAlphaProvider: () -> Float = { clockAlpha.value.coerceIn(0f, 1f) }
 
     /**
      * Follows [target] until cancelled. Each change starts its animation in a child and returns at once, so the next
@@ -217,22 +224,52 @@ internal class RailMotion(
     suspend fun follow(target: () -> RailTarget, policy: () -> MotionPolicy) = coroutineScope {
         snapshotFlow { target() }.collect { t ->
             val motion = policy()
+            val shown = if (t.withClock) 1f else 0f
+            // Read before any snap: a snap (or a cancelled animation) forgets the speed.
+            val velocity = delta.velocity
+            val running = delta.isRunning
+            var glide = false
+            if (presence.targetValue != shown) {
+                if (motion.mode == MotionMode.FULL) {
+                    val v = presence.velocity
+                    val r = presence.isRunning
+                    launch { presence.glideTo(shown, motion.move(Springs.Snappy, Thresholds.PROGRESS), v, r) }
+                } else {
+                    // Moving or reduce motion: the items take their places at once. The pill glides on from where it
+                    // was drawn: the jump of its item goes into its delta.
+                    val before = pillY()
+                    presence.snapTo(shown)
+                    val jump = before - pillY()
+                    if (jump != 0f) {
+                        delta.snapTo(delta.value + jump)
+                        glide = true
+                    }
+                }
+            }
             if (t.index != anchor) {
                 val from = pillY()
-                val velocity = delta.velocity
-                val running = delta.isRunning
                 anchor = t.index
                 delta.snapTo(from - geometry.itemY(t.index, presence.value))
-                launch { delta.glideTo(0f, motion.offset(Springs.Snappy), velocity, running) }
+                glide = true
             }
-            val shown = if (t.withClock) 1f else 0f
-            if (presence.targetValue != shown) {
+            if (glide) launch { delta.glideTo(0f, motion.offset(Springs.Snappy), velocity, running) }
+            if (clockAlpha.targetValue != shown) {
                 if (t.withClock) clockGone = false
-                val velocity = presence.velocity
-                val running = presence.isRunning
-                launch {
-                    presence.glideTo(shown, motion.move(Springs.Snappy, Thresholds.PROGRESS), velocity, running)
-                    if (!t.withClock) clockGone = true
+                val v = clockAlpha.velocity
+                val r = clockAlpha.isRunning
+                when {
+                    // Parked the clock fades with the items' glide (the same snappy curve).
+                    motion.mode == MotionMode.FULL -> launch {
+                        clockAlpha.glideTo(shown, motion.move(Springs.Snappy, Thresholds.PROGRESS), v, r)
+                        if (!t.withClock) clockGone = true
+                    }
+                    // Otherwise it fades in on its own, in the place the items have already made for it...
+                    t.withClock -> launch { clockAlpha.glideTo(1f, motion.fade(Springs.Smooth), v, r) }
+                    // ...and leaves at once, with its place (Home shows the big clock).
+                    else -> {
+                        clockAlpha.snapTo(0f)
+                        clockGone = true
+                    }
                 }
             }
         }

@@ -251,14 +251,16 @@ internal class RubberBand(private val orientation: Orientation, private val scop
             offset = 0f
             return
         }
-        // Direct manipulation: it runs with reduce motion too, but never overshoots past the edge.
-        val token = if (m.mode == MotionMode.FULL) Springs.Release else Springs.Release.copy(dampingRatio = 1f)
-        val spec = MotionPolicy(moving = false, reduceMotion = false, animate = true).offset(token)
+        // Direct manipulation: it runs with reduce motion too. Critically damped in every mode, like UIScrollView's
+        // bounce back: it lands on the edge with no speed left instead of hitting it mid-swing. From a fling that
+        // hit the edge it goes out with the velocity it had and comes back without crossing.
+        val spec = MotionPolicy(moving = false, reduceMotion = false, animate = true).offset(SPRING_BACK)
         val start = offset
         val side = if (start != 0f) sign(start) else sign(velocity)
         settle = scope.launch(RealTime) {
             animate(start, 0f, velocity, spec) { value, _ ->
-                // Back at the edge: stop there instead of swinging past it.
+                // A safety net: a critically damped spring doesn't cross the edge, but a finger's velocity towards
+                // it can carry it past; stop there instead of swinging through.
                 if (sign(value) != side && value != 0f) {
                     offset = 0f
                     settle?.cancel()
@@ -270,6 +272,9 @@ internal class RubberBand(private val orientation: Orientation, private val scop
         }
     }
 }
+
+/** The rubber band's spring back: the release token's response, critically damped in every mode. */
+private val SPRING_BACK = Springs.Release.copy(dampingRatio = 1f)
 
 /** Scroll physics run at real speed whatever the animator duration scale: they follow the finger. */
 private object RealTime : MotionDurationScale {
