@@ -53,7 +53,35 @@ and isolated. Fictional names only; no real places, people, numbers or track tit
   - Drop the "Switch it to AUX" hint from the music card.
   - Side effect: the broadcast also makes the stock launcher save `packageName` (its last media app) and
     `musicType=5`.
-- **Status.** Open. Auto is set; waiting for the canbox navigation/row answers.
+- **Canbox sweep (2026-11-22 12:20-12:41, car on Radio, owner present).**
+  - Connection changed **USB -> AUX** ("AUX exist?" answered YES). Then the broadcast was sent for every
+    "Audio row" 0-7, with "Navigation" YES and again with NO. Each time the stock launcher sent
+    `>>>LY forceRequestAUX,hasNavi = <yes/no>,row = <n>`, and the car kept reporting `source--RADIO`.
+    Row 6 (navi YES) and row 5 (navi NO) were skipped by a mis-tap; every other combination was tried.
+  - **Conclusion.** The LY canbox's AUX request does not switch this car, whatever the row or navigation
+    setting. The CLA Home broadcast plan alone can't fix this.
+  - Settings left as: Connection **AUX** (was USB), **Auto** (was Manual), Navigation YES, row 1, Screen param
+    NTG5.0 800x480. Revert path: same Configure page (Settings, three quick taps above "Navigation").
+- **Incident during the test.** The owner accidentally set Screen param to "NTG5.0 1440x540" (12:23:55,
+  `setBenzSize type = 3`), which squashed the Mercedes screen. Restored to "NTG5.0 800x480" at 12:36:12
+  (`setBenzSize type = 1`, `screenType=0`).
+- **Next.**
+  1. Next ignition: does the car now start on AUX by itself (Connection = AUX)? Capture the start-up log to
+     see what puts the car on Radio at each start.
+  2. Ask the seller/installer how LY-Benz-V242 switches a W117 NTG5.0 Audio 20 to AUX.
+  3. Until a working switch exists, the music card keeps a quiet hint. The owner wants no alerts, so tone it
+     down.
+- **Status.** Open. The canbox AUX switch doesn't work; next-start test pending.
+
+## 4. CLA Home, Waze and Spotify force-stopped while parked
+
+- **Evidence.** `ActivityManager: Killing ... stop com.spotify.music` at 12:02:35, `stop com.waze` at
+  12:08:43, `stop app.clahome` + Spotify at 12:09:13. Same pid for the stock launcher; uptime unchanged (no
+  reboot). The log ring is wiped every few minutes on this unit, so the trigger isn't visible.
+- **Possible cause.** The standby path (ROUND3-SPEC section 10) or a stock clean-up. Not confirmed.
+- **Effect.** On restart Waze showed its full-width splash (the known cold-start bug, fixed on fix/r2). Two HOME
+  presses re-docked it.
+- **Status.** Open. Run a live `adb logcat` capture during the next test.
 
 ## 2. Spotify handoff does nothing
 
