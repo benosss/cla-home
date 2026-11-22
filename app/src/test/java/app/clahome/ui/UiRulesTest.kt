@@ -94,6 +94,20 @@ class UiRulesTest {
     }
 
     @Test
+    fun railSizesAreRoundThree() {
+        // Owner decision 2026-11-22: 96 x 96 buttons, radius 30, 46 px icons, 36 px top/bottom, rail still 112 wide.
+        assertEquals(112, Tokens.RAIL_W)
+        assertEquals(96, RailSpec.ITEM)
+        assertEquals(30, RailSpec.RADIUS)
+        assertEquals(46, RailSpec.ICON)
+        assertEquals(36, RailSpec.END_PAD)
+        assertEquals(8, RailSpec.SIDE_PAD)
+        assertEquals(Tokens.RAIL_W, RailSpec.ITEM + 2 * RailSpec.SIDE_PAD)
+        // Five buttons and the two end paddings fit the rail's height with room left to space them evenly.
+        assertTrue(5 * RailSpec.ITEM + 2 * RailSpec.END_PAD < Tokens.USABLE_H)
+    }
+
+    @Test
     fun blobMotionFollowsTheDesignFormulasWithinTheGlowCap() {
         assertEquals(0.375f, BlobMotion.phaseRate(0), 1e-6f)
         assertEquals(0.75f, BlobMotion.phaseRate(30), 1e-6f)
