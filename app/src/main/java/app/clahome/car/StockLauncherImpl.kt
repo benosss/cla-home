@@ -140,8 +140,10 @@ internal interface StockControl : StockHooks {
     fun showOurHome()
 
     /**
-     * When (on the graph's clock) the owner last asked for a stock screen (original screen, radio, phone, BT music,
-     * settings, instrument) in this process; null if never. The standby recovery leaves such a screen in front.
+     * When (on the graph's clock, elapsedRealtime) the owner last asked for a stock screen (original screen, radio,
+     * phone, BT music, settings, instrument) in this boot; null if never. Kept with the boot id, so it survives our
+     * process being restarted (a crash, the low-memory killer). The standby recovery leaves such a screen in front.
+     * May read storage the first time: call off the main thread.
      */
     val lastStockScreenRequestAtMs: Long?
 }
@@ -159,6 +161,11 @@ internal interface StockActions {
     fun loadPrimedPid(): Int?
 
     fun savePrimedPid(pid: Int)
+
+    /** The owner's last stock-screen request time ([StockControl.lastStockScreenRequestAtMs]) saved in this boot. */
+    fun loadStockRequest(): Long? = null
+
+    fun saveStockRequest(atMs: Long) = Unit
 }
 
 internal class AndroidStockActions(private val context: Context) : StockActions {
@@ -188,6 +195,15 @@ internal class AndroidStockActions(private val context: Context) : StockActions 
         runCatching { prefs.edit().putInt(KEY_PID, pid).putString(KEY_BOOT_ID, BootId.current).apply() }
     }
 
+    override fun loadStockRequest(): Long? = runCatching {
+        if (prefs.getString(KEY_REQUEST_BOOT_ID, null) == BootId.current && prefs.contains(KEY_REQUEST_AT)) prefs.getLong(KEY_REQUEST_AT, 0L) else null
+    }.getOrNull()
+
+    /** elapsedRealtime values are only comparable within one boot: stored with the boot id. */
+    override fun saveStockRequest(atMs: Long) {
+        runCatching { prefs.edit().putLong(KEY_REQUEST_AT, atMs).putString(KEY_REQUEST_BOOT_ID, BootId.current).apply() }
+    }
+
     private fun start(intent: Intent): Boolean = try {
         context.startActivity(intent)
         true
@@ -204,6 +220,8 @@ internal class AndroidStockActions(private val context: Context) : StockActions 
         const val PREFS = "car_stock_launcher"
         const val KEY_PID = "primed_pid"
         const val KEY_BOOT_ID = "primed_boot_id"
+        const val KEY_REQUEST_AT = "stock_request_at"
+        const val KEY_REQUEST_BOOT_ID = "stock_request_boot_id"
         const val STOCK_LAUNCHER_ACTIVITY = "com.touchus.benchilauncher.Launcher"
     }
 }
@@ -266,12 +284,18 @@ internal class StockLauncherImpl(
 
     override fun isInjectedHomeExpected(): Boolean = clock.nowMs() < homeGuardUntilMs
 
-    @Volatile override var lastStockScreenRequestAtMs: Long? = null
-        private set
+    @Volatile private var stockRequestAtMs: Long? = null
+
+    /** What an earlier process of this boot saved; read once, on first use (off the main thread). */
+    private val savedStockRequestAtMs: Long? by lazy { actions.loadStockRequest() }
+
+    override val lastStockScreenRequestAtMs: Long?
+        get() = stockRequestAtMs ?: savedStockRequestAtMs
 
     override fun changeMenu(menu: StockMenu) {
         // Every menu that opens a stock screen comes from the owner's tap (Car page, Apps, Media, Settings, Phone).
-        if (menu.injectsHome) lastStockScreenRequestAtMs = clock.nowMs()
+        // Saved by the worker (off the main thread) so a restarted process still knows.
+        if (menu.injectsHome) stockRequestAtMs = clock.nowMs()
         submit(Job.Menu(menu))
     }
 
@@ -320,7 +344,10 @@ internal class StockLauncherImpl(
             primedPid = actions.loadPrimedPid()
         }
         when (job) {
-            is Job.Menu -> runMenu(job.menu)
+            is Job.Menu -> {
+                if (job.menu.injectsHome) stockRequestAtMs?.let(actions::saveStockRequest)
+                runMenu(job.menu)
+            }
             Job.EnsureRunning -> ensureRunningNow()
             Job.OurHome -> actions.showOurHome()
         }

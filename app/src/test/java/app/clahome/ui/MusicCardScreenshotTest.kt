@@ -190,6 +190,15 @@ class MusicCardScreenshotTest {
     }
 
     @Test
+    fun nothingPlayingLongTitles() {
+        // Every title keeps its 2-line box, so the subtitles in a row line up when one title wraps.
+        fake.mediaState.value = null
+        picks.lists.getValue(PickTab.RECENT).value = PickList.Ready(FakeMusicPicks.LONG_TITLES + FakeMusicPicks.RECENT.take(2))
+        render()
+        card("music_card_idle_long_titles")
+    }
+
+    @Test
     fun noCoverArtYet() {
         // Covers that haven't loaded (or have no art) show their gradient placeholders.
         picks.lists.getValue(PickTab.UP_NEXT).value = PickList.Ready(FakeMusicPicks.UP_NEXT.map { it.copy(artUrl = null) })

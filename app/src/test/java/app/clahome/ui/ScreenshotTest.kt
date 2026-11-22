@@ -14,11 +14,13 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import app.clahome.core.CallState
 import app.clahome.core.Climate
 import app.clahome.core.Doors
+import app.clahome.ui.home.CAR_CARD_TAG
 import app.clahome.core.DrivingState
 import app.clahome.core.Gear
 import app.clahome.core.Maneuver
@@ -150,6 +152,23 @@ class ScreenshotTest {
         fake.mediaState.value = fake.mediaState.value!!.copy(handoffNoticeUntilMs = fake.now + 3_000)
         shoot("home_handoff")
     }
+
+    /** The car card alone, with [doors] open (round 3 option C: every open-face layout gets a golden). */
+    private fun carCard(name: String, doors: Doors) {
+        fake.withCar(Samples.carParked.copy(outsideTempC = 26f, doors = doors))
+        render(Page.HOME)
+        compose.onNodeWithTag(CAR_CARD_TAG).captureRoboImage("src/test/screenshots/ui/$name.png")
+    }
+
+    @Test fun carCardPassengerDoor() = carCard("car_card_passenger_door", Doors(frontLeft = true))
+
+    @Test fun carCardBoot() = carCard("car_card_boot", Doors(boot = true))
+
+    @Test fun carCardBonnet() = carCard("car_card_bonnet", Doors(bonnet = true))
+
+    @Test fun carCardTwoDoors() = carCard("car_card_two_doors", Doors(frontRight = true, rearLeft = true))
+
+    @Test fun carCardBootAndTwoDoors() = carCard("car_card_boot_two_doors", Doors(frontRight = true, rearLeft = true, boot = true))
 
     @Test
     fun homeDoorOpenParked() {

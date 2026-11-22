@@ -15,10 +15,10 @@ import kotlin.math.pow
  * - Card tint ([MediaColors.c1]/[MediaColors.c2]): the worst place for text is the top of the music card, where the
  *   c1 layer (33 %) sits over the card's opaque #0E0E12 base. Both colours are darkened, keeping their hue, until
  *   that stays at relative luminance <= [MAX_TINT_LUMINANCE].
- * - Glow ([MediaColors.glow1]/[MediaColors.glow2]): the blobs drift behind the cards at 27-39 % and never sit behind
+ * - Glow ([MediaColors.glow1]/[MediaColors.glow2]): the blobs drift behind the cards at 42-55 % (night 31.5-41 %) and never sit behind
  *   the music card's text, so they keep hue and saturation with their brightness held in
  *   [GLOW_MIN_VALUE]..[GLOW_MAX_VALUE] (HSV) and a little chroma, so the song's colour is actually visible in the gaps.
- *   Behind other cards (86 % opaque) a full glow adds at most 0.39 × 0.14 ≈ 5 % under their text.
+ *   Behind other cards (86 % opaque) a full glow adds at most 0.55 × 0.14 ≈ 7.7 % under their text.
  * Near-black art falls back to the neutral colours.
  */
 object ArtColors {

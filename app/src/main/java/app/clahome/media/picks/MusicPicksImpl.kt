@@ -12,6 +12,7 @@ import app.clahome.core.MediaRepository
 import app.clahome.core.MediaState
 import app.clahome.core.Packages
 import app.clahome.core.QueueItem
+import app.clahome.core.SpeedSource
 import app.clahome.media.spotify.ApiResult
 import app.clahome.media.spotify.DeviceMatch
 import app.clahome.media.spotify.DeviceMatcher
@@ -28,7 +29,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
@@ -64,7 +69,8 @@ internal interface PicksAccount {
  * - A missing account or a token without the list's scope shows [PickList.NeedsSignIn]; [signIn] opens the existing
  *   flow. The scope check is local (no network), so a list leaves NeedsSignIn as soon as Home is back after a
  *   successful sign-in. Signing out wipes the cached lists.
- * - [play] for a track or playlist goes through [PlayOnCar] (Web API on the unit's device, else a deep link).
+ * - [play] for a track or playlist goes through [PlayOnCar]: the Web API on the unit's device, else Spotify's media
+ *   session on the unit (no UI), else, parked only, a deep link.
  *
  * Network, disk and Keystore work runs on [io]; every public call returns at once. Logs carry counts and outcomes
  * only: never titles, uris, tokens or responses.
@@ -80,6 +86,8 @@ internal class MusicPicksImpl(
     private val covers: CoverSource,
     private val player: PlayOnCar,
     private val homeVisible: StateFlow<Boolean>,
+    /** Whether the unit has internet; going from offline to online refreshes the lists that haven't loaded. */
+    private val online: Flow<Boolean> = emptyFlow(),
     private val gate: RefreshGate = RefreshGate(),
     private val log: (String) -> Unit = { Log.i(TAG, it) },
 ) : MusicPicks {
@@ -104,6 +112,10 @@ internal class MusicPicksImpl(
 
     @Volatile
     private var queue: List<QueueItem> = emptyList()
+
+    /** A list that failed for a passing reason (offline, Keystore not ready, server error) tries again on its own. */
+    private val retryJobs = HashMap<PickTab, Job>()
+    private val retryCounts = HashMap<PickTab, Int>()
 
     override fun list(tab: PickTab): StateFlow<PickList> = readOnly.getValue(tab)
 
@@ -130,6 +142,13 @@ internal class MusicPicksImpl(
                     if (cameIntoView || track?.app == Packages.SPOTIFY) launch(io) { refreshNow(PickTab.RECENT, trigger) }
                     launch(io) { refreshNow(PickTab.PLAYLISTS, trigger) }
                 }
+        }
+        scope.launch {
+            var wasOnline = true
+            online.distinctUntilChanged().collect { isOnline ->
+                if (isOnline && !wasOnline) WEB_TABS.forEach { tab -> launch(io) { refreshNow(tab, Trigger.ONLINE) } }
+                wasOnline = isOnline
+            }
         }
         scope.launch {
             var wasSignedIn = false
@@ -180,7 +199,7 @@ internal class MusicPicksImpl(
     override fun signIn() = account.openSignIn()
 
     override suspend fun cover(url: String, sizePx: Int): ImageBitmap? {
-        PicksMapping.queueArtId(url)?.let { id -> return queue.firstOrNull { it.id == id }?.art }
+        if (url.startsWith(PicksMapping.QUEUE_ART_SCHEME)) return PicksMapping.queueArt(queue, url)
         return covers.cover(url, sizePx)
     }
 
@@ -217,20 +236,25 @@ internal class MusicPicksImpl(
         if (!lock.tryLock()) return
         try {
             when (val scopes = api.grantedScopes()) {
-                is ApiResult.Ok -> if (!scopes.value.containsAll(requiredScopes(tab))) return needsSignIn(tab, "scope missing")
-                ApiResult.SignedOut -> return needsSignIn(tab, "signed out")
-                else -> return markStale(tab) // the Keystore isn't ready yet: try again on the next trigger
+                is ApiResult.Ok -> if (!scopes.value.containsAll(requiredScopes(tab))) return needsSignIn(tab, "scope missing", wipe = true)
+                ApiResult.SignedOut -> return needsSignIn(tab, "signed out", wipe = true)
+                else -> return failedForNow(tab) // the Keystore isn't ready yet (just after boot): try again shortly
             }
             val becameLoadable = flow.value == PickList.NeedsSignIn || trigger == Trigger.SIGN_IN
+            // A retry, or the network coming back, may run sooner than the minute for a list that has no fresh copy.
+            val catchingUp = (trigger == Trigger.RETRY || trigger == Trigger.ONLINE) && !flow.value.isFresh()
             val interval = if (tab == PickTab.PLAYLISTS && trigger == Trigger.TRACK) PLAYLISTS_BACKGROUND_INTERVAL_MS else RefreshGate.MIN_INTERVAL_MS
-            if (!gate.admit(tab, clock.nowMs(), force = becameLoadable, intervalMs = interval)) return
+            if (!gate.admit(tab, clock.nowMs(), force = becameLoadable || catchingUp, intervalMs = interval)) {
+                if (trigger == Trigger.RETRY) scheduleRetry(tab) // held back (a 429's Retry-After): keep trying later
+                return
+            }
             if (flow.value == PickList.NeedsSignIn) flow.value = PickList.Loading
             apply(tab, fetch(tab))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             log("${tab.label} refresh failed: ${e.javaClass.simpleName}")
-            markStale(tab)
+            markStale(tab, keepLoading = false)
         } finally {
             lock.unlock()
         }
@@ -248,50 +272,96 @@ internal class MusicPicksImpl(
                 val picks = result.value
                 lists.getValue(tab).value = if (picks.isEmpty()) PickList.Empty else PickList.Ready(picks)
                 persist(tab, picks)
+                cancelRetry(tab)
                 log("${tab.label}: ${picks.size} covers")
             }
-            ApiResult.SignedOut -> needsSignIn(tab, "signed out")
+            ApiResult.SignedOut -> needsSignIn(tab, "signed out", wipe = true)
             is ApiResult.Http -> when (result.code) {
-                // 401 after a refresh, or 403: the token can't read this list. A fresh consent fixes both.
-                401, 403 -> needsSignIn(tab, "HTTP ${result.code}")
+                // 401 after a successful refresh, or 403: the token can't read this list; a fresh consent fixes both.
+                // The account may still be fine (a clock that is wrong until GPS syncs), so the offline copy stays.
+                401, 403 -> needsSignIn(tab, "HTTP ${result.code}", wipe = false)
                 429 -> {
                     gate.backOff(tab, clock.nowMs(), result.retryAfterSec)
-                    markStale(tab)
                     log("${tab.label}: rate limited")
+                    failedForNow(tab)
                 }
                 else -> {
-                    markStale(tab)
                     log("${tab.label}: HTTP ${result.code}, kept the cached copy")
+                    failedForNow(tab)
                 }
             }
             is ApiResult.Network -> {
-                markStale(tab)
                 log("${tab.label}: offline, kept the cached copy")
+                failedForNow(tab)
             }
         }
     }
 
-    /** Keeps what is shown, marked stale; a list that never loaded shows as empty rather than loading forever. */
-    private fun markStale(tab: PickTab) {
+    /** A passing failure: keep what is shown (a list that never loaded keeps loading) and try again on a back-off. */
+    private fun failedForNow(tab: PickTab) {
+        markStale(tab, keepLoading = true)
+        scheduleRetry(tab)
+    }
+
+    /**
+     * Keeps what is shown, marked stale. A list that never loaded keeps its placeholders while a retry is due
+     * ([keepLoading]: offline, Keystore not ready), rather than claiming "Nothing played lately"; after an unexpected
+     * error it shows as empty.
+     */
+    private fun markStale(tab: PickTab, keepLoading: Boolean) {
         lists.getValue(tab).value = when (val now = lists.getValue(tab).value) {
             is PickList.Ready -> now.copy(stale = true)
-            PickList.Loading -> PickList.Empty
+            PickList.Loading -> if (keepLoading) PickList.Loading else PickList.Empty
             else -> now
         }
     }
 
-    private fun needsSignIn(tab: PickTab, why: String) {
+    /** Retries after [RETRY_DELAYS_MS] (5 s, 15 s, then every minute) while Home is in view, until the list loads. */
+    private fun scheduleRetry(tab: PickTab) {
+        synchronized(retryJobs) {
+            if (retryJobs[tab]?.isActive == true) return
+            val n = retryCounts[tab] ?: 0
+            retryCounts[tab] = n + 1
+            val wait = RETRY_DELAYS_MS[minOf(n, RETRY_DELAYS_MS.lastIndex)]
+            retryJobs[tab] = scope.launch(io) {
+                delay(wait)
+                homeVisible.first { it }
+                synchronized(retryJobs) { retryJobs.remove(tab) }
+                refreshNow(tab, Trigger.RETRY)
+            }
+        }
+    }
+
+    private fun cancelRetry(tab: PickTab) {
+        synchronized(retryJobs) {
+            retryCounts.remove(tab)
+            retryJobs.remove(tab)
+        }?.cancel()
+    }
+
+    private fun PickList.isFresh() = this is PickList.Ready && !stale || this == PickList.Empty
+
+    /**
+     * [wipe]: the account is gone or the token lacks the scope, so the offline copy goes too. A single 401 or 403
+     * keeps it (it shows again once the list loads).
+     */
+    private fun needsSignIn(tab: PickTab, why: String, wipe: Boolean) {
         val flow = lists.getValue(tab)
         if (flow.value != PickList.NeedsSignIn) log("${tab.label}: needs sign-in ($why)")
         flow.value = PickList.NeedsSignIn
-        persist(tab, emptyList())
+        cancelRetry(tab)
+        if (wipe) persist(tab, emptyList())
     }
 
     private fun onSignedOut() {
-        WEB_TABS.forEach { lists.getValue(it).value = PickList.NeedsSignIn }
+        WEB_TABS.forEach {
+            cancelRetry(it)
+            lists.getValue(it).value = PickList.NeedsSignIn
+        }
         synchronized(saved) { saved.clear() }
         runCatching { store.clear() }
-        log("Signed out: cached lists cleared")
+        runCatching { covers.clear() }
+        log("Signed out: cached lists and covers cleared")
     }
 
     private fun persist(tab: PickTab, picks: List<Pick>) {
@@ -313,7 +383,7 @@ internal class MusicPicksImpl(
 
     private data class TrackKey(val app: String, val title: String, val artist: String?)
 
-    private enum class Trigger { START, CHIP, TRACK, VISIBLE, SIGN_IN }
+    private enum class Trigger { START, CHIP, TRACK, VISIBLE, SIGN_IN, RETRY, ONLINE }
 
     private val PickTab.label: String
         get() = when (this) {
@@ -329,6 +399,9 @@ internal class MusicPicksImpl(
         const val PLAYLISTS_BACKGROUND_INTERVAL_MS = 10 * 60_000L
 
         val WEB_TABS = listOf(PickTab.RECENT, PickTab.PLAYLISTS)
+
+        /** Back-off of the automatic retries after a passing failure; the last one repeats. */
+        val RETRY_DELAYS_MS = longArrayOf(5_000L, 15_000L, 60_000L)
 
         /** What the token must carry for [tab]. */
         fun requiredScopes(tab: PickTab): Set<String> = when (tab) {
@@ -358,8 +431,17 @@ internal class MusicPicksImpl(
                     io = env.dispatchers.io,
                     scope = env.scope,
                 ),
-                player = PlayOnCar(api, spotify, deepLink = spotify::openDeepLink, sleep = { delay(it) }),
+                player = PlayOnCar(
+                    api = api,
+                    car = spotify,
+                    scope = env.scope,
+                    deepLink = spotify::openDeepLink,
+                    // Unknown speed counts as moving (fail closed, like the lockouts): the deep link covers the map.
+                    parked = { graph.driving.state.value.let { !it.moving && it.speedSource != SpeedSource.NONE } },
+                    sleep = { delay(it) },
+                ),
                 homeVisible = graph.homeVisible,
+                online = graph.connectivity.state.map { it.internet },
             )
         }
     }
@@ -380,6 +462,8 @@ private class HandoffBackedSpotify(
     private val main: CoroutineDispatcher,
 ) : PicksAccount, CarSpotify {
 
+    private val session = SpotifySessionPlayer(context, main, graph.env.scope)
+
     override val isConfigured: Boolean get() = handoff?.isConfigured == true
     override val isSignedIn: StateFlow<Boolean> get() = graph.spotify.isSignedIn
 
@@ -397,7 +481,9 @@ private class HandoffBackedSpotify(
         handoff?.rememberUnitDevice(match)
     }
 
-    /** `ACTION_VIEW spotify:…` into the unit's Spotify app, which opens (and for a track, plays) it. */
+    override suspend fun playInBackground(uri: String): Boolean = session.play(uri)
+
+    /** `ACTION_VIEW spotify:…` into the unit's Spotify app, which opens it full screen: [PlayOnCar] uses it parked only. */
     suspend fun openDeepLink(uri: String): Boolean = withContext(main) {
         start(Intent(Intent.ACTION_VIEW, Uri.parse(uri)).setPackage(Packages.SPOTIFY))
     }

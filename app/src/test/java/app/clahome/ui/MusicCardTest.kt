@@ -2,7 +2,9 @@ package app.clahome.ui
 
 import android.provider.Settings
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsNotSelected
@@ -20,6 +22,7 @@ import app.clahome.core.MediaState
 import app.clahome.core.Page
 import app.clahome.core.QueueItem
 import app.clahome.core.Samples
+import app.clahome.media.picks.Pick
 import app.clahome.media.picks.PickList
 import app.clahome.media.picks.PickTab
 import app.clahome.ui.home.ELLIPSIS
@@ -398,6 +401,38 @@ class MusicCardTest {
         // One word too wide for the 116 px cover: a single ellipsized line, never split in two.
         val word = cover("Kaleidoscopically").fetchSemanticsNode().config[SemanticsProperties.Text].map { it.text }
         assertEquals(listOf("Kaleidoscopically", "Velvet Static"), word)
+    }
+
+    @Test
+    fun aFirstWordWiderThanTheCoverStepsTheSizeDownInsteadOfCuttingTheWord() {
+        // Real text measurement (native graphics): at 22 px semibold "Somewhere" is wider than the 116 px cover.
+        picks.lists.getValue(PickTab.UP_NEXT).value = PickList.Ready(FakeMusicPicks.LONG_TITLES)
+        show()
+        val texts = cover("Somewhere Between the Harbour Lights").fetchSemanticsNode().config[SemanticsProperties.Text].map { it.text }
+        assertEquals(listOf("Somewhere", "Between$ELLIPSIS", "Lumen Coast"), texts)
+        for (line in listOf("Somewhere", "Between$ELLIPSIS")) {
+            val layouts = mutableListOf<TextLayoutResult>()
+            compose.onNode(hasText(line), useUnmergedTree = true).fetchSemanticsNode()
+                .config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layouts)
+            val layout = layouts.single()
+            assertFalse("'$line' is drawn whole, not cut inside a word", layout.isLineEllipsized(0) || layout.hasVisualOverflow)
+        }
+    }
+
+    @Test
+    fun aRenumberedUpNextItemDrawsItsOwnArtNotThePreviousSongs() {
+        // Session apps renumber queue ids on a skip: id 21 was "Night Drive", now it is "Coastline" with other art.
+        val before = Pick("queue:21:a1", "Night Drive", "Lumen Coast", "fake://q21", Pick.Kind.QUEUE_ITEM, queueId = 21)
+        picks.lists.getValue(PickTab.UP_NEXT).value = PickList.Ready(listOf(before))
+        show()
+        compose.waitUntil(5_000) { "fake://q21" in picks.coverSizes }
+        picks.coverSizes.clear()
+        val after = Pick("queue:21:b2", "Coastline", "Harbour Kids", "fake://q22", Pick.Kind.QUEUE_ITEM, queueId = 21)
+        picks.lists.getValue(PickTab.UP_NEXT).value = PickList.Ready(listOf(after))
+        compose.waitForIdle()
+        cover("Coastline").assertExists()
+        compose.waitUntil(5_000) { "fake://q22" in picks.coverSizes }
+        assertFalse("the old art isn't asked for again", "fake://q21" in picks.coverSizes)
     }
 
     private companion object {

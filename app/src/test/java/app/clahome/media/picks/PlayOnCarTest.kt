@@ -4,12 +4,18 @@ import app.clahome.media.spotify.ApiResult
 import app.clahome.media.spotify.MatchKind
 import app.clahome.media.spotify.PlayRequest
 import app.clahome.media.spotify.SpotifyDevice
+import app.clahome.media.spotify.SpotifyLibraryApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Tapping a Recent or Playlist cover: the Web API on the unit's device, else the deep link into Spotify. */
+/** Tapping a Recent or Playlist cover: the Web API on the unit's device, else Spotify's media session, else (parked only) the deep link. */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class PlayOnCarTest {
 
     private val track = Pick("spotify:track:t1", "Ocean Static", "Tidewater", null, Pick.Kind.TRACK)
@@ -17,10 +23,23 @@ class PlayOnCarTest {
 
     private class Run(val route: PlayRoute, val links: List<String>, val sleeps: List<Long>)
 
-    private suspend fun play(api: FakeLibraryApi, account: FakeAccount = FakeAccount(), pick: Pick = track, linkWorks: Boolean = true): Run {
+    private suspend fun TestScope.play(
+        api: SpotifyLibraryApi,
+        account: FakeAccount = FakeAccount(),
+        pick: Pick = track,
+        linkWorks: Boolean = true,
+        parked: Boolean = true,
+    ): Run {
         val links = mutableListOf<String>()
         val sleeps = mutableListOf<Long>()
-        val route = PlayOnCar(api, account, deepLink = { links += it; linkWorks }, sleep = { sleeps += it }).play(pick)
+        val route = PlayOnCar(
+            api,
+            account,
+            backgroundScope,
+            deepLink = { links += it; linkWorks },
+            parked = { parked },
+            sleep = { sleeps += it; delay(it) },
+        ).play(pick)
         return Run(route, links, sleeps)
     }
 
@@ -70,18 +89,31 @@ class PlayOnCarTest {
     }
 
     @Test
-    fun noDeviceFallsBackToTheDeepLink() = runTest {
+    fun noDeviceFallsBackToTheDeepLinkWhenParked() = runTest {
         val api = FakeLibraryApi(devices = listOf(ApiResult.Ok(listOf(PicksTestData.phone))))
         val account = FakeAccount().apply { startResult = false } // Spotify already running but not in Connect
         val run = play(api, account)
         assertEquals(PlayRoute.DEEP_LINK, run.route)
+        assertEquals(listOf("spotify:track:t1"), account.backgroundPlays) // the quiet route was tried first
         assertEquals(listOf("spotify:track:t1"), run.links)
         assertTrue(api.plays.isEmpty())
     }
 
     @Test
-    fun webApiFailuresFallBackToTheDeepLink() = runTest {
-        for (failure in listOf(ApiResult.Http(404), ApiResult.Http(403), ApiResult.Http(429, 5), ApiResult.Http(502), ApiResult.Network("offline"), ApiResult.SignedOut)) {
+    fun spotifysMediaSessionIsTheFallbackAndOpensNoScreen() = runTest {
+        val api = FakeLibraryApi(playResult = ApiResult.Http(403))
+        val account = FakeAccount().apply { backgroundResult = true }
+        for (parked in listOf(true, false)) {
+            val run = play(api, account, pick = playlist, parked = parked)
+            assertEquals(PlayRoute.MEDIA_SESSION, run.route)
+            assertTrue(run.links.isEmpty())
+        }
+        assertEquals(listOf("spotify:playlist:p1", "spotify:playlist:p1"), account.backgroundPlays)
+    }
+
+    @Test
+    fun webApiFailuresFallBackToTheDeepLinkWhenParked() = runTest {
+        for (failure in listOf(ApiResult.Http(404), ApiResult.Http(403), ApiResult.Http(429, 5), ApiResult.Http(502), ApiResult.SignedOut)) {
             val api = FakeLibraryApi(playResult = failure)
             val run = play(api, pick = playlist)
             assertEquals("$failure", PlayRoute.DEEP_LINK, run.route)
@@ -93,7 +125,66 @@ class PlayOnCarTest {
     }
 
     @Test
-    fun noAccountNoScopeOrNoClientIdGoesStraightToTheDeepLink() = runTest {
+    fun movingAndOfflineNeverOpensTheDeepLink() = runTest {
+        val cases = listOf(
+            FakeLibraryApi(devices = listOf(ApiResult.Network("offline"))),
+            FakeLibraryApi(scopes = ApiResult.SignedOut),
+            FakeLibraryApi(scopes = ApiResult.Network("token store unavailable")),
+            FakeLibraryApi(playResult = ApiResult.Http(404)),
+            FakeLibraryApi(devices = listOf(ApiResult.Ok(listOf(PicksTestData.phone)))),
+        )
+        for (api in cases) {
+            val account = FakeAccount().apply { startResult = false }
+            val run = play(api, account, parked = false)
+            assertEquals(PlayRoute.DROPPED, run.route)
+            assertTrue("moving: no full-screen Spotify over the map", run.links.isEmpty())
+            assertEquals(listOf("spotify:track:t1"), account.backgroundPlays)
+        }
+        val unconfigured = play(FakeLibraryApi(), FakeAccount(isConfigured = false), parked = false)
+        assertEquals(PlayRoute.DROPPED, unconfigured.route)
+        assertTrue(unconfigured.links.isEmpty())
+    }
+
+    @Test
+    fun aDroppedConnectionAfterThePlayRequestTriesNothingElse() = runTest {
+        // The request may have reached Spotify: a second start would restart the track (or cover the map).
+        val api = FakeLibraryApi(playResult = ApiResult.Network("SocketTimeoutException"))
+        val account = FakeAccount().apply { backgroundResult = true }
+        val run = play(api, account)
+        assertEquals(PlayRoute.DROPPED, run.route)
+        assertEquals(1, api.plays.size)
+        assertTrue(account.backgroundPlays.isEmpty())
+        assertTrue(run.links.isEmpty())
+    }
+
+    @Test
+    fun aSlowWebApiIsCutOffAtTheDeadlineAndNeverOpensAScreenLate() = runTest {
+        // Weak signal: every devices() call takes 20 s (the OkHttp call timeout). Nothing may pop up later.
+        val slow = SlowApi(FakeLibraryApi(), devicesDelayMs = 20_000)
+        val start = currentTime
+        val run = play(slow, parked = true)
+        assertEquals(PlayOnCar.DEADLINE_MS, currentTime - start)
+        assertEquals(PlayRoute.DROPPED, run.route) // the quiet route had no session here, and late = no screen
+        assertTrue(run.links.isEmpty())
+        advanceTimeBy(60_000)
+        assertTrue("the cancelled attempt never plays", slow.inner.plays.isEmpty())
+
+        val quiet = FakeAccount().apply { backgroundResult = true }
+        assertEquals(PlayRoute.MEDIA_SESSION, play(SlowApi(FakeLibraryApi(), devicesDelayMs = 20_000), quiet).route)
+    }
+
+    @Test
+    fun theDeadlinePassingAfterThePlayRequestWasSentTriesNothingElse() = runTest {
+        val slow = SlowApi(FakeLibraryApi(), playDelayMs = 20_000)
+        val account = FakeAccount().apply { backgroundResult = true }
+        val run = play(slow, account)
+        assertEquals(PlayRoute.DROPPED, run.route)
+        assertTrue(account.backgroundPlays.isEmpty())
+        assertTrue(run.links.isEmpty())
+    }
+
+    @Test
+    fun noAccountNoScopeOrNoClientIdSkipsTheWebApi() = runTest {
         val signedOut = FakeLibraryApi(scopes = ApiResult.SignedOut)
         assertEquals(PlayRoute.DEEP_LINK, play(signedOut).route)
         assertEquals(0, signedOut.deviceCalls)
@@ -109,5 +200,18 @@ class PlayOnCarTest {
     fun aDeepLinkWithNoSpotifyAppIsReportedAsFailed() = runTest {
         val api = FakeLibraryApi(scopes = ApiResult.SignedOut)
         assertEquals(PlayRoute.FAILED, play(api, linkWorks = false).route)
+    }
+
+    /** [inner] with slow devices() and play() calls (virtual time). */
+    private class SlowApi(val inner: FakeLibraryApi, val devicesDelayMs: Long = 0, val playDelayMs: Long = 0) : SpotifyLibraryApi by inner {
+        override suspend fun devices(): ApiResult<List<SpotifyDevice>> {
+            delay(devicesDelayMs)
+            return inner.devices()
+        }
+
+        override suspend fun play(deviceId: String, request: PlayRequest): ApiResult<Unit> {
+            delay(playDelayMs)
+            return inner.play(deviceId, request)
+        }
     }
 }

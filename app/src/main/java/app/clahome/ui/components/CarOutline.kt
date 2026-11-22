@@ -25,7 +25,7 @@ import app.clahome.ui.theme.Tokens
  * the body, wing mirrors, a tapered nose and tail, bonnet, windscreen, roof, rear window and boot lid.
  *
  * Open panels light up in [openColor] (red by default; amber on the Home car card): the bonnet and boot lid fill,
- * and an open door swings out from its front hinge. RHD: the front RIGHT door is the driver's (REQUIREMENTS B3). [radar], when given, draws the
+ * and an open door swings out from its front hinge, as far as [doorSwing] of its length sideways. RHD: the front RIGHT door is the driver's (REQUIREMENTS B3). [radar], when given, draws the
  * parking-sensor arcs in front of and behind the car (B16); they extend outside the composable's bounds,
  * so leave about 40 px of room above and below on the Car page.
  */
@@ -37,6 +37,7 @@ fun CarOutline(
     modifier: Modifier = Modifier,
     radar: Radar? = null,
     openColor: Color = Tokens.Critical,
+    doorSwing: Float = DEFAULT_DOOR_SWING,
 ) {
     val ink = LocalInk.current
     val silver = ink.silver
@@ -144,16 +145,19 @@ fun CarOutline(
                 drawLine(faint, p(0.88f, 0.958f), p(0.73f, 0.978f), s * 1.6f, StrokeCap.Round)
                 drawPath(body, line, style = outline)
                 // Door seams on both sides; open doors swing out from their front hinge.
-                drawDoor(left = true, doorSpans[0], doorSpans[1], doors.frontLeft, w, h, s, faint, red)
-                drawDoor(left = false, doorSpans[0], doorSpans[1], doors.frontRight, w, h, s, faint, red)
-                drawDoor(left = true, doorSpans[1], doorSpans[2], doors.rearLeft, w, h, s, faint, red)
-                drawDoor(left = false, doorSpans[1], doorSpans[2], doors.rearRight, w, h, s, faint, red)
+                drawDoor(left = true, doorSpans[0], doorSpans[1], doors.frontLeft, w, h, s, faint, red, doorSwing)
+                drawDoor(left = false, doorSpans[0], doorSpans[1], doors.frontRight, w, h, s, faint, red, doorSwing)
+                drawDoor(left = true, doorSpans[1], doorSpans[2], doors.rearLeft, w, h, s, faint, red, doorSwing)
+                drawDoor(left = false, doorSpans[1], doorSpans[2], doors.rearRight, w, h, s, faint, red, doorSwing)
             }
         },
     )
 }
 
-private fun DrawScope.drawDoor(left: Boolean, top: Float, bottom: Float, open: Boolean, w: Float, h: Float, s: Float, seam: Color, red: Color) {
+/** How far an open door swings out sideways, as a fraction of its length (about 35 degrees). */
+internal const val DEFAULT_DOOR_SWING = 0.57f
+
+private fun DrawScope.drawDoor(left: Boolean, top: Float, bottom: Float, open: Boolean, w: Float, h: Float, s: Float, seam: Color, red: Color, swing: Float) {
     val edge = if (left) 0.025f * w else 0.975f * w
     val inner = if (left) 0.13f * w else 0.87f * w
     val y0 = top * h
@@ -163,7 +167,7 @@ private fun DrawScope.drawDoor(left: Boolean, top: Float, bottom: Float, open: B
         val dir = if (left) -1f else 1f
         val len = y1 - y0
         drawLine(red, Offset(edge, y0), Offset(edge, y1), s * 2f, StrokeCap.Round)
-        drawLine(red, Offset(edge, y0), Offset(edge + dir * len * 0.57f, y0 + len * 0.82f), s * 2.2f, StrokeCap.Round)
+        drawLine(red, Offset(edge, y0), Offset(edge + dir * len * swing, y0 + len * 0.82f), s * 2.2f, StrokeCap.Round)
     } else {
         drawLine(seam, Offset(edge, y0), Offset(inner, y0), s * 0.8f, StrokeCap.Round)
         drawLine(seam, Offset(edge, y1), Offset(inner, y1), s * 0.8f, StrokeCap.Round)

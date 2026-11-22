@@ -159,10 +159,24 @@ class WakeRecoveryTest {
         val screen = Screen()
         val events = Events()
         runner(this, screen, events)
-        events.state.value = StockStatus(standby = false, restored = true)
+        // The ACC state saved at the ACC off says standby; the log seed then shows the car awake again.
+        events.state.value = StockStatus(standby = false, restored = true, standbyBeforeStart = true)
         advanceTimeBy(WakeRecovery.SETTLE_MS + 100)
         runCurrent()
         assertEquals(1, screen.broughtHome)
+    }
+
+    @Test
+    fun aProcessRestartWhileAwakeWithNoStandbyBeforeItLeavesTheScreenAlone() = kotlinx.coroutines.test.runTest {
+        // A crash or the low-memory killer while the owner is on the stock radio screen: no standby this boot (or a
+        // wake our running process already handled), so the restart must not pull Home over their screen.
+        val screen = Screen()
+        val events = Events()
+        runner(this, screen, events)
+        events.state.value = StockStatus(standby = false, restored = true, standbyBeforeStart = false)
+        advanceTimeBy(WakeRecovery.RESTORE_TIMEOUT_MS + WakeRecovery.SETTLE_MS)
+        runCurrent()
+        assertEquals(0, screen.broughtHome)
     }
 
     @Test

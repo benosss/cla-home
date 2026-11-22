@@ -222,7 +222,6 @@ private fun BottomArea(m: HomeModel, media: MediaState, a: HomeActions, audioHin
                     night = m.night,
                     moving = m.moving,
                     playBadge = false,
-                    reserveTitleLines = true,
                     modifier = Modifier.fillMaxSize(),
                 )
             }

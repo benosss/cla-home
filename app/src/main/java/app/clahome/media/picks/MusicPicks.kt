@@ -6,7 +6,7 @@ import kotlinx.coroutines.flow.StateFlow
 /** The three lists under the music card's chip switcher (docs/ROUND3.md section 5). */
 enum class PickTab { UP_NEXT, RECENT, PLAYLISTS }
 
-/** One cover. [key] is stable (a spotify: uri, or "queue:<id>"); [queueId] is set only for Up next items. */
+/** One cover. [key] is stable (a spotify: uri, or "queue:<id>:<song>"); [queueId] is set only for Up next items. */
 data class Pick(
     val key: String,
     val title: String,
@@ -30,7 +30,7 @@ sealed interface PickList {
 interface MusicPicks {
     fun list(tab: PickTab): StateFlow<PickList>
 
-    /** Plays [pick] on the car at once: queue items skip to the item; tracks and playlists use the Web API on the unit's Spotify device, else a spotify: deep link. */
+    /** Plays [pick] on the car at once: queue items skip to the item; tracks and playlists use the Web API on the unit's Spotify device, else Spotify's media session on the unit, else (parked only) a spotify: deep link. */
     fun play(pick: Pick)
 
     /** Refreshes one list now (a chip was opened); rate-limited inside. */

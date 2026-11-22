@@ -8,6 +8,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -32,7 +33,17 @@ class MusicPicksImplTest {
         val store: MemoryPicksStore,
         val media: FakeMedia,
         val visible: MutableStateFlow<Boolean>,
+        val online: MutableStateFlow<Boolean>,
+        val covers: CountingCovers,
     )
+
+    class CountingCovers : CoverSource {
+        var clears = 0
+        override suspend fun cover(url: String, sizePx: Int): androidx.compose.ui.graphics.ImageBitmap? = null
+        override fun clear() {
+            clears++
+        }
+    }
 
     private fun TestScope.rig(
         api: FakeLibraryApi = FakeLibraryApi(),
@@ -43,6 +54,8 @@ class MusicPicksImplTest {
     ): Rig {
         val io = StandardTestDispatcher(testScheduler)
         val homeVisible = MutableStateFlow(visible)
+        val online = MutableStateFlow(true)
+        val covers = CountingCovers()
         val picks = MusicPicksImpl(
             scope = backgroundScope,
             io = io,
@@ -51,12 +64,13 @@ class MusicPicksImplTest {
             account = account,
             api = api,
             store = store,
-            covers = CoverSource { _, _ -> null },
-            player = PlayOnCar(api, account, deepLink = { true }, sleep = {}),
+            covers = covers,
+            player = PlayOnCar(api, account, backgroundScope, deepLink = { true }, parked = { true }, sleep = {}),
             homeVisible = homeVisible,
+            online = online,
             log = {},
         )
-        return Rig(picks, api, account, store, media, homeVisible)
+        return Rig(picks, api, account, store, media, homeVisible, online, covers)
     }
 
     private fun Rig.shows(tab: PickTab) = picks.list(tab).value
@@ -85,7 +99,7 @@ class MusicPicksImplTest {
         r.picks.start()
         runCurrent()
         assertEquals(PickList.Ready(cached, stale = true), r.shows(PickTab.RECENT))
-        assertEquals("nothing cached and nothing loadable: empty, never a spinner forever", PickList.Empty, r.shows(PickTab.PLAYLISTS))
+        assertEquals("nothing cached yet: still loading (a retry is due), never \"No playlists yet\"", PickList.Loading, r.shows(PickTab.PLAYLISTS))
         api.scopes = ApiResult.Ok(PicksTestData.ALL_SCOPES)
         r.picks.refresh(PickTab.RECENT)
         runCurrent()
@@ -254,6 +268,62 @@ class MusicPicksImplTest {
         assertEquals(PickList.NeedsSignIn, r.shows(PickTab.RECENT))
         assertEquals(PickList.NeedsSignIn, r.shows(PickTab.PLAYLISTS))
         assertTrue(r.store.lists.isEmpty())
+        assertEquals("the cover cache goes with the account", 1, r.covers.clears)
+    }
+
+    @Test
+    fun offlineAtStartWithNothingCachedKeepsLoadingAndRetriesOnItsOwn() = runTest {
+        // Just after boot: no network for the first seconds, no cache yet (first run). Home stays in front.
+        val api = FakeLibraryApi(
+            recent = listOf(ApiResult.Network("UnknownHostException"), ApiResult.Network("UnknownHostException"), ApiResult.Ok(PicksTestData.recent())),
+        )
+        val r = rig(api = api)
+        r.picks.start()
+        runCurrent()
+        assertEquals("never \"Nothing played lately\" for an account that has data", PickList.Loading, r.shows(PickTab.RECENT))
+        advanceTimeBy(5_001)
+        assertEquals(2, api.recentCalls)
+        assertEquals(PickList.Loading, r.shows(PickTab.RECENT))
+        advanceTimeBy(15_001)
+        assertEquals(3, api.recentCalls)
+        assertEquals(PickList.Ready(PicksMapping.recent(PicksTestData.recent())), r.shows(PickTab.RECENT))
+        advanceTimeBy(10 * 60_000)
+        assertEquals("loaded: the retries stop", 3, api.recentCalls)
+    }
+
+    @Test
+    fun theNetworkComingBackRefreshesAListThatHasNotLoaded() = runTest {
+        val api = FakeLibraryApi(recent = listOf(ApiResult.Network("UnknownHostException"), ApiResult.Ok(PicksTestData.recent())))
+        val r = rig(api = api)
+        r.online.value = false
+        r.picks.start()
+        runCurrent()
+        assertEquals(PickList.Loading, r.shows(PickTab.RECENT))
+        r.online.value = true
+        runCurrent()
+        assertEquals(2, api.recentCalls)
+        assertTrue(r.shows(PickTab.RECENT) is PickList.Ready)
+        val playlistCalls = api.playlistCalls
+        r.online.value = false
+        runCurrent()
+        r.online.value = true
+        runCurrent()
+        assertEquals("fresh lists wait for the minute gate", playlistCalls, api.playlistCalls)
+    }
+
+    @Test
+    fun a401KeepsTheOfflineCopyOnlyASignOutOrMissingScopeWipesIt() = runTest {
+        val api = FakeLibraryApi(recent = listOf(ApiResult.Http(401)))
+        val r = rig(api = api, store = MemoryPicksStore(mapOf(PickTab.RECENT to cached)))
+        r.picks.start()
+        runCurrent()
+        assertEquals(PickList.NeedsSignIn, r.shows(PickTab.RECENT))
+        assertEquals("a single 401 keeps the cached copy", cached, r.store.lists[PickTab.RECENT])
+        api.scopes = ApiResult.SignedOut
+        now += 60_000
+        r.picks.refresh(PickTab.RECENT)
+        runCurrent()
+        assertEquals(null, r.store.lists[PickTab.RECENT])
     }
 
     @Test
@@ -279,7 +349,7 @@ class MusicPicksImplTest {
         r.picks.start()
         runCurrent()
         val upNext = r.shows(PickTab.UP_NEXT) as PickList.Ready
-        assertEquals(listOf("queue:11", "queue:12"), upNext.items.map { it.key })
+        assertEquals(listOf(11L, 12L), upNext.items.map { it.queueId })
         assertEquals(false, upNext.stale)
 
         r.picks.play(upNext.items[1])

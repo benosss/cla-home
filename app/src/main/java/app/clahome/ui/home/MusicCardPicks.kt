@@ -4,7 +4,6 @@ import android.util.LruCache
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,6 +50,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -98,13 +98,25 @@ internal class MusicCardMemory {
 
     /** Decoded covers by "url@size": at most [COVER_MEMORY] small bitmaps (136 px: about 74 KB each). Main thread. */
     internal val covers = LruCache<String, ImageBitmap>(COVER_MEMORY)
+
+    /** Laid-out cover titles by "width|title" ([layoutTitle]), so a chip swap or a list refresh measures nothing it has seen. */
+    internal val titles = LruCache<String, TitleLayout>(TITLE_MEMORY)
+
+    /** Forgets every cover and laid-out title (signed out: the account's art and titles leave memory). */
+    fun clearCovers() {
+        covers.evictAll()
+        titles.evictAll()
+    }
 }
 
 private const val COVER_MEMORY = 16
+private const val TITLE_MEMORY = 64
 
-/** The chips the card offers: Up next only with something playing (no queue without a song). */
-internal fun tabsFor(playing: Boolean): List<PickTab> =
-    if (playing) listOf(PickTab.UP_NEXT, PickTab.RECENT, PickTab.PLAYLISTS) else listOf(PickTab.RECENT, PickTab.PLAYLISTS)
+private val TABS_PLAYING = listOf(PickTab.UP_NEXT, PickTab.RECENT, PickTab.PLAYLISTS)
+private val TABS_IDLE = listOf(PickTab.RECENT, PickTab.PLAYLISTS)
+
+/** The chips the card offers: Up next only with something playing (no queue without a song). Constant lists, so a parent's recomposition can skip the chips. */
+internal fun tabsFor(playing: Boolean): List<PickTab> = if (playing) TABS_PLAYING else TABS_IDLE
 
 /**
  * The chip on show. The owner's own pick wins for the rest of the session (it survives page changes). Until then: Up
@@ -183,8 +195,47 @@ internal const val ELLIPSIS = "…"
 
 private val WHITESPACE = Regex("\\s+")
 
-/** One line of a cover title, in px (22 px text, 1.1 line height: two lines in a 48 px box). */
-internal const val COVER_TITLE_LINE = 24
+/** A cover title laid out by [layoutTitle]: its lines and the text size (px) they are drawn at. */
+internal data class TitleLayout(val lines: List<String>, val sizePx: Int)
+
+/** Cover title sizes, largest first: 22 px (spec 5), stepped down to a 19 px floor so a long word stays whole. */
+internal val COVER_TITLE_SIZES = listOf(22, 21, 20, 19)
+
+/**
+ * A cover title in at most [maxLines] lines of [widthPx]: [width] measures one line of text at a size in px.
+ * The largest of [sizes] at which every word fits the width is used, then [wrapTitle] wraps it at word boundaries, so
+ * "Somewhere" or "Kaleidoscopically" is never cut inside the word. Only a word too wide even at the floor size is left
+ * for the text to ellipsize. Each word is measured once per size; a line's width is the sum of its words, the spaces
+ * and the ellipsis (whole-px widths rounded up, so a line that "fits" never overflows).
+ */
+internal fun layoutTitle(
+    title: String,
+    maxLines: Int,
+    widthPx: Int,
+    sizes: List<Int> = COVER_TITLE_SIZES,
+    width: (String, Int) -> Int,
+): TitleLayout {
+    val words = title.trim().split(WHITESPACE).filter { it.isNotEmpty() }
+    if (words.isEmpty() || maxLines <= 0) return TitleLayout(emptyList(), sizes.first())
+    for ((i, size) in sizes.withIndex()) {
+        val wordWidths = HashMap<String, Int>()
+        val wordWidth = { w: String -> wordWidths.getOrPut(w) { width(w, size) } }
+        if (i < sizes.lastIndex && words.any { wordWidth(it) > widthPx }) continue
+        val space = (width("x x", size) - width("xx", size)).coerceAtLeast(1)
+        val ellipsis = width(ELLIPSIS, size)
+        val fits = { piece: String ->
+            val ends = piece.endsWith(ELLIPSIS)
+            val body = if (ends) piece.removeSuffix(ELLIPSIS) else piece
+            val parts = body.split(' ')
+            parts.sumOf(wordWidth) + space * (parts.size - 1) + (if (ends) ellipsis else 0) <= widthPx
+        }
+        return TitleLayout(wrapTitle(title, maxLines, fits), size)
+    }
+    error("no sizes")
+}
+
+/** One line of a cover title, in px (22 px text, about 1.2 line height: two lines in a 52 px box, spec "about 53"). */
+internal const val COVER_TITLE_LINE = 26
 
 /** Between a cover and its title. */
 private const val COVER_TEXT_GAP = 8
@@ -219,7 +270,6 @@ internal fun PicksArea(
     night: Boolean,
     moving: Boolean,
     playBadge: Boolean,
-    reserveTitleLines: Boolean,
     modifier: Modifier = Modifier,
     coversHeight: Int? = null,
 ) {
@@ -227,6 +277,7 @@ internal fun PicksArea(
     // A chip on show is a chip opened: refresh its list (the picks rate-limit this themselves).
     LaunchedEffect(picks, shown) { picks.refresh(shown) }
     val motion = LocalMotion.current
+    val titles = rememberTitleFit(memory)
     Column(modifier) {
         PickChips(tabs, shown, onPick)
         Spacer(Modifier.height(gapToCovers.px))
@@ -239,7 +290,7 @@ internal fun PicksArea(
             modifier = area,
         ) { tab ->
             val list by remember(picks, tab) { picks.list(tab) }.collectAsStateWithLifecycle()
-            PickListContent(tab, list, picks, coverSize, columns, rows, memory, night, moving, playBadge, reserveTitleLines)
+            PickListContent(tab, list, picks, coverSize, columns, rows, memory, titles, night, moving, playBadge)
         }
     }
 }
@@ -254,10 +305,10 @@ private fun PickListContent(
     columns: Int,
     rows: Int,
     memory: MusicCardMemory,
+    titles: TitleFit,
     night: Boolean,
     moving: Boolean,
     playBadge: Boolean,
-    reserveTitleLines: Boolean,
 ) {
     val motion = LocalMotion.current
     // Loading, covers, empty and sign-in replace each other in place; a fresh copy of a ready list just redraws.
@@ -279,11 +330,15 @@ private fun PickListContent(
                 CoverGrid(columns, rows, coverSize) { index ->
                     val pick = items.getOrNull(index)
                     // Keyed by the pick, so a cover's loaded art and fade never carry over to the next list's item.
-                    if (pick != null) key(pick.key) { PickCover(pick, coverSize, picks, memory, night, playBadge, reserveTitleLines) { picks.play(pick) } }
+                    if (pick != null) key(pick.key) { PickCover(pick, coverSize, picks, memory, titles, night, playBadge) { picks.play(pick) } }
                 }
             }
             PickList.Empty -> EmptyLine(tab)
-            PickList.NeedsSignIn -> SignInPrompt(moving, picks::signIn)
+            PickList.NeedsSignIn -> {
+                // Signed out (or the token can't read this list): the account's covers leave memory too.
+                LaunchedEffect(Unit) { memory.clearCovers() }
+                SignInPrompt(moving, picks::signIn)
+            }
         }
     }
 }
@@ -324,9 +379,9 @@ private fun PickCover(
     size: Int,
     picks: MusicPicks,
     memory: MusicCardMemory,
+    titles: TitleFit,
     night: Boolean,
     playBadge: Boolean,
-    reserveTitleLines: Boolean,
     onTap: () -> Unit,
 ) {
     val shape = RoundedCornerShape(COVER_RADIUS.px)
@@ -360,7 +415,7 @@ private fun PickCover(
             if (playBadge) PlayBadge(Modifier.align(Alignment.BottomEnd).padding(10.px))
         }
         Spacer(Modifier.height(COVER_TEXT_GAP.px))
-        CoverTitle(pick.title, size, reserveTitleLines)
+        CoverTitle(pick.title, size, titles)
         BasicText(
             pick.subtitle,
             style = sub(22),
@@ -413,23 +468,44 @@ private fun rememberCover(url: String?, size: Int, picks: MusicPicks, memory: Mu
 }
 
 /**
- * A cover's title: at most 2 lines, wrapped at word boundaries ([wrapTitle]), the overflow ellipsized, never a word
- * broken in the middle. [reserve]: keep the 2-line box even for a 1-line title, so the subtitles of a row line up
- * (the playing card's single row); otherwise the subtitle sits right under the title (the idle card's grid).
+ * What the covers measure their titles with: one [TextMeasurer] for the whole area (not one per cover), the title
+ * style at each of [COVER_TITLE_SIZES], and the card's title cache ([MusicCardMemory.titles]).
  */
-@Composable
-private fun CoverTitle(title: String, widthPx: Int, reserve: Boolean) {
-    val style = text(22, FontWeight.SemiBold)
-    val measurer = rememberTextMeasurer(cacheSize = TITLE_MEASURE_CACHE)
-    val lines = remember(title, widthPx, style) {
-        wrapTitle(title, 2) { piece -> measurer.measure(piece, style, softWrap = false, maxLines = 1).size.width <= widthPx }
-    }
-    Column(Modifier.width(widthPx.px).then(if (reserve) Modifier.height((2 * COVER_TITLE_LINE).px) else Modifier)) {
-        for (line in lines) CoverLine(line, style)
+@Stable
+internal class TitleFit(private val measurer: TextMeasurer, private val styles: Map<Int, TextStyle>, private val memory: MusicCardMemory) {
+    fun style(sizePx: Int): TextStyle = styles.getValue(sizePx)
+
+    fun layout(title: String, widthPx: Int): TitleLayout {
+        val key = "$widthPx|$title"
+        memory.titles.get(key)?.let { return it }
+        return layoutTitle(title, 2, widthPx) { piece, size ->
+            measurer.measure(piece, styles.getValue(size), softWrap = false, maxLines = 1).size.width
+        }.also { memory.titles.put(key, it) }
     }
 }
 
-private const val TITLE_MEASURE_CACHE = 48
+@Composable
+private fun rememberTitleFit(memory: MusicCardMemory): TitleFit {
+    val measurer = rememberTextMeasurer(cacheSize = TITLE_MEASURE_CACHE)
+    val styles = COVER_TITLE_SIZES.associateWith { text(it, FontWeight.SemiBold) }
+    return remember(measurer, styles, memory) { TitleFit(measurer, styles, memory) }
+}
+
+/**
+ * A cover's title: at most 2 lines, wrapped at word boundaries ([layoutTitle]), a long word kept whole by a slightly
+ * smaller size, the overflow ellipsized after a whole word. The 2-line box is kept even for a 1-line title, so the
+ * subtitles of a row line up.
+ */
+@Composable
+private fun CoverTitle(title: String, widthPx: Int, titles: TitleFit) {
+    val layout = remember(title, widthPx, titles) { titles.layout(title, widthPx) }
+    val style = titles.style(layout.sizePx)
+    Column(Modifier.width(widthPx.px).height((2 * COVER_TITLE_LINE).px)) {
+        for (line in layout.lines) CoverLine(line, style)
+    }
+}
+
+private const val TITLE_MEASURE_CACHE = 16
 
 @Composable
 private fun CoverLine(line: String, style: TextStyle) {
@@ -548,18 +624,32 @@ private data class ChipSpan(val left: Float, val right: Float)
 /** The chips' 1.5 px borders, in px. */
 private const val CHIP_BORDER_PX = 1.5f
 
+/** An inactive chip's outline: white 14 %. */
+private val CHIP_IDLE_BORDER = Color(0x24FFFFFF)
+
 @Composable
 private fun Chip(label: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier) {
     val on by animateFloatAsState(if (selected) 1f else 0f, LocalMotion.current.fade(Springs.Snappy), label = "chip-on")
     val ink = LocalInk.current
-    val shape = RoundedCornerShape((CHIP_H / 2).px)
     Box(
         modifier
             .semantics(mergeDescendants = true) { this.selected = selected }
             .tap(onClick = onClick)
             .height(CHIP_H.px)
-            // The inactive outline; the sliding pill draws the active one over it.
-            .border(CHIP_BORDER_PX.px, Color(0x24FFFFFF), shape)
+            // The inactive outline, faded out on the selected chip: the sliding pill draws the active one, and a
+            // press (which scales the chip but not the pill) never shows two outlines.
+            .drawBehind {
+                val a = 1f - on
+                if (a <= 0f) return@drawBehind
+                val stroke = CHIP_BORDER_PX
+                drawRoundRect(
+                    CHIP_IDLE_BORDER.copy(alpha = CHIP_IDLE_BORDER.alpha * a),
+                    Offset(stroke / 2, stroke / 2),
+                    Size(size.width - stroke, size.height - stroke),
+                    CornerRadius(size.height / 2 - stroke / 2),
+                    style = Stroke(stroke),
+                )
+            }
             .padding(horizontal = 22.px),
         contentAlignment = Alignment.Center,
     ) {

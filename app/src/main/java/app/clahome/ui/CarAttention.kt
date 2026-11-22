@@ -60,12 +60,12 @@ internal fun carStatus(car: CarState, warnings: Collection<OverlayEvent.Warning>
     if (car.stale) return CarStatus("No signal", Attention.NONE)
     val d = car.doors
     val open = listOfNotNull(
-        "Front left door".takeIf { d.frontLeft },
-        "Driver's door".takeIf { d.frontRight },
-        "Rear left door".takeIf { d.rearLeft },
-        "Rear right door".takeIf { d.rearRight },
-        "Boot".takeIf { d.boot },
-        "Bonnet".takeIf { d.bonnet },
+        PartNames.DRIVER_DOOR.takeIf { d.frontRight },
+        PartNames.PASSENGER_DOOR.takeIf { d.frontLeft },
+        PartNames.REAR_LEFT_DOOR.takeIf { d.rearLeft },
+        PartNames.REAR_RIGHT_DOOR.takeIf { d.rearRight },
+        PartNames.BOOT.takeIf { d.boot },
+        PartNames.BONNET.takeIf { d.bonnet },
     )
     if (open.size == 1) return CarStatus("${open[0]} open", Attention.CRITICAL)
     if (open.size > 1) return CarStatus("${open.size} open", Attention.CRITICAL)
@@ -103,6 +103,19 @@ internal fun climateValue(c: Climate): String {
     return if (c.auto) "$temps Auto" else "$temps"
 }
 
+/**
+ * What the open parts are called everywhere (the Home car card, the Car page, the safety alert), right-hand drive: the
+ * driver's door is front right, the passenger's front left (REQUIREMENTS B3).
+ */
+internal object PartNames {
+    const val DRIVER_DOOR = "Driver door"
+    const val PASSENGER_DOOR = "Passenger door"
+    const val REAR_LEFT_DOOR = "Rear left door"
+    const val REAR_RIGHT_DOOR = "Rear right door"
+    const val BOOT = "Boot"
+    const val BONNET = "Bonnet"
+}
+
 /** One status line on the Car page: what is open or needs attention. */
 @Immutable
 internal data class StatusLine(val text: String, val attention: Attention)
@@ -113,12 +126,12 @@ internal fun statusLines(car: CarState, warnings: Collection<OverlayEvent.Warnin
     if (car.stale) return listOf(StatusLine("No signal from the car", Attention.NONE), StatusLine("Showing the last values", Attention.NONE))
     val d = car.doors
     val critical = buildList {
-        if (d.frontRight) add(StatusLine("Driver's door open", Attention.CRITICAL))
-        if (d.frontLeft) add(StatusLine("Front left door open", Attention.CRITICAL))
-        if (d.rearLeft) add(StatusLine("Rear left door open", Attention.CRITICAL))
-        if (d.rearRight) add(StatusLine("Rear right door open", Attention.CRITICAL))
-        if (d.boot) add(StatusLine("Boot open", Attention.CRITICAL))
-        if (d.bonnet) add(StatusLine("Bonnet open", Attention.CRITICAL))
+        if (d.frontRight) add(StatusLine("${PartNames.DRIVER_DOOR} open", Attention.CRITICAL))
+        if (d.frontLeft) add(StatusLine("${PartNames.PASSENGER_DOOR} open", Attention.CRITICAL))
+        if (d.rearLeft) add(StatusLine("${PartNames.REAR_LEFT_DOOR} open", Attention.CRITICAL))
+        if (d.rearRight) add(StatusLine("${PartNames.REAR_RIGHT_DOOR} open", Attention.CRITICAL))
+        if (d.boot) add(StatusLine("${PartNames.BOOT} open", Attention.CRITICAL))
+        if (d.bonnet) add(StatusLine("${PartNames.BONNET} open", Attention.CRITICAL))
     }
     val amber = buildList {
         if (car.seatbeltWarning) add(StatusLine("Seatbelt not fastened", Attention.WARNING))

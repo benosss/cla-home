@@ -154,7 +154,7 @@ class UiRulesTest {
     fun carStatusPill() {
         assertEquals(CarStatus("No data", Attention.NONE), carStatus(CarState()))
         assertEquals(CarStatus("All closed", Attention.OK), carStatus(Samples.carParked))
-        assertEquals(CarStatus("Driver's door open", Attention.CRITICAL), carStatus(Samples.carParked.copy(doors = Doors(frontRight = true))))
+        assertEquals(CarStatus("Driver door open", Attention.CRITICAL), carStatus(Samples.carParked.copy(doors = Doors(frontRight = true))))
         assertEquals("2 open", carStatus(Samples.carParked.copy(doors = Doors(boot = true, rearLeft = true))).text)
         assertEquals(CarStatus("Low tyre", Attention.WARNING), carStatus(Samples.carParked.copy(tpmsSupported = true, tpms = Tpms(250, 250, 180, 250))))
         // The fixed 260 placeholder (TPMS unsupported, B4) never reads as low.

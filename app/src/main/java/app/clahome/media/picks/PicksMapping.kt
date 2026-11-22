@@ -1,5 +1,6 @@
 package app.clahome.media.picks
 
+import androidx.compose.ui.graphics.ImageBitmap
 import app.clahome.core.QueueItem
 import app.clahome.media.spotify.PlayHistoryItem
 import app.clahome.media.spotify.PlaylistsResponse
@@ -14,8 +15,10 @@ import java.time.format.DateTimeParseException
  * - Recent: newest first, one cover per track (the newest play wins), only tracks the car can play (spotify:track:
  *   uris; local files are skipped), at most [KEEP].
  * - Playlists: in Spotify's order (the owner's library order), subtitle "N songs", at most [KEEP].
- * - Up next: the session queue after the current song, keyed "queue:<id>"; its art (a bitmap the app shared, not a
- *   URL) is served by [MusicPicks.cover] for the "queueart:<id>" pseudo URL.
+ * - Up next: the session queue after the current song, keyed "queue:<id>:<song>"; its art (a bitmap the app shared,
+ *   not a URL) is served by [MusicPicks.cover] for the "queueart:<id>:<bitmap>" pseudo URL. Session apps renumber
+ *   queue ids on track and queue changes, so both strings carry the song's identity too: a reused id with another
+ *   song is a new cover cell and a new cached image, never the previous song's art.
  */
 internal object PicksMapping {
     /** Covers kept per list (the card shows 4, or 6 when nothing plays; the rest is headroom). */
@@ -83,18 +86,28 @@ internal object PicksMapping {
         .distinctBy { it.id }
         .map { item ->
             Pick(
-                key = QUEUE_KEY_PREFIX + item.id,
+                key = QUEUE_KEY_PREFIX + item.id + ":" + songHash(item),
                 title = item.title,
                 subtitle = item.artist.orEmpty(),
-                artUrl = if (item.art != null) QUEUE_ART_SCHEME + item.id else null,
+                artUrl = item.art?.let { QUEUE_ART_SCHEME + item.id + ":" + System.identityHashCode(it) },
                 kind = Pick.Kind.QUEUE_ITEM,
                 queueId = item.id,
             )
         }
 
-    /** The queue id in a "queueart:<id>" pseudo URL, or null. */
+    /** The queue id in a "queueart:<id>:<bitmap>" pseudo URL, or null. */
     fun queueArtId(url: String): Long? =
-        if (url.startsWith(QUEUE_ART_SCHEME)) url.substring(QUEUE_ART_SCHEME.length).toLongOrNull() else null
+        if (url.startsWith(QUEUE_ART_SCHEME)) url.substring(QUEUE_ART_SCHEME.length).substringBefore(':').toLongOrNull() else null
+
+    /** The art in the live [queue] that a "queueart:" [url] names: same id and the same bitmap, else null. */
+    fun queueArt(queue: List<QueueItem>, url: String): ImageBitmap? {
+        val id = queueArtId(url) ?: return null
+        val art = queue.firstOrNull { it.id == id }?.art ?: return null
+        return art.takeIf { url == QUEUE_ART_SCHEME + id + ":" + System.identityHashCode(it) }
+    }
+
+    private fun songHash(item: QueueItem): String =
+        Integer.toHexString((item.title + '\u0000' + item.artist.orEmpty()).hashCode())
 
     /**
      * The smallest HTTPS image at least [targetPx] wide, else the largest; the first one when Spotify gives no sizes

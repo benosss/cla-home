@@ -115,6 +115,13 @@ data class StockStatus(
      * HOME at once, so a fresh process is often a process in standby.
      */
     val restored: Boolean = false,
+    /**
+     * The ACC state saved earlier in this boot, read when this process started, was standby: the stock launcher
+     * force-stopped us at an ACC off and no wake has reached a running process of ours since. The standby recovery's
+     * process-start check needs this evidence, so a crash or restart while the car is simply awake never counts as a
+     * wake.
+     */
+    val standbyBeforeStart: Boolean = false,
 )
 
 /**

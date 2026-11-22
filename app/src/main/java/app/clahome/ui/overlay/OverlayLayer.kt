@@ -1,5 +1,6 @@
 package app.clahome.ui.overlay
 
+import app.clahome.ui.PartNames
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterExitState
@@ -478,12 +479,12 @@ internal fun CallAction(label: String, color: Color, icon: ImageVector, modifier
 internal fun issueText(issues: List<SafetyIssue>): String {
     val names = issues.map {
         when (it) {
-            SafetyIssue.DOOR_FRONT_LEFT -> "Front left door open"
-            SafetyIssue.DOOR_FRONT_RIGHT -> "Driver's door open"
-            SafetyIssue.DOOR_REAR_LEFT -> "Rear left door open"
-            SafetyIssue.DOOR_REAR_RIGHT -> "Rear right door open"
-            SafetyIssue.BOOT -> "Boot open"
-            SafetyIssue.BONNET -> "Bonnet open"
+            SafetyIssue.DOOR_FRONT_LEFT -> "${PartNames.PASSENGER_DOOR} open"
+            SafetyIssue.DOOR_FRONT_RIGHT -> "${PartNames.DRIVER_DOOR} open"
+            SafetyIssue.DOOR_REAR_LEFT -> "${PartNames.REAR_LEFT_DOOR} open"
+            SafetyIssue.DOOR_REAR_RIGHT -> "${PartNames.REAR_RIGHT_DOOR} open"
+            SafetyIssue.BOOT -> "${PartNames.BOOT} open"
+            SafetyIssue.BONNET -> "${PartNames.BONNET} open"
             SafetyIssue.SEATBELT -> "Seatbelt not fastened"
             SafetyIssue.HANDBRAKE -> "Handbrake on"
         }

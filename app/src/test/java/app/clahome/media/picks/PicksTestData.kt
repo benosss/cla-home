@@ -166,6 +166,15 @@ internal class FakeAccount(signedIn: Boolean = true, override val isConfigured: 
     override fun remember(match: DeviceMatch) {
         remembered += match
     }
+
+    /** Uris handed to Spotify's media session; [backgroundResult] false = no session to take them. */
+    val backgroundPlays = mutableListOf<String>()
+    var backgroundResult = false
+
+    override suspend fun playInBackground(uri: String): Boolean {
+        backgroundPlays += uri
+        return backgroundResult
+    }
 }
 
 internal class MemoryPicksStore(var lists: Map<PickTab, List<Pick>> = emptyMap()) : PicksStore {

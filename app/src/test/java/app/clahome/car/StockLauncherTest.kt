@@ -102,6 +102,11 @@ class StockLauncherTest {
         override fun savePrimedPid(pid: Int) {
             savedPid = pid
         }
+        var savedRequest: Long? = null
+        override fun loadStockRequest(): Long? = savedRequest
+        override fun saveStockRequest(atMs: Long) {
+            savedRequest = atMs
+        }
     }
 
     /** Background work (the command worker) only runs on explicit time advances. */
@@ -154,6 +159,21 @@ class StockLauncherTest {
         h.stock.ensureRunning()
         settle()
         assertEquals(null, h.stock.stockServiceProblem.value)
+    }
+
+    @Test
+    fun theOwnersStockScreenRequestSurvivesAProcessRestart() = runTest {
+        val h = Harness(this)
+        assertEquals(null, h.stock.lastStockScreenRequestAtMs)
+        advanceTimeBy(5_000)
+        h.stock.openOriginalScreen()
+        val askedAt = testScheduler.currentTime
+        assertEquals(askedAt, h.stock.lastStockScreenRequestAtMs)
+        settle()
+        assertEquals("saved for this boot", askedAt, h.actions.savedRequest)
+        // A crash or the low-memory killer: a new process of the same boot still knows (the standby recovery reads it).
+        val restarted = StockLauncherImpl(backgroundScope, h.clock, { h.health }, { h.pid }, h.actions)
+        assertEquals(askedAt, restarted.lastStockScreenRequestAtMs)
     }
 
     @Test

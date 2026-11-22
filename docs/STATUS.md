@@ -96,7 +96,7 @@ The main changes; `docs/REVIEW.md` lists every finding.
 | Waze panel | Every embedded start is verified against the activity stacks (Waze on the main display fails over); expand no longer releases the panel first; Waze is sent back into the panel when it isn't there (back from full screen, crash); rounded corners; strategy picked after the first frame. |
 | Overlays | Safety banner and volume pill over Waze/CarPlay full screen (system overlay window). An answered call is a compact, non-modal banner. On Home the knob drives the ringing call card, focus starting on Answer. Volume pill below the expand button. |
 | Lockouts (A12) | Apps opened while parked give way to Home once moving; the Settings rows that open the stock settings, the Waze strategy, the SIM allowance and "Open phone" lock while moving; the moving cap always keeps Settings. |
-| Glow (A3) | 39 % cap (owner decision); the glow uses its own colours at a visible brightness, and the music card has an opaque base so text stays on a dark tint. |
+| Glow (A3) | 42 % parked rising to a 55 % cap at 126 km/h, night 0.75 × day (owner pick 2026-11-22); the glow uses its own colours at a visible brightness, and the music card has an opaque base so text stays on a dark tint. |
 | UI polish | UK exits never draw as a right turn; the next-turn chip goes back to the map; seek strip 80 px with drag; filled heart; labelled phone call buttons; knob ring 4 px, cleared on touch and after 8 s; the Waze tile keeps its label; climate-off set points grey; obstacle line colour; Send-to-CLA setup steps on screen. |
 | Car data honesty | Fuel never comes from this CAN box: the Home card shows the average speed instead, and the goldens use real-car-shaped data. A6/B6/E3 are PARTIAL (hardware). |
 | Deploy | `install.sh`: aapt2 mandatory, every permission the device marks privileged must be whitelisted, pushes verified before the reboot, a non-Wi-Fi recovery path confirmed. `bootanim-off.sh` installs its own init file instead of editing `build.prop`. `ManifestPolicyTest` checks the merged manifests. The release build enforces a 4 MiB APK budget. |
@@ -193,7 +193,7 @@ Resolved by the owner on 2026-11-21:
    (`docs/SEND-TO-CAR.md` section 1, `docs/SECURITY.md`).
 
 Also resolved and applied on 2026-11-21: CarPlay may open while moving (A12/B12); the volume pill may overlap the
-map's right edge (B8/G3); the glow cap is 39 % (A3).
+map's right edge (B8/G3); the glow runs 42-55 % (A3).
 
 ## Owner setup on the unit (DEVICE-STAGE)
 

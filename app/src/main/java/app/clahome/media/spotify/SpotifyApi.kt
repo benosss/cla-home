@@ -144,10 +144,13 @@ class OkHttpSpotifyApi(
         var result = call(request, current.accessToken, parse)
         if (result is ApiResult.Http && result.code == 401) {
             // Token revoked or expired early: one refresh, one retry.
-            when (val r = refresh(current)) {
-                is ApiResult.Ok -> result = call(request, r.value.accessToken, parse)
+            // A refresh that can't complete (no connection, the token server's own error) says nothing about the
+            // account: report that, not the 401, so callers keep their cached data and retry instead of signing out.
+            result = when (val r = refresh(current)) {
+                is ApiResult.Ok -> call(request, r.value.accessToken, parse)
                 ApiResult.SignedOut -> return@withContext ApiResult.SignedOut
-                else -> Unit // keep the 401
+                is ApiResult.Network -> ApiResult.Network(r.reason)
+                is ApiResult.Http -> ApiResult.Network("token refresh HTTP ${r.code}")
             }
         }
         result

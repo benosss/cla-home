@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import app.clahome.ui.motion.SoftwareLayers
 import app.clahome.core.CarState
 import app.clahome.core.Climate
 import app.clahome.core.Doors
@@ -23,6 +24,7 @@ import app.clahome.core.QuickToggleKind
 import app.clahome.core.QuickToggleState
 import app.clahome.core.Samples
 import app.clahome.ui.Attention
+import app.clahome.ui.CarStatus
 import app.clahome.ui.FakeServices
 import app.clahome.ui.UiModule
 import app.clahome.ui.theme.LocalAnimate
@@ -92,7 +94,7 @@ class CarCardTest {
 
     @Test
     fun everythingClosedIsTheNormalFace() {
-        assertEquals(CarCardView.Normal, carCardView(parked))
+        assertEquals(CarCardView.Normal(CarStatus("All closed", Attention.OK)), carCardView(parked))
     }
 
     @Test
@@ -144,13 +146,84 @@ class CarCardTest {
         assertEquals("Front left", open(CarPart.BOOT, CarPart.PASSENGER_DOOR).location)
         assertNull(open(CarPart.BOOT, CarPart.BONNET).location)
         assertNull(open(CarPart.DRIVER_DOOR, CarPart.PASSENGER_DOOR, CarPart.REAR_LEFT_DOOR).location)
+        // "Boot and 2 doors" takes two lines: no places under it, so the column fits the card.
+        assertNull(open(CarPart.BOOT, CarPart.DRIVER_DOOR, CarPart.REAR_LEFT_DOOR).location)
+        assertEquals("Front right", open(CarPart.BONNET, CarPart.DRIVER_DOOR).location)
+    }
+
+    @Test
+    fun eachFaceCarriesWhatItDraws() {
+        // The swap's outgoing face keeps drawing its own state, never the incoming one's.
+        val face = open(CarPart.DRIVER_DOOR)
+        assertEquals(Doors(frontRight = true), face.doors)
+        val status = CarStatus("Low tyre", Attention.WARNING)
+        assertEquals(CarCardView.Normal(status), carCardView(parked, status))
+    }
+
+    @Test
+    fun midSwapNeitherFaceDrawsTheOtherOnesState(): Unit = SoftwareLayers.during {
+        // Animations on, the clock frozen part-way through the swap (docs/MOTION.md: never a blink, never a flash).
+        fake.navigator.navigate(Page.HOME)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            rootView = LocalView.current
+            CompositionLocalProvider(LocalAnimate provides true, LocalWallClock provides { WALL_MS }) { UiModule.Root(fake) }
+        }
+        compose.mainClock.advanceTimeBy(2_000)
+        compose.onNodeWithText("All closed").assertExists()
+
+        // Opening: the fading normal face still says "All closed" (green), never carStatus's red "Driver door open".
+        compose.runOnIdle { fake.withCar(parked.copy(doors = Doors(frontRight = true))) }
+        compose.mainClock.advanceTimeByFrame()
+        compose.mainClock.advanceTimeBy(48)
+        compose.onAllNodesWithText("Driver door open").assertCountEquals(0)
+        assertFalse("no red on the car card mid-swap", carCardHasRed())
+
+        compose.mainClock.advanceTimeBy(2_000)
+        compose.onNodeWithText("Driver door").assertExists()
+
+        // Closing: the fading open face keeps its amber door while it still says "Driver door".
+        compose.runOnIdle { fake.withCar(parked) }
+        compose.mainClock.advanceTimeByFrame()
+        compose.mainClock.advanceTimeBy(48)
+        if (compose.onAllNodesWithText("Driver door").fetchSemanticsNodes().isNotEmpty()) {
+            assertTrue("the outgoing open face still draws its open door in amber", carCardHasAmber())
+        }
+        compose.mainClock.advanceTimeBy(2_000)
+        compose.onNodeWithText("All closed").assertExists()
+    }
+
+    /** The car card's area (left column, under the clock card). */
+    private fun carCardPixels(): IntArray {
+        // Drawn in software from the window (the paused clock never gives captureToImage a real frame); the test runs
+        // inside SoftwareLayers.during so the animated layers can be drawn that way.
+        val v = rootView!!.rootView
+        val bmp = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
+        compose.runOnIdle { v.draw(Canvas(bmp)) }
+        // Inset past the rounded corners, where the room's glow shows through.
+        val x0 = 24 + 30
+        val y0 = 24 + 288 + 24 + 30
+        val w = 400 - 60
+        val h = 360 - 60
+        return IntArray(w * h).also { bmp.getPixels(it, 0, w, x0, y0, w, h) }
+    }
+
+    private fun carCardHasRed(): Boolean = carCardPixels().any { c ->
+        AndroidColor.red(c) > 170 && AndroidColor.green(c) < 110 && AndroidColor.blue(c) < 110
+    }
+
+    private fun carCardHasAmber(): Boolean = carCardPixels().any { c ->
+        val r = AndroidColor.red(c)
+        val g = AndroidColor.green(c)
+        val b = AndroidColor.blue(c)
+        r > 90 && r - b > 70 && g - b > 30 && r > g
     }
 
     @Test
     fun theOpenFaceNeedsLiveData() {
         // Before the first frame, or once stale (E6), the doors may have changed: the normal face says why.
-        assertEquals(CarCardView.Normal, carCardView(CarState(doors = Doors(frontRight = true))))
-        assertEquals(CarCardView.Normal, carCardView(parked.copy(doors = Doors(frontRight = true), stale = true)))
+        assertTrue(carCardView(CarState(doors = Doors(frontRight = true))) is CarCardView.Normal)
+        assertTrue(carCardView(parked.copy(doors = Doors(frontRight = true), stale = true)) is CarCardView.Normal)
     }
 
     @Test

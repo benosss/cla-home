@@ -24,10 +24,14 @@ import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Where covers come from (the [CoverLoader] in production, a fake in tests). */
 internal fun interface CoverSource {
     suspend fun cover(url: String, sizePx: Int): ImageBitmap?
+
+    /** Forgets every cover, decoded and on disk (signed out). Blocking file work: call off the main thread. */
+    fun clear() = Unit
 }
 
 /**
@@ -56,13 +60,19 @@ internal class CoverLoader(
     private val inFlight = ConcurrentHashMap<String, Deferred<ImageBitmap?>>()
     private val permits = Semaphore(PARALLEL)
 
+    /** Bumped by [clear]: a load that started before it keeps nothing (no memory entry, no file). */
+    private val epoch = AtomicInteger(0)
+
     override suspend fun cover(url: String, sizePx: Int): ImageBitmap? {
         if (sizePx <= 0 || !allowed(url)) return null
         val key = "$sizePx|$url"
         memory.get(key)?.let { return it }
         // The load runs in [scope], not the caller's: a cover scrolled away mid-download still lands in the caches.
+        val started = epoch.get()
         val load = scope.async(io, start = CoroutineStart.LAZY) {
-            permits.withPermit { memory.get(key) ?: load(url, sizePx)?.also { memory.put(key, it) } }
+            permits.withPermit {
+                memory.get(key) ?: load(url, sizePx, started)?.also { if (epoch.get() == started) memory.put(key, it) }
+            }
         }
         val shared = inFlight.putIfAbsent(key, load) ?: load.also {
             it.invokeOnCompletion { inFlight.remove(key, load) }
@@ -77,9 +87,23 @@ internal class CoverLoader(
         return parsed.isHttps || !requireHttps
     }
 
-    private fun load(url: String, sizePx: Int): ImageBitmap? = try {
+    /**
+     * Signed out: the decoded covers and the cache directory go (the owner's playlist and album art, custom playlist
+     * images included, are the last trace of the account on the unit). Loads still running keep nothing.
+     */
+    override fun clear() {
+        epoch.incrementAndGet()
+        memory.evictAll()
+        try {
+            dir().deleteRecursively()
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Cover cache not cleared: ${e.javaClass.simpleName}")
+        }
+    }
+
+    private fun load(url: String, sizePx: Int, started: Int): ImageBitmap? = try {
         val file = File(dir(), fileName(url))
-        val bytes = readCached(file) ?: download(url)?.also { write(file, it) } ?: return null
+        val bytes = readCached(file) ?: download(url)?.also { if (epoch.get() == started) write(file, it) } ?: return null
         val bitmap = decode(bytes, sizePx)
         if (bitmap == null) file.delete() // A corrupt download must not stick.
         bitmap?.asImageBitmap()?.also { it.prepareToDraw() }

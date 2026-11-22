@@ -115,13 +115,29 @@ class PicksMappingTest {
                 QueueItem("Coastline", null, id = 9),
             ),
         )
-        assertEquals(listOf("queue:7", "queue:9"), picks.map { it.key })
+        assertTrue(picks[0].key.startsWith("queue:7:") && picks[1].key.startsWith("queue:9:"))
         assertEquals(listOf(7L, 9L), picks.map { it.queueId })
-        assertEquals("queueart:7", picks[0].artUrl)
+        assertTrue(picks[0].artUrl!!.startsWith("queueart:7:"))
         assertNull(picks[1].artUrl)
         assertEquals("", picks[1].subtitle)
         assertTrue(picks.all { it.kind == Pick.Kind.QUEUE_ITEM })
-        assertEquals(7L, PicksMapping.queueArtId("queueart:7"))
+        assertEquals(7L, PicksMapping.queueArtId(picks[0].artUrl!!))
         assertNull(PicksMapping.queueArtId("https://i.example.test/x"))
+    }
+
+    @Test
+    fun aRenumberedQueueIdWithAnotherSongIsANewCoverWithItsOwnArt() {
+        // Session apps renumber queue ids on a skip: id 1 was "Night Drive", now it is "Coastline" with other art.
+        val oldArt = androidx.compose.ui.graphics.ImageBitmap(1, 1)
+        val newArt = androidx.compose.ui.graphics.ImageBitmap(1, 1)
+        val before = PicksMapping.upNext(listOf(QueueItem("Night Drive", "Tidewater", art = oldArt, id = 1))).single()
+        val afterQueue = listOf(QueueItem("Coastline", "Quiet Pier", art = newArt, id = 1))
+        val after = PicksMapping.upNext(afterQueue).single()
+        assertTrue("a new cell, not the old composition", before.key != after.key)
+        assertTrue("a new cache entry, not the old bitmap", before.artUrl != after.artUrl)
+        assertTrue(PicksMapping.queueArt(afterQueue, after.artUrl!!) === newArt)
+        assertNull("the old url never serves the new song's art under the old song's key", PicksMapping.queueArt(afterQueue, before.artUrl!!))
+        // The same song keeps its key and url while the queue is re-read.
+        assertEquals(after, PicksMapping.upNext(afterQueue).single())
     }
 }

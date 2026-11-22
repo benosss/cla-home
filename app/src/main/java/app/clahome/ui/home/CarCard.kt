@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -48,7 +49,9 @@ import app.clahome.core.QuickToggles
 import app.clahome.ui.Attention
 import app.clahome.ui.CarStatus
 import app.clahome.ui.Format
+import app.clahome.ui.PartNames
 import app.clahome.ui.STALE_ALPHA
+import app.clahome.ui.carStatus
 import app.clahome.ui.components.CarOutline
 import app.clahome.ui.components.LocalQuickControls
 import app.clahome.ui.components.MobileData
@@ -76,12 +79,12 @@ import app.clahome.ui.theme.text
 
 /** Something on the car that can be open. Right-hand drive: the DRIVER's door is front right (REQUIREMENTS B3). */
 internal enum class CarPart(val title: String, val location: String, val isDoor: Boolean) {
-    DRIVER_DOOR("Driver door", "Front right", true),
-    PASSENGER_DOOR("Passenger door", "Front left", true),
+    DRIVER_DOOR(PartNames.DRIVER_DOOR, "Front right", true),
+    PASSENGER_DOOR(PartNames.PASSENGER_DOOR, "Front left", true),
     REAR_LEFT_DOOR("Rear door", "Rear left", true),
     REAR_RIGHT_DOOR("Rear door", "Rear right", true),
-    BOOT("Boot", "Rear", false),
-    BONNET("Bonnet", "Front", false),
+    BOOT(PartNames.BOOT, "Rear", false),
+    BONNET(PartNames.BONNET, "Front", false),
 }
 
 /** The open parts, in [CarPart] order (the driver's door first). */
@@ -94,17 +97,20 @@ internal fun openParts(d: Doors): List<CarPart> = buildList {
     if (d.bonnet) add(CarPart.BONNET)
 }
 
-/** Which of its two faces the car card shows. */
+/**
+ * Which of its two faces the car card shows, with everything that face draws: during the swap the outgoing face keeps
+ * drawing its own state (never the incoming one's red badge, or a car whose door has already shut).
+ */
 @Immutable
 internal sealed interface CarCardView {
-    /** Everything closed, or nothing live to go on: the badge, the climate and the toggles. */
-    data object Normal : CarCardView
+    /** Everything closed, or nothing live to go on: the [status] badge, the climate and the toggles. */
+    data class Normal(val status: CarStatus) : CarCardView
 
     /**
-     * Something is open: the outline with [parts] in amber. The right column reads [title] / "open" / [location]
-     * ([location] null: the drawing says it better than a list would).
+     * Something is open: the outline with [doors] ([parts]) in amber. The right column reads [title] / "open" /
+     * [location] ([location] null: the drawing says it better than a list would).
      */
-    data class Open(val parts: List<CarPart>, val title: String, val location: String?) : CarCardView {
+    data class Open(val parts: List<CarPart>, val title: String, val location: String?, val doors: Doors) : CarCardView {
         /** The sentence, for accessibility and tests: "Driver door open", "2 doors open". */
         val text: String get() = "$title open"
     }
@@ -114,10 +120,10 @@ internal sealed interface CarCardView {
  * The card's face for [car]. It shows the open car only on live data: before the first frame, or once the data has
  * gone stale (E6, the doors may have changed since), it stays on the normal face, whose badge says so.
  */
-internal fun carCardView(car: CarState): CarCardView {
-    if (!car.hasData || car.stale) return CarCardView.Normal
+internal fun carCardView(car: CarState, status: CarStatus = carStatus(car)): CarCardView {
+    if (!car.hasData || car.stale) return CarCardView.Normal(status)
     val parts = openParts(car.doors)
-    return if (parts.isEmpty()) CarCardView.Normal else CarCardView.Open(parts, openTitle(parts), openLocation(parts))
+    return if (parts.isEmpty()) CarCardView.Normal(status) else CarCardView.Open(parts, openTitle(parts), openLocation(parts), car.doors)
 }
 
 /**
@@ -135,12 +141,18 @@ internal fun openTitle(parts: List<CarPart>): String {
 
 /**
  * Where: one part's place ("Front right"); with several, the open doors' places one per line when there are at most
- * two of them ("Front right" / "Rear left"), else nothing (the drawing shows them all).
+ * two of them ("Front right" / "Rear left"), else nothing (the drawing shows them all). Two doors with a lid ("Boot
+ * and 2 doors", a title on two lines) show no places either, so the column fits the card.
  */
 internal fun openLocation(parts: List<CarPart>): String? {
     if (parts.size == 1) return parts[0].location
     val doors = parts.filter { it.isDoor }
-    return if (doors.size in 1..2) doors.joinToString("\n") { it.location } else null
+    val lids = parts.size - doors.size
+    return when {
+        doors.size == 1 -> doors[0].location
+        doors.size == 2 && lids == 0 -> doors.joinToString("\n") { it.location }
+        else -> null
+    }
 }
 
 /** The climate corner: the mode over the driver's (right, RHD) set point, or "Off" (B7); "—" before any report. */
@@ -195,11 +207,16 @@ internal object CarCardSpec {
     const val TOGGLE_LABEL = 22
     const val TOGGLE_BORDER = 2
 
-    /** The car from above on the open face: about 290 tall with room on both sides for a door swung open. */
+    /**
+     * The car from above on the open face: about 290 tall with room on both sides for a door swung open. The doors
+     * swing out a little less than on the Car page ([DOOR_SWING]), so an open door keeps 12 px or more from the card's
+     * amber border on the left and from the text column on the right.
+     */
     const val OUTLINE_W = 132
     const val OUTLINE_H = 276
     const val OUTLINE_X = 10
-    const val ALERT_ICON = 34
+    const val DOOR_SWING = 0.45f
+    const val ALERT_ICON = 30
     const val OPEN_TEXT = 26
     const val LOCATION_TEXT = 22
 
@@ -223,13 +240,13 @@ internal object CarCardSpec {
 internal fun CarCard(car: CarState, status: CarStatus, modifier: Modifier = Modifier) {
     val s = CarCardSpec
     val motion = LocalMotion.current
-    val view = carCardView(car)
+    val view = carCardView(car, status)
     // Open parts and kept warnings both warm the card (A6: it turns amber when something needs attention).
     val warm = view is CarCardView.Open || status.attention == Attention.WARNING || status.attention == Attention.CRITICAL
     val attention = animateFloatAsState(if (warm) 1f else 0f, motion.statusColorSpec(), label = "car-card-warm")
     // Stale values (E6) stay readable but dimmed, crossing over 300 ms; read in layers, so the fade never recomposes.
     val live = rememberStaleAlpha(car.stale)
-    Box(modifier.carCardSurface(attention).padding(horizontal = s.PAD_H.px, vertical = s.PAD_V.px)) {
+    Box(modifier.testTag(CAR_CARD_TAG).carCardSurface(attention).padding(horizontal = s.PAD_H.px, vertical = s.PAD_V.px)) {
         AnimatedContent(
             targetState = view,
             contentKey = { it is CarCardView.Open },
@@ -237,9 +254,10 @@ internal fun CarCard(car: CarState, status: CarStatus, modifier: Modifier = Modi
             label = "car-card-face",
             modifier = Modifier.fillMaxSize(),
         ) { face ->
+            // Each face draws only its own state (see CarCardView), never the latest one from outside.
             when (face) {
-                CarCardView.Normal -> NormalFace(status, live)
-                is CarCardView.Open -> OpenFace(car.doors, face, live)
+                is CarCardView.Normal -> NormalFace(face.status, live)
+                is CarCardView.Open -> OpenFace(face, live)
             }
         }
         val climate = climateReadout(car.climate)
@@ -256,6 +274,9 @@ internal fun CarCard(car: CarState, status: CarStatus, modifier: Modifier = Modi
         }
     }
 }
+
+/** The car card's test tag (its close-up goldens). */
+internal const val CAR_CARD_TAG = "car-card"
 
 /** The card's fill and border: the plain card at [warm] 0, the warm amber face at 1 (2 px amber border). */
 private fun Modifier.carCardSurface(warm: State<Float>): Modifier = drawBehind {
@@ -376,7 +397,7 @@ private fun ToggleItem(s: QuickToggleState, icon: ImageVector, onClick: () -> Un
  * alert icon, what is open, and where.
  */
 @Composable
-private fun OpenFace(doors: Doors, face: CarCardView.Open, live: State<Float>) {
+private fun OpenFace(face: CarCardView.Open, live: State<Float>) {
     val s = CarCardSpec
     Box(
         Modifier
@@ -385,16 +406,19 @@ private fun OpenFace(doors: Doors, face: CarCardView.Open, live: State<Float>) {
             .semantics(mergeDescendants = true) { contentDescription = face.text + (face.location?.let { ", " + it.replace('\n', ' ') } ?: "") },
     ) {
         CarOutline(
-            doors,
+            face.doors,
             s.OUTLINE_W.px,
             s.OUTLINE_H.px,
             Modifier.align(Alignment.CenterStart).offset(x = s.OUTLINE_X.px),
             openColor = Tokens.Warning,
+            doorSwing = s.DOOR_SWING,
         )
+        // Under the climate corner: the column's tallest case (a 2-line title, "open" and 2 places) fits the 192 px
+        // between the top row and the card's padding.
         Column(
             Modifier
                 .align(Alignment.TopStart)
-                .padding(start = s.OPEN_COLUMN_X.px, top = (s.TOP_ROW_H + 8).px)
+                .padding(start = s.OPEN_COLUMN_X.px, top = s.TOP_ROW_H.px)
                 .fillMaxWidth(),
         ) {
             Icon(Icons.Alert, s.ALERT_ICON, Tokens.Warning)

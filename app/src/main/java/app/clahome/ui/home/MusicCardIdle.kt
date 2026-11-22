@@ -50,10 +50,11 @@ private const val IDLE_COLUMNS = 3
 private const val IDLE_ROWS = 2
 
 /**
- * Bottom padding of the idle card. 4 px under the spec's 28, so two rows of covers keep their full two-line titles:
- * header 80 + 14 + chips 60 + 16 + 2 x 218 + 12 = 618 px of the 672 - 28 - 24 = 620 inside.
+ * Bottom padding of the idle card, under the spec's 28 so two rows of covers keep their full two-line title boxes
+ * (every title reserves 2 lines, so a row's subtitles line up): header 80 + 14 + chips 60 + 16 + 2 x 222 + 12 = 626 px
+ * of the 672 - 28 - 18 = 626 inside. The last subtitle's own line box leaves a few px under its text.
  */
-private const val IDLE_PAD_BOTTOM = 24
+private const val IDLE_PAD_BOTTOM = 18
 
 @Composable
 internal fun IdleMusicCard(m: HomeModel, a: HomeActions, picks: MusicPicks?, memory: MusicCardMemory, modifier: Modifier) {
@@ -97,7 +98,6 @@ internal fun IdleMusicCard(m: HomeModel, a: HomeActions, picks: MusicPicks?, mem
                 night = m.night,
                 moving = m.moving,
                 playBadge = true,
-                reserveTitleLines = false,
                 modifier = Modifier.fillMaxWidth().weight(1f),
             )
         }

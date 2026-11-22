@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -81,7 +82,16 @@ internal fun ClockCard(
                     style = text(s.TIME, FontWeight.SemiBold, letterSpacing = s.TIME_TRACKING).copy(lineHeight = s.TIME.tx),
                 )
                 Spacer(Modifier.height(s.DATE_GAP.px))
-                BasicText(Format.date(wallMs), style = sub(s.DATE), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                // A box of line height 1 here and on the temperature (the text centred and drawn whole): the three rows
+                // then leave about 12 px between the date and the divider (16 below it), so the hairline reads as a
+                // divider, not the date's underline. (The theme's Trim.Both keeps the font's own height on one line.)
+                BasicText(
+                    Format.date(wallMs),
+                    style = sub(s.DATE),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.height(s.DATE.px).wrapContentHeight(unbounded = true),
+                )
             }
             Column {
                 Box(Modifier.fillMaxWidth().height(1.px).background(Tokens.CardBorder))
@@ -90,7 +100,7 @@ internal fun ClockCard(
                     Icon(weatherIcon(weather), s.WEATHER_ICON, ink.silver)
                     Spacer(Modifier.width(s.WEATHER_GAP.px))
                     val temp = outsideTempC ?: weather?.tempC
-                    RollingText(Format.temp(temp) ?: "—", style = text(s.WEATHER_TEMP, FontWeight.SemiBold))
+                    RollingText(Format.temp(temp) ?: "—", style = text(s.WEATHER_TEMP, FontWeight.SemiBold), modifier = Modifier.height(s.WEATHER_TEMP.px).wrapContentHeight(unbounded = true))
                     Spacer(Modifier.width(s.WEATHER_GAP.px))
                     BasicText(
                         weatherLabel(weather, temp),

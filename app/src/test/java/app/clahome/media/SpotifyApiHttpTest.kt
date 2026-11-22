@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -121,6 +122,21 @@ class SpotifyApiHttpTest {
         server.enqueue(MockResponse().setResponseCode(401))
         assertEquals(ApiResult.Http(401), api(store).player())
         assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun aRefreshThatCantCompleteAfterA401IsOfflineNotUnauthorized() = runTest {
+        // A wrong clock just after boot gives an early 401; a dropped connection during the refresh must not read as
+        // "this token can't read it" (which would ask for sign-in and drop the offline copy).
+        val store = valid()
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START))
+        assertTrue(api(store).player() is ApiResult.Network)
+        assertEquals("refresh-1", store.tokens!!.refreshToken)
+
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(MockResponse().setResponseCode(503))
+        assertTrue(api(store).player() is ApiResult.Network)
     }
 
     @Test

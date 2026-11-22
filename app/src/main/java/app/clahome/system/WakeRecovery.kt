@@ -63,7 +63,8 @@ internal enum class WakeDecision {
  *
  * Each wake arms ONE check, [SETTLE_MS] after the signal: the live ACC-on event (the stock launcher's
  * `<<<onWakeUp` line or the MCU `wakeUp` broadcast, which arrive with or right after `wakeUpFromAcc end`), or, when the
- * wake happened while our process was down, our process start finding the car already awake. The check brings
+ * wake happened while our process was down, our process start finding the car already awake after a standby this boot
+ * ([app.clahome.core.StockStatus.standbyBeforeStart]). The check brings
  * HomeActivity to the front, keeping its page, only when the stock launcher is what's in front, and never fights the
  * owner: not if they opened a stock screen through us in the last [OWNER_INTENT_MS], not during a call, not in
  * reverse, not in standby; and at most once per wake. It never disables or patches the stock launcher. Not
@@ -128,9 +129,12 @@ internal class WakeRecoveryRunner(private val graph: AppServices, private val sc
     fun start(parent: CoroutineScope) {
         val scope = CoroutineScope(parent.coroutineContext + graph.env.dispatchers.default.limitedParallelism(1))
         scope.launch {
-            // The process start counts as a wake if the car is awake once the ACC state is known.
+            // The process start counts as a wake only after a standby this boot that no running process of ours saw
+            // end (the ACC state saved at the ACC off), and with the car awake once the ACC state is known. A crash or
+            // a restart while the car is simply awake is not a wake: the owner's screen stays.
             val status = withTimeoutOrNull(WakeRecovery.RESTORE_TIMEOUT_MS) { graph.stockEvents.status.first { it.restored } }
-            if (status != null && !status.standby) schedule(scope)
+            if (status != null && !status.standby && status.standbyBeforeStart) schedule(scope)
+            else if (status != null && !status.standby) Log.d(TAG, "Process start while awake with no standby before it: no wake check")
         }
         scope.launch {
             graph.stockEvents.events.collect { event ->

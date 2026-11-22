@@ -17,6 +17,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -82,5 +83,22 @@ class CoverLoaderTest {
         assertNull(loader().cover("spotify:track:t1", 136))
         assertNull(loader().cover(server.url("/x").toString(), 0))
         assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun signingOutForgetsEveryCoverInMemoryAndOnDisk() = runBlocking {
+        server.enqueue(MockResponse().setBody(png(640)))
+        server.enqueue(MockResponse().setBody(png(640)))
+        val url = server.url("/image/cover-b").toString()
+        val l = loader()
+        val first = l.cover(url, 136)
+        assertNotNull(first)
+        assertEquals(1, tmp.root.resolve("covers").listFiles()!!.size)
+        l.clear()
+        assertEquals("the cache directory is gone", false, tmp.root.resolve("covers").exists())
+        val again = l.cover(url, 136)
+        assertNotNull(again)
+        assertTrue("not served from memory", again !== first)
+        assertEquals("downloaded again, not read from disk", 2, server.requestCount)
     }
 }

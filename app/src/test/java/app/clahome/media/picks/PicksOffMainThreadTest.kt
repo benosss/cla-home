@@ -79,7 +79,7 @@ class PicksOffMainThreadTest {
             api = api,
             store = store,
             covers = CoverSource { _, _ -> null },
-            player = PlayOnCar(api, FakeAccount(), deepLink = { true }, sleep = {}),
+            player = PlayOnCar(api, FakeAccount(), scope, deepLink = { true }, parked = { true }, sleep = {}),
             homeVisible = MutableStateFlow(true),
             log = {},
         )

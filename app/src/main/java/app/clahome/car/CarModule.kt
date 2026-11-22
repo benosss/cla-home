@@ -277,12 +277,19 @@ internal class StockEventSourceImpl(
         _events.tryEmit(event)
     }
 
-    /** Applies the standby flag saved earlier in this boot, unless a live event already set it. Off the main thread. */
+    /**
+     * Applies the standby flag saved earlier in this boot, unless a live event already set it, and records it as
+     * [app.clahome.core.StockStatus.standbyBeforeStart] either way. Off the main thread; called once per process,
+     * before the log seed is applied (which saves over it).
+     */
     fun loadSaved() {
         val saved = store?.load() ?: return
         synchronized(lock) {
-            if (liveAccSeen) return
-            _status.update { if (it.restored) it else it.copy(standby = saved) }
+            if (liveAccSeen) {
+                _status.update { it.copy(standbyBeforeStart = saved) }
+                return
+            }
+            _status.update { if (it.restored) it.copy(standbyBeforeStart = saved) else it.copy(standby = saved, standbyBeforeStart = saved) }
         }
     }
 
