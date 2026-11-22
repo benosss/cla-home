@@ -63,7 +63,7 @@ class EncryptedTokenStore(private val blobs: BlobStore, private val cipher: Secr
     private val json = Json { ignoreUnknownKeys = true }
 
     @Serializable
-    private data class Stored(val access: String, val refresh: String, val expiresAtWallMs: Long)
+    private data class Stored(val access: String, val refresh: String, val expiresAtWallMs: Long, val scopes: String? = null)
 
     @Synchronized
     override fun load(): SpotifyTokens? {
@@ -83,7 +83,7 @@ class EncryptedTokenStore(private val blobs: BlobStore, private val cipher: Secr
         }
         return try {
             val s = json.decodeFromString(Stored.serializer(), String(plain, Charsets.UTF_8))
-            SpotifyTokens(s.access, s.refresh, s.expiresAtWallMs)
+            SpotifyTokens(s.access, s.refresh, s.expiresAtWallMs, s.scopes)
         } catch (e: SerializationException) {
             signOut()
         }
@@ -91,7 +91,7 @@ class EncryptedTokenStore(private val blobs: BlobStore, private val cipher: Secr
 
     @Synchronized
     override fun save(tokens: SpotifyTokens) {
-        val plain = json.encodeToString(Stored.serializer(), Stored(tokens.accessToken, tokens.refreshToken, tokens.expiresAtWallMs))
+        val plain = json.encodeToString(Stored.serializer(), Stored(tokens.accessToken, tokens.refreshToken, tokens.expiresAtWallMs, tokens.scopes))
         val sealed = try {
             cipher.encrypt(plain.toByteArray(Charsets.UTF_8))
         } catch (e: GeneralSecurityException) {

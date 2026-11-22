@@ -541,7 +541,8 @@ internal class MediaSessionRepository(private val graph: AppServices) : MediaRep
 
         /** Home art is 496×200 (crop) and the Media page 300×300: 512 px keeps both sharp at ≤ 1 MB. */
         const val MAX_ART_PX = 512
-        const val QUEUE_ART_PX = 96
+        /** Up next covers on the Home music card are 116 px squares (docs: round 3 spec section 5). */
+        const val QUEUE_ART_PX = 116
         const val QUEUE_ART_CACHE = 16
         const val MAX_QUEUE = 4
         val LOCAL_ART_SCHEMES = setOf(ContentResolver.SCHEME_CONTENT, ContentResolver.SCHEME_ANDROID_RESOURCE)
