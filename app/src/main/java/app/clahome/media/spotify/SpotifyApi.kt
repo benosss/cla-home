@@ -26,6 +26,27 @@ interface SpotifyApi {
 }
 
 /**
+ * The slice of the Web API the music card's lists and "play on the car" need (spec round 3, section 5). Faked in
+ * unit tests. Implemented by the same [OkHttpSpotifyApi] instance as the handoff, so token refreshes stay serialised
+ * (two clients refreshing at once could each spend the same refresh token).
+ */
+interface SpotifyLibraryApi {
+    /** The scopes the stored token carries (read locally, no network). [ApiResult.SignedOut] when there is none. */
+    suspend fun grantedScopes(): ApiResult<Set<String>>
+
+    /** `GET /me/player/recently-played?limit=[limit]`. */
+    suspend fun recentlyPlayed(limit: Int): ApiResult<RecentlyPlayedResponse>
+
+    /** `GET /me/playlists?limit=[limit]`: the owner's own and followed playlists. */
+    suspend fun playlists(limit: Int): ApiResult<PlaylistsResponse>
+
+    suspend fun devices(): ApiResult<List<SpotifyDevice>>
+
+    /** `PUT /me/player/play?device_id=[deviceId]`: transfers to that device if needed and plays [request] there. */
+    suspend fun play(deviceId: String, request: PlayRequest): ApiResult<Unit>
+}
+
+/**
  * OkHttp client for the Web API and the accounts token endpoint. HTTPS only (the manifest disables cleartext),
  * the platform trust store, no interceptors, nothing logged: tokens, the client id and response bodies never
  * reach logcat. Access tokens are refreshed shortly before expiry and once more on a 401. A refresh token that
@@ -38,10 +59,10 @@ class OkHttpSpotifyApi(
     private val wallClock: () -> Long = System::currentTimeMillis,
     private val apiBase: HttpUrl = "https://api.spotify.com/v1/".toHttpUrl(),
     private val tokenUrl: HttpUrl = Pkce.TOKEN_URL.toHttpUrl(),
-    private val http: OkHttpClient = defaultClient(),
-) : SpotifyApi {
+    private val http: OkHttpClient = sharedClient,
+) : SpotifyApi, SpotifyLibraryApi {
 
-    private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
+    private val json = Json { ignoreUnknownKeys = true; explicitNulls = false; coerceInputValues = true }
     private val refreshLock = Mutex()
 
     override suspend fun player(): ApiResult<PlayerState?> = authorized(get("me/player")) { body, code ->
@@ -58,6 +79,38 @@ class OkHttpSpotifyApi(
         return authorized(request) { _, _ -> }
     }
 
+    override suspend fun grantedScopes(): ApiResult<Set<String>> = withContext<ApiResult<Set<String>>>(io) {
+        when (val t = loadTokens()) {
+            is ApiResult.Ok -> t.value?.let { ApiResult.Ok(it.grantedScopes()) } ?: ApiResult.SignedOut
+            is ApiResult.Network -> ApiResult.Network(t.reason)
+            else -> ApiResult.SignedOut
+        }
+    }
+
+    override suspend fun recentlyPlayed(limit: Int): ApiResult<RecentlyPlayedResponse> {
+        val url = apiBase.resolve("me/player/recently-played")!!.newBuilder()
+            .addQueryParameter("limit", limit.coerceIn(1, MAX_PAGE).toString())
+            .build()
+        return authorized(Request.Builder().url(url).get().build()) { body, _ ->
+            json.decodeFromString(RecentlyPlayedResponse.serializer(), body)
+        }
+    }
+
+    override suspend fun playlists(limit: Int): ApiResult<PlaylistsResponse> {
+        val url = apiBase.resolve("me/playlists")!!.newBuilder()
+            .addQueryParameter("limit", limit.coerceIn(1, MAX_PAGE).toString())
+            .build()
+        return authorized(Request.Builder().url(url).get().build()) { body, _ ->
+            json.decodeFromString(PlaylistsResponse.serializer(), body)
+        }
+    }
+
+    override suspend fun play(deviceId: String, request: PlayRequest): ApiResult<Unit> {
+        val url = apiBase.resolve("me/player/play")!!.newBuilder().addQueryParameter("device_id", deviceId).build()
+        val payload = json.encodeToString(PlayRequest.serializer(), request)
+        return authorized(Request.Builder().url(url).put(payload.toRequestBody(JSON)).build()) { _, _ -> }
+    }
+
     /** Exchanges the authorization code from the clahome://callback redirect and stores the tokens. */
     suspend fun exchangeCode(code: String, verifier: String): ApiResult<Unit> = token(
         FormBody.Builder()
@@ -68,6 +121,8 @@ class OkHttpSpotifyApi(
             .add("code_verifier", verifier)
             .build(),
         previousRefresh = null,
+        // Spotify always reports the granted scopes; if a response ever doesn't, what was asked for was granted.
+        previousScopes = Pkce.SCOPES,
     )
 
     private fun get(path: String) = Request.Builder().url(apiBase.resolve(path)!!).get().build()
@@ -131,7 +186,7 @@ class OkHttpSpotifyApi(
             .add("refresh_token", now.refreshToken)
             .add("client_id", clientId)
             .build()
-        return when (val r = token(form, previousRefresh = now.refreshToken)) {
+        return when (val r = token(form, previousRefresh = now.refreshToken, previousScopes = now.scopes)) {
             is ApiResult.Ok -> when (val fresh = loadTokens()) {
                 is ApiResult.Ok -> fresh.value?.let { ApiResult.Ok(it) } ?: ApiResult.SignedOut
                 is ApiResult.Network -> ApiResult.Network(fresh.reason)
@@ -143,7 +198,7 @@ class OkHttpSpotifyApi(
         }
     }
 
-    private suspend fun token(form: FormBody, previousRefresh: String?): ApiResult<Unit> = withContext<ApiResult<Unit>>(io) {
+    private suspend fun token(form: FormBody, previousRefresh: String?, previousScopes: String?): ApiResult<Unit> = withContext<ApiResult<Unit>>(io) {
         try {
             http.newCall(Request.Builder().url(tokenUrl).post(form).build()).execute().use { r ->
                 if (!r.isSuccessful) {
@@ -156,7 +211,8 @@ class OkHttpSpotifyApi(
                 }
                 val t = json.decodeFromString(TokenResponse.serializer(), r.body?.string().orEmpty())
                 val refresh = t.refreshToken ?: previousRefresh ?: return@withContext ApiResult.Http(r.code)
-                tokens.save(SpotifyTokens(t.accessToken, refresh, wallClock() + t.expiresIn * 1000))
+                val scopes = t.scope?.takeIf { it.isNotBlank() } ?: previousScopes
+                tokens.save(SpotifyTokens(t.accessToken, refresh, wallClock() + t.expiresIn * 1000, scopes))
                 ApiResult.Ok(Unit)
             }
         } catch (e: IOException) {
@@ -175,6 +231,10 @@ class OkHttpSpotifyApi(
     companion object {
         private val JSON = "application/json".toMediaType()
         private const val EXPIRY_MARGIN_MS = 60_000L
+        private const val MAX_PAGE = 50
+
+        /** One connection pool for the Web API and the music card's cover downloads. */
+        val sharedClient: OkHttpClient by lazy { defaultClient() }
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)

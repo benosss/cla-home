@@ -8,7 +8,24 @@ import java.util.Base64
 /** Authorization Code + PKCE (RFC 7636) for a public client: no client secret anywhere. */
 object Pkce {
     const val REDIRECT_URI = "clahome://callback"
-    const val SCOPES = "user-read-playback-state user-modify-playback-state"
+    /**
+     * What the sign-in asks for: playback state and control (handoff, play on the car), recently played and the
+     * owner's playlists (the music card's Recent and Playlists chips).
+     */
+    const val SCOPES = "user-read-playback-state user-modify-playback-state user-read-recently-played " +
+        "playlist-read-private playlist-read-collaborative"
+
+    /** What sign-ins before round 3 granted. Tokens stored without a scope record carry exactly these. */
+    const val LEGACY_SCOPES = "user-read-playback-state user-modify-playback-state"
+
+    const val SCOPE_RECENTLY_PLAYED = "user-read-recently-played"
+    const val SCOPE_PLAYLISTS_PRIVATE = "playlist-read-private"
+    const val SCOPE_PLAYLISTS_COLLABORATIVE = "playlist-read-collaborative"
+    const val SCOPE_MODIFY_PLAYBACK = "user-modify-playback-state"
+    const val SCOPE_READ_PLAYBACK = "user-read-playback-state"
+
+    /** A space-separated scope string as a set. */
+    fun scopeSet(scopes: String): Set<String> = scopes.split(' ', '\t', '\n').filter { it.isNotBlank() }.toSet()
     const val AUTHORIZE_URL = "https://accounts.spotify.com/authorize"
     const val TOKEN_URL = "https://accounts.spotify.com/api/token"
 

@@ -149,6 +149,15 @@ internal class SpotifyHandoffImpl(private val graph: AppServices) : SpotifyHando
         return outcome
     }
 
+    /** The Connect-device rules the handoff uses (pinned, remembered, name). Reads preferences: call off the main thread. */
+    fun unitMatcher(): DeviceMatcher = matcher()
+
+    /** Starts Spotify on the unit in the background so it registers with Connect. True if it had to be started. */
+    suspend fun startSpotifyForConnect(): Boolean = ensureSpotifyRunning()
+
+    /** Remembers the device a "play on the car" call reached, under the same rules as a handoff. */
+    fun rememberUnitDevice(match: DeviceMatch) = learnDevice(match)
+
     private fun matcher() = DeviceMatcher(
         localNames = localDeviceNames(),
         nameHint = prefs.getString(KEY_DEVICE_HINT, null),

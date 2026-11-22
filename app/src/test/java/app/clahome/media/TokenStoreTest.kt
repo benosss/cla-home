@@ -131,4 +131,19 @@ class TokenStoreTest {
         store.clear()
         assertNull(store.load())
     }
+
+    @Test
+    fun grantedScopesSurviveTheStoreAndOldBlobsReadAsLegacy() {
+        val blobs = MemoryBlobs()
+        val cipher = JvmGcmCipher()
+        val store = EncryptedTokenStore(blobs, cipher)
+        store.save(tokens.copy(scopes = "user-read-playback-state user-read-recently-played"))
+        assertEquals(setOf("user-read-playback-state", "user-read-recently-played"), store.load()!!.grantedScopes())
+        // A blob written before scopes were recorded (round 2 and earlier).
+        val old = """{"access":"a","refresh":"r","expiresAtWallMs":5}""".toByteArray()
+        blobs.value = Base64.getEncoder().encodeToString(cipher.encrypt(old))
+        val loaded = store.load()!!
+        assertNull(loaded.scopes)
+        assertEquals(setOf("user-read-playback-state", "user-modify-playback-state"), loaded.grantedScopes())
+    }
 }
