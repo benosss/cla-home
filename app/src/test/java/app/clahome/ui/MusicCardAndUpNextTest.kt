@@ -171,7 +171,7 @@ class MusicCardAndUpNextTest {
         show(Page.MEDIA)
         fake.uiActions.tryEmit(UiAction.FocusNext)
         compose.waitForIdle()
-        assertEquals(Page.PHONE, fake.navigator.page.value)
+        assertEquals(Page.CAR, fake.navigator.page.value)
         assertTrue(fake.mediaCommands.isEmpty())
     }
 

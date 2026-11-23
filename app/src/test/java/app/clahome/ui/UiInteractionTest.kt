@@ -130,7 +130,7 @@ class UiInteractionTest {
         for (p in listOf(Page.HOME, Page.CAR)) {
             compose.runOnIdle { fake.navigator.navigate(p) }
             compose.waitForIdle()
-            val tops = listOf("Home", "Media", "Phone", "Car", "Apps").map { label ->
+            val tops = listOf("Home", "Media", "Car", "Apps").map { label ->
                 val b = compose.onNodeWithContentDescription(label).getBoundsInRoot()
                 // Round 3 (owner decision 2026-11-22): 96 px buttons centred in the 112 px rail at x 1784-1896.
                 assertEquals(label, app.clahome.ui.theme.Tokens.RAIL_X + 8, px(b.left))
@@ -217,7 +217,7 @@ class UiInteractionTest {
         compose.onNodeWithText("Car radio").assertExists() // the Media page is really on screen
         // Slide down/up are tab steps too; anticlockwise goes back up the rail and stops at Home (no wrap-around).
         knob(UiAction.ScrollDown)
-        assertEquals(Page.PHONE, page())
+        assertEquals(Page.CAR, page())
         knob(UiAction.ScrollUp, UiAction.FocusPrev, UiAction.FocusPrev)
         assertEquals(Page.HOME, page())
     }

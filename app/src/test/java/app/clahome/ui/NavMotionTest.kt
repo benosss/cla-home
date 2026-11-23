@@ -170,8 +170,8 @@ class NavMotionTest {
         // Through the navigator, so no input injection moves the paused clock between frames.
         fake.navigator.navigate(Page.APPS)
         repeat(5) { frame(); ys += pillY() }
-        // Reverse halfway: back to Phone.
-        fake.navigator.navigate(Page.PHONE)
+        // Reverse halfway: back to Car.
+        fake.navigator.navigate(Page.CAR)
         repeat(40) { frame(); ys += pillY() }
         // It moved on the very first frame and every frame after, and the reverse is neither a jump nor a stall.
         assertTrue("moving on the first frame: $ys", ys[1] > ys[0] + 1f)
@@ -181,7 +181,7 @@ class NavMotionTest {
         // It kept its downward speed for a moment (momentum), then came back.
         assertTrue("momentum after the retarget: $ys", ys[6] > ys[5] + 1f)
         settle()
-        assertEquals(itemTop("Phone"), pillY(), 0.01f)
+        assertEquals(itemTop("Car"), pillY(), 0.01f)
     }
 
     @Test
@@ -205,27 +205,27 @@ class NavMotionTest {
         show(Page.HOME)
         turn(1) // Media shows at once
         frame()
-        turn(1) // the env clock stands still: coalesced, Phone pending
+        turn(1) // the env clock stands still: coalesced, Car pending
         frame()
         repeat(6) { frame() } // ~100 ms: well inside the 200 ms spin window
         assertEquals("the page waits for the spin's end", Page.MEDIA, fake.navigator.page.value)
-        assertTrue("the pill is on its way to Phone: ${pillY()} vs ${itemTop("Phone")}", pillY() > itemTop("Media") + 20f)
+        assertTrue("the pill is on its way to Car: ${pillY()} vs ${itemTop("Car")}", pillY() > itemTop("Media") + 20f)
         settle()
-        assertEquals(Page.PHONE, fake.navigator.page.value)
-        assertEquals(itemTop("Phone"), pillY(), 0.01f)
+        assertEquals(Page.CAR, fake.navigator.page.value)
+        assertEquals(itemTop("Car"), pillY(), 0.01f)
     }
 
     @Test
     fun movingTheItemsTakeTheirPlacesAtOnceWhenTheClockComesAndThePillDoesntJump() {
         show(Page.HOME, moving = true)
-        val homeTop = itemTop("Phone")
+        val homeTop = itemTop("Car")
         val from = pillY()
         fake.navigator.navigate(Page.MEDIA)
         val tops = mutableListOf<Float>()
         val pills = mutableListOf(from)
-        repeat(20) { frame(); tops += itemTop("Phone"); pills += pillY() }
+        repeat(20) { frame(); tops += itemTop("Car"); pills += pillY() }
         settle()
-        val pagedTop = itemTop("Phone")
+        val pagedTop = itemTop("Car")
         assertTrue("the clock makes room: $homeTop -> $pagedTop", pagedTop > homeTop + 10f)
         // No glide beside the driver: the items are in place from the first frame.
         tops.forEach { assertEquals(pagedTop, it, 0.5f) }

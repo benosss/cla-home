@@ -89,7 +89,7 @@ class KnobLevelsTest {
     @Test
     fun theTurnWalksTheRailOneTabPerDetentWithoutWrapping() {
         open(Page.HOME)
-        val order = listOf(Page.MEDIA, Page.PHONE, Page.CAR, Page.APPS, Page.APPS)
+        val order = listOf(Page.MEDIA, Page.CAR, Page.APPS, Page.APPS)
         for (expected in order) {
             assertFalse(knob(UiAction.FocusNext))
             assertEquals(expected, page())
@@ -103,7 +103,7 @@ class KnobLevelsTest {
         open(Page.HOME)
         knob(UiAction.ScrollDown)
         knob(UiAction.ScrollDown)
-        assertEquals(Page.PHONE, page())
+        assertEquals(Page.CAR, page())
         knob(UiAction.ScrollUp)
         assertEquals(Page.MEDIA, page())
     }
@@ -185,11 +185,11 @@ class KnobLevelsTest {
         open(Page.HOME)
         fake.mediaCommands.clear()
         knob(UiAction.FocusNext) // Media shows
-        assertTrue(knob(UiAction.FocusNext, gapMs = 120)) // Phone pending: the page is still Media
-        assertEquals(Page.PHONE, tabs.pending)
+        assertTrue(knob(UiAction.FocusNext, gapMs = 120)) // Car pending: the page is still Media
+        assertEquals(Page.CAR, tabs.pending)
         knob(UiAction.Activate, gapMs = 80) // pushed before the spin was shown
-        assertEquals(Page.PHONE, page())
-        assertTrue("the push entered Phone", focus.inPage)
+        assertEquals(Page.CAR, page())
+        assertTrue("the push entered Car", focus.inPage)
         assertEquals(0, focus.index)
         assertTrue("Media's push would have toggled the music", fake.mediaCommands.isEmpty())
         assertNull(tabs.pending)
@@ -198,9 +198,9 @@ class KnobLevelsTest {
 
     @Test
     fun aPushDuringASpinThatEndsOnMediaPlaysOrPauses() {
-        open(Page.CAR)
+        open(Page.APPS)
         fake.mediaCommands.clear()
-        knob(UiAction.FocusPrev) // Phone shows
+        knob(UiAction.FocusPrev) // Car shows
         assertTrue(knob(UiAction.FocusPrev, gapMs = 100)) // Media pending
         knob(UiAction.Activate, gapMs = 50)
         assertEquals(Page.MEDIA, page())
@@ -289,10 +289,10 @@ class KnobLevelsTest {
         shown += page()
         assertTrue(knob(UiAction.FocusNext, gapMs = 60))
         assertTrue(knob(UiAction.FocusNext, gapMs = 60))
-        assertEquals(Page.MEDIA, page()) // Phone never shows
+        assertEquals(Page.MEDIA, page()) // Car never shows
         now += tabs.windowMs
         tabs.flush(page())?.let(fake.navigator::navigate)
-        assertEquals(Page.CAR, page()) // Home + 3 detents
+        assertEquals(Page.APPS, page()) // Home + 3 detents
         assertEquals(listOf(Page.MEDIA), shown)
     }
 
@@ -301,7 +301,7 @@ class KnobLevelsTest {
         open(Page.MEDIA)
         knob(UiAction.FocusNext)
         repeat(7) { knob(UiAction.FocusNext, gapMs = 40) }
-        assertEquals(Page.PHONE, page())
+        assertEquals(Page.CAR, page())
         assertEquals(Page.APPS, tabs.flush(page()))
         open(Page.APPS)
         knob(UiAction.FocusPrev)
@@ -317,8 +317,8 @@ class KnobTabsTest {
     fun deliberateStepsShowAtOnce() {
         val t = KnobTabs(windowMs = 200)
         assertEquals(Page.MEDIA, t.step(Page.HOME, 1, 0))
-        assertEquals(Page.PHONE, t.step(Page.MEDIA, 1, 200))
-        assertEquals(Page.MEDIA, t.step(Page.PHONE, -1, 600))
+        assertEquals(Page.CAR, t.step(Page.MEDIA, 1, 200))
+        assertEquals(Page.MEDIA, t.step(Page.CAR, -1, 600))
         assertNull(t.flush(Page.MEDIA))
     }
 
@@ -373,9 +373,9 @@ class KnobTabsTest {
         // The spin's flush died with a lifecycle stop: a step a second later counts from the page on screen.
         val t = KnobTabs(windowMs = 200)
         assertEquals(Page.MEDIA, t.step(Page.HOME, 1, 0))
-        assertNull(t.step(Page.MEDIA, 1, 100)) // Phone pending, never flushed
-        assertEquals(Page.PHONE, t.step(Page.MEDIA, 1, 1_100))
-        assertNull(t.flush(Page.PHONE))
+        assertNull(t.step(Page.MEDIA, 1, 100)) // Car pending, never flushed
+        assertEquals(Page.CAR, t.step(Page.MEDIA, 1, 1_100))
+        assertNull(t.flush(Page.CAR))
     }
 
     @Test
@@ -383,12 +383,12 @@ class KnobTabsTest {
         val t = KnobTabs(windowMs = 200)
         assertEquals(Page.MEDIA, t.step(Page.HOME, 1, 0))
         assertNull(t.step(Page.MEDIA, 1, 100))
-        assertEquals(Page.PHONE, t.pending)
+        assertEquals(Page.CAR, t.pending)
         t.cancel()
         assertNull(t.pending)
         assertNull(t.flush(Page.MEDIA))
         // The next detent, even within the window, counts from the screen and shows at once.
-        assertEquals(Page.PHONE, t.step(Page.MEDIA, 1, 150))
+        assertEquals(Page.CAR, t.step(Page.MEDIA, 1, 150))
     }
 
     @Test
