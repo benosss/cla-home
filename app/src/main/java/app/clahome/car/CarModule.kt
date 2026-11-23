@@ -53,6 +53,8 @@ object CarModule {
                 source = LogcatReader(graph.env.dispatchers.io),
                 // B7: the last climate the car reported, shown after a restart until it reports again.
                 climateStore = DeviceClimateStore(graph.env.context),
+                // The connected phone (stock BT), restored after our own restart while still trusted (PhoneStore).
+                phoneStore = DevicePhoneStore(graph.env.context),
             )
         }
     }

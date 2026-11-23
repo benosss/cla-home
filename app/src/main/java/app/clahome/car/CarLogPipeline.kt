@@ -51,6 +51,8 @@ class CarLogPipeline(
     private val source: LineSource,
     private val wallClock: () -> Long = System::currentTimeMillis,
     private val climateStore: ClimateStore? = null,
+    private val phoneStore: PhoneStore? = null,
+    private val bootId: () -> String = { BootId.current },
 ) {
     private val reducer = CarStateReducer()
     private val calls = CallTracker(wallClock)
@@ -73,6 +75,11 @@ class CarLogPipeline(
 
     /** The last climate written to [climateStore], so only a change is written. */
     private var persistedClimate: Climate? = null
+
+    /** [phoneStore] was read (once, before the first line); [persistedPhone] mirrors what it holds. */
+    private var phoneRestored = false
+    private var persistedPhone: SavedPhone? = null
+    private var phoneConfirmations = 0
 
     private val _state = MutableStateFlow(CarState())
     val state: StateFlow<CarState> = _state.asStateFlow()
@@ -147,6 +154,7 @@ class CarLogPipeline(
     suspend fun onSeedDone() = lock.withLock {
         if (seedDone) return@withLock
         seedDone = true
+        restorePhoneOnce(clock.nowMs())
         _restoredAcc.value = RestoredAcc(standby = seedStandby, fromSeed = true)
         // The seed had its chance to show the climate; if it didn't, the saved one shows now.
         val now = published()
@@ -177,6 +185,7 @@ class CarLogPipeline(
     }
 
     private fun processLocked(raw: String, live: Boolean, nowMs: Long) {
+        restorePhoneOnce(nowMs)
         val line = LogLine.parse(raw) ?: return
         if (line.tag !in STOCK_TAGS) return
         // Any app can log with these tags; only the stock launcher's uid counts (I2). Rejections are diagnostics.
@@ -192,6 +201,7 @@ class CarLogPipeline(
             }
             TAG_BT -> {
                 if (calls.apply(line.message, nowMs, live)) publishCalls()
+                persistPhone(nowMs)
                 false
             }
             else -> false
@@ -273,6 +283,8 @@ class CarLogPipeline(
             }
             StockLogEvent.Wake, StockLogEvent.Standby -> {
                 val standby = event == StockLogEvent.Standby
+                // ACC off: the driver usually leaves with the phone. Never restore a phone from before it.
+                if (standby) clearSavedPhone()
                 when {
                     live -> {
                         if (standby) reducer.onStandby(nowMs) else reducer.onWake(nowMs)
@@ -313,6 +325,54 @@ class CarLogPipeline(
         if (!calls.state.isActive || nowMs - calls.lastBtLineAtMs <= BT_QUIET_MS || staleCallKeysLogged) return
         staleCallKeysLogged = true
         CarLog.w(TAG, "Wheel call key during a call with no BT log line for ${BT_QUIET_MS / 1000} s (call state may be stale)")
+    }
+
+    /**
+     * Shows the phone saved before this process started if [PhoneStore.isTrusted] (same boot, confirmed live recently;
+     * the record is gone after any disconnect or standby). Runs before the first line, so the seed can still clear it.
+     */
+    private fun restorePhoneOnce(nowMs: Long) {
+        if (phoneRestored) return
+        phoneRestored = true
+        val store = phoneStore ?: return
+        val saved = store.load() ?: return
+        if (!PhoneStore.isTrusted(saved, bootId(), nowMs)) {
+            store.clear()
+            CarLog.i(TAG, "Saved phone connection not restored (other boot or too old)")
+            return
+        }
+        persistedPhone = saved
+        calls.restore(saved.name)
+        publishCalls()
+        CarLog.i(TAG, "Restored the phone connection from before the restart (confirmed ${(nowMs - saved.confirmedAtMs) / 60_000L} min ago)")
+    }
+
+    /**
+     * Keeps [phoneStore] in step with the BT tracker: cleared as soon as no phone is connected (only a disconnect line
+     * does that), written when a live line confirmed the connection (new name, or the time once per [PhoneStore.REFRESH_MS]).
+     */
+    private fun persistPhone(nowMs: Long) {
+        val store = phoneStore ?: return
+        val name = calls.connectedPhone
+        if (name == null) {
+            clearSavedPhone()
+            return
+        }
+        val confirmations = calls.liveConfirmations
+        if (confirmations == phoneConfirmations) return
+        phoneConfirmations = confirmations
+        val last = persistedPhone
+        if (last != null && last.name == name && nowMs - last.confirmedAtMs in 0 until PhoneStore.REFRESH_MS) return
+        val saved = SavedPhone(name, bootId(), nowMs)
+        persistedPhone = saved
+        store.save(saved)
+    }
+
+    private fun clearSavedPhone() {
+        val store = phoneStore ?: return
+        if (persistedPhone == null) return
+        persistedPhone = null
+        store.clear()
     }
 
     private fun publishCalls() {
