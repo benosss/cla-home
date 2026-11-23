@@ -1,6 +1,8 @@
 package app.clahome.media
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import android.util.Log
 import android.webkit.ConsoleMessage
@@ -40,6 +42,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import app.clahome.appServices
+import app.clahome.media.spotify.BrowserSignIn
+import app.clahome.media.spotify.PendingBrowserSignIn
 import app.clahome.media.spotify.Pkce
 import app.clahome.media.spotify.SignInPolicy
 import app.clahome.media.spotify.SignInWebData
@@ -58,14 +62,27 @@ import java.io.ByteArrayInputStream
  * - The clahome://callback redirect is caught here (state checked) and never leaves the WebView.
  * - Cookies and web storage are wiped when sign-in completes: only the encrypted OAuth tokens remain.
  * - Hidden while moving (no keyboard while driving, REQUIREMENTS A12).
+ *
+ * A system WebView older than Chromium [SignInPolicy.MIN_WEBVIEW_MAJOR] never loads the login. Some ROMs ship an AOSP
+ * WebView Play Store can't update, so the sign-in then runs in Google Chrome instead ([BrowserSignIn]): the same
+ * PKCE request opens in Chrome (straight away when the screen opens parked, and again from "Sign in with Chrome"),
+ * and Chrome's `clahome://callback` redirect comes back through [SpotifyCallbackActivity], which checks the state and
+ * hands the code to this screen in memory. This screen then exchanges it exactly like the WebView callback and
+ * finishes, leaving Home (signed in) in front of Chrome. Chrome missing, turned off or older than the same floor:
+ * the screen says so and opens Chrome's Play Store page.
  */
 class SpotifyAuthActivity : ComponentActivity() {
 
     private var verifier: String = ""
     private var state: String = ""
     private val phase = mutableStateOf(Phase.SIGN_IN)
+    private val chrome = mutableStateOf(BrowserSignIn.Chrome.READY)
 
-    private enum class Phase { SIGN_IN, EXCHANGING, DONE, CANCELLED, FAILED, UNAVAILABLE, OLD_WEBVIEW }
+    /**
+     * SIGN_IN is the WebView. With an old WebView: CHROME (the login runs in Chrome, which we can open again) or
+     * NEED_CHROME (Chrome missing, off or too old: [chrome] says which).
+     */
+    private enum class Phase { SIGN_IN, EXCHANGING, DONE, CANCELLED, FAILED, EXPIRED, UNAVAILABLE, CHROME, NEED_CHROME }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -75,13 +92,83 @@ class SpotifyAuthActivity : ComponentActivity() {
         if (handoff == null || !handoff.isConfigured) {
             phase.value = Phase.UNAVAILABLE
         } else if (!SignInPolicy.webViewSupported(webViewVersion())) {
-            // An old system WebView renders the login inside our (platform-signed) app: refuse, ask for an update.
-            phase.value = Phase.OLD_WEBVIEW
+            // An old system WebView would render the login inside our (platform-signed) app: never. Chrome instead.
+            checkChrome()
+            val fromBrowser = intent?.getBooleanExtra(EXTRA_BROWSER_RESULT, false) == true
+            if (phase.value == Phase.CHROME && savedInstanceState == null && !fromBrowser) {
+                openChrome() // the owner already tapped "Sign in": no second tap
+            }
         }
+        if (phase.value != Phase.UNAVAILABLE) takeBrowserResult()
 
         setContent {
             val driving by appServices.driving.state.collectAsStateWithLifecycle()
-            Screen(phase.value, moving = driving.moving, onClose = ::finish) { WebContainer() }
+            Screen(
+                phase.value,
+                chrome.value,
+                moving = driving.moving,
+                onClose = ::finish,
+                onOpenChrome = ::openChrome,
+                onOpenStore = ::openChromeStore,
+            ) { WebContainer() }
+        }
+    }
+
+    /** Chrome's redirect, handed over by [SpotifyCallbackActivity] while this screen is open. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (phase.value != Phase.UNAVAILABLE) takeBrowserResult()
+    }
+
+    /** Back from the Play Store: Chrome may be installed, updated or turned on now. */
+    override fun onResume() {
+        super.onResume()
+        if (phase.value == Phase.CHROME || phase.value == Phase.NEED_CHROME) checkChrome()
+    }
+
+    private fun checkChrome() {
+        chrome.value = BrowserSignIn.chrome(packageManager)
+        phase.value = if (chrome.value == BrowserSignIn.Chrome.READY) Phase.CHROME else Phase.NEED_CHROME
+    }
+
+    /**
+     * Opens the PKCE authorize page in Chrome: the pending sign-in if one is live (so a tab already opened for it
+     * keeps working), else this screen's state and verifier. Never while moving (A12).
+     */
+    private fun openChrome() {
+        if (phase.value != Phase.CHROME || appServices.driving.state.value.moving) return
+        val clientId = app.clahome.BuildConfig.SPOTIFY_CLIENT_ID
+        if (clientId.isEmpty()) {
+            phase.value = Phase.UNAVAILABLE
+            return
+        }
+        val request = BrowserSignIn.pending.start(newState = { state }, newVerifier = { verifier })
+        try {
+            startActivity(BrowserSignIn.authorizeIntent(Pkce.authorizeUrl(clientId, request.verifier, request.state), packageName))
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Chrome not opened: ${e.javaClass.simpleName}")
+            chrome.value = BrowserSignIn.Chrome.MISSING
+            phase.value = Phase.NEED_CHROME
+        }
+    }
+
+    private fun openChromeStore() {
+        try {
+            startActivity(BrowserSignIn.chromeStoreIntent())
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Play Store not opened: ${e.javaClass.simpleName}")
+        }
+    }
+
+    /** A redirect [SpotifyCallbackActivity] already matched to the pending browser sign-in. */
+    private fun takeBrowserResult() {
+        when (val result = BrowserSignIn.pending.takeResult()) {
+            null -> Unit
+            is PendingBrowserSignIn.Outcome.Code -> if (phase.value != Phase.EXCHANGING) exchange(result.code, result.verifier)
+            is PendingBrowserSignIn.Outcome.Denied -> phase.value = Phase.CANCELLED
+            PendingBrowserSignIn.Outcome.Expired -> phase.value = Phase.EXPIRED
+            else -> phase.value = Phase.FAILED
         }
     }
 
@@ -171,7 +258,8 @@ class SpotifyAuthActivity : ComponentActivity() {
             override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean = true
         }
         val clientId = app.clahome.BuildConfig.SPOTIFY_CLIENT_ID
-        if (clientId.isEmpty()) return view
+        // Belt and braces: an old WebView never loads Spotify's login, whatever the screen's phase.
+        if (clientId.isEmpty() || !SignInPolicy.webViewSupported(webViewVersion())) return view
         view.loadUrl(Pkce.authorizeUrl(clientId, verifier, state))
         return view
     }
@@ -181,7 +269,7 @@ class SpotifyAuthActivity : ComponentActivity() {
     private fun onCallback(url: String) {
         if (phase.value != Phase.SIGN_IN) return
         when (val result = SignInPolicy.parseCallback(url, state)) {
-            is SignInPolicy.Callback.Code -> exchange(result.code)
+            is SignInPolicy.Callback.Code -> exchange(result.code, verifier)
             is SignInPolicy.Callback.Denied -> {
                 phase.value = Phase.CANCELLED
                 SignInWebData.clear()
@@ -193,7 +281,7 @@ class SpotifyAuthActivity : ComponentActivity() {
         }
     }
 
-    private fun exchange(code: String) {
+    private fun exchange(code: String, verifier: String) {
         val handoff = appServices.spotify as? SpotifyHandoffImpl ?: return
         phase.value = Phase.EXCHANGING
         lifecycleScope.launch {
@@ -210,7 +298,15 @@ class SpotifyAuthActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Screen(phase: Phase, moving: Boolean, onClose: () -> Unit, web: @Composable () -> Unit) {
+    private fun Screen(
+        phase: Phase,
+        chrome: BrowserSignIn.Chrome,
+        moving: Boolean,
+        onClose: () -> Unit,
+        onOpenChrome: () -> Unit,
+        onOpenStore: () -> Unit,
+        web: @Composable () -> Unit,
+    ) {
         val d = LocalDensity.current
         fun px(n: Int) = with(d) { n.toDp() }
         fun sp(n: Int) = with(d) { n.toSp() }
@@ -222,7 +318,11 @@ class SpotifyAuthActivity : ComponentActivity() {
                         style = TextStyle(color = Color.White, fontSize = sp(34), fontWeight = FontWeight.SemiBold),
                     )
                     BasicText(
-                        "Sign in with your email and password, or the code Spotify emails you. Google, Apple and Facebook sign-in don't work here.",
+                        if (phase == Phase.CHROME || phase == Phase.NEED_CHROME) {
+                            "This unit's built-in browser is too old for Spotify's sign-in, so it runs in Google Chrome."
+                        } else {
+                            "Sign in with your email and password, or the code Spotify emails you. Google, Apple and Facebook sign-in don't work here."
+                        },
                         style = TextStyle(color = Color(0xFFA1A1A6), fontSize = sp(22)),
                     )
                 }
@@ -246,28 +346,71 @@ class SpotifyAuthActivity : ComponentActivity() {
             ) {
                 when {
                     phase == Phase.UNAVAILABLE -> Message("Spotify sign-in isn't set up in this build")
-                    phase == Phase.OLD_WEBVIEW -> Message("Update Android System WebView first (Play Store), then try again")
                     moving -> Message("Sign in when parked")
+                    phase == Phase.CHROME -> Message(
+                        "Sign in to Spotify in Chrome. You come back here when it's done.",
+                        action = "Sign in with Chrome",
+                        onAction = onOpenChrome,
+                    )
+                    phase == Phase.NEED_CHROME -> Message(
+                        when (chrome) {
+                            BrowserSignIn.Chrome.DISABLED -> "Turn Google Chrome back on (Play Store), then try again"
+                            BrowserSignIn.Chrome.TOO_OLD -> "Update Google Chrome from the Play Store, then try again"
+                            else -> "Install Google Chrome from the Play Store, then try again"
+                        },
+                        action = "Open Play Store",
+                        onAction = onOpenStore,
+                    )
                     phase == Phase.EXCHANGING -> Message("Signing in…")
                     phase == Phase.CANCELLED -> Message("Sign-in was cancelled. Close and try again.")
                     phase == Phase.FAILED -> Message("Sign-in didn't complete. Close and try again.")
-                    else -> web()
+                    phase == Phase.EXPIRED -> Message("Sign-in took too long. Close and try again.")
+                    phase == Phase.SIGN_IN -> web()
+                    // DONE: finishing. Never put the WebView back here (it may be the old one the Chrome path avoids).
+                    else -> Message("Signed in")
                 }
             }
         }
     }
 
     @Composable
-    private fun Message(text: String) {
+    private fun Message(text: String, action: String? = null, onAction: () -> Unit = {}) {
         val d = LocalDensity.current
+        fun px(n: Int) = with(d) { n.toDp() }
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
             BasicText(text, style = TextStyle(color = Color(0xFFA1A1A6), fontSize = with(d) { 30.toSp() }))
+            if (action != null) {
+                Spacer(Modifier.height(px(32)))
+                Box(
+                    Modifier
+                        .height(px(96))
+                        .background(Color(0xFF1ED760), RoundedCornerShape(px(48)))
+                        .clickable(onClick = onAction)
+                        .padding(horizontal = px(48)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    BasicText(
+                        action,
+                        style = TextStyle(color = Color(0xFF060608), fontSize = with(d) { 30.toSp() }, fontWeight = FontWeight.SemiBold),
+                    )
+                }
+            }
         }
     }
 
-    private companion object {
-        const val TAG = "SpotifyAuth"
-        const val KEY_VERIFIER = "pkce_verifier"
-        const val KEY_STATE = "pkce_state"
+    internal companion object {
+        private const val TAG = "SpotifyAuth"
+        private const val KEY_VERIFIER = "pkce_verifier"
+        private const val KEY_STATE = "pkce_state"
+        private const val EXTRA_BROWSER_RESULT = "browser_result"
+
+        /**
+         * Brings this screen (in Home's task) back over Chrome after [SpotifyCallbackActivity] matched a redirect.
+         * Carries no code or state: the result waits in [BrowserSignIn.pending].
+         */
+        fun browserResultIntent(context: Context): Intent =
+            Intent(context, SpotifyAuthActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra(EXTRA_BROWSER_RESULT, true)
     }
 }

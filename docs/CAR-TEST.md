@@ -237,8 +237,11 @@ Pull over safely if anything needs the driver.
 
 ### 3.1 Spotify (K5)
 
-- [ ] Play Store on the unit: update Android System WebView first (the sign-in refuses Chromium < 80).
+- [ ] Play Store on the unit: update Android System WebView first (the sign-in refuses Chromium < 80). The car's ROM ships an AOSP WebView (66) that Play Store can't update: there, Google Chrome (80 or newer) must be installed instead.
 - [ ] Settings → Spotify account → sign in (parked).
+- [ ] Sign in via Chrome (old WebView, 2026-11-23): tapping "Sign in" opens Spotify's login in Chrome straight away (if not, tap "Sign in with Chrome"). Sign in and agree. The unit comes back to CLA Home by itself, shows "Signing in…", then the Spotify account page says signed in; Chrome is no longer in front. `logcat -s SpotifyAuth` shows only `Browser sign-in redirect: code`, never a URL or code.
+- [ ] Cancel once in Chrome (Spotify's "Cancel" on the consent page, if shown): CLA Home says "Sign-in was cancelled".
+- [ ] Without Chrome (or with it turned off) the screen says to install (or turn on) Google Chrome and "Open Play Store" opens Chrome's page.
 - [ ] Play Spotify on the iPhone, then switch the car off and on (or screen off/on): playback moves to the car.
 - [ ] "Continued from iPhone" shows for a few seconds.
 - [ ] Note the unit's name in Spotify Connect. If it isn't found, pin it in the picker.

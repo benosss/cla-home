@@ -128,7 +128,28 @@ class ManifestPolicyTest {
         val components = listOf("activity", "service", "receiver", "provider").flatMap { manifest.children(it) }
         val exported = components.filter { it.getAttributeNS(android, "exported") == "true" }
             .map { it.getAttributeNS(android, "name") }.toSet()
-        assertEquals(setOf(".HomeActivity", ".car.StockEventsReceiver", ".car.ZlinkEventsReceiver"), exported)
+        assertEquals(
+            setOf(".HomeActivity", ".car.StockEventsReceiver", ".car.ZlinkEventsReceiver", ".media.SpotifyCallbackActivity"),
+            exported,
+        )
+        // SpotifyCallbackActivity is exported on purpose (2026-11-23): Chrome must deliver the clahome://callback
+        // redirect of the browser sign-in (units whose system WebView is too old). Untrusted input: it acts only on
+        // the pending sign-in's own state (SpotifyCallbackTest). It must stay that narrow: VIEW + BROWSABLE of
+        // exactly clahome://callback, no UI, no other filter, and the sign-in screen itself stays unexported.
+        val callback = manifest.children("activity").single { it.getAttributeNS(android, "name") == ".media.SpotifyCallbackActivity" }
+        val filter = callback.children("intent-filter").single()
+        assertEquals(listOf("android.intent.action.VIEW"), filter.children("action").map { it.getAttributeNS(android, "name") })
+        assertEquals(
+            setOf("android.intent.category.DEFAULT", "android.intent.category.BROWSABLE"),
+            filter.children("category").map { it.getAttributeNS(android, "name") }.toSet(),
+        )
+        val data = filter.children("data").single()
+        assertEquals("clahome", data.getAttributeNS(android, "scheme"))
+        assertEquals("callback", data.getAttributeNS(android, "host"))
+        assertEquals("true", callback.getAttributeNS(android, "noHistory"))
+        val auth = manifest.children("activity").single { it.getAttributeNS(android, "name") == ".media.SpotifyAuthActivity" }
+        assertEquals("false", auth.getAttributeNS(android, "exported"))
+        assertEquals(0, auth.getElementsByTagName("intent-filter").length)
         // The MCU ACC broadcasts only from senders with a platform signature permission (the stock launcher), I2.
         val mcu = manifest.children("receiver").single { it.getAttributeNS(android, "name") == ".car.StockEventsReceiver" }
         assertEquals("android.permission.INTERNAL_SYSTEM_WINDOW", mcu.getAttributeNS(android, "permission"))
