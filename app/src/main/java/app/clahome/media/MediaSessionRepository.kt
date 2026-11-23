@@ -3,7 +3,6 @@ package app.clahome.media
 import android.app.PendingIntent
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
-import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -22,6 +21,7 @@ import android.util.Log
 import android.util.LruCache
 import android.view.KeyEvent
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import app.clahome.core.AppServices
 import app.clahome.core.HandoffStatus
@@ -62,6 +62,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * Up next (D6) is the session queue after the current item ([UpNext]); a tap plays it with `skipToQueueItem`
  * ([MediaCommands.skipTo]), re-checked against the live queue so a renumbered queue never plays the wrong song.
+ *
+ * Art ([ArtUris]): a shared bitmap first, then a local URI (decoded here, bounded, in software memory), then an
+ * HTTPS URL on an allowlisted image CDN, loaded through the music card's cover cache ([MediaModule.covers]). The kind
+ * of art each app sends is logged once per app, kind and place (scheme and host only).
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 internal class MediaSessionRepository(private val graph: AppServices) : MediaRepository {
@@ -69,6 +73,9 @@ internal class MediaSessionRepository(private val graph: AppServices) : MediaRep
     private val context: Context = graph.env.context
     private val scope = graph.env.scope
     private val commands: CoroutineDispatcher = graph.env.dispatchers.io.limitedParallelism(1)
+    /** Up next art from local URIs: two decodes at a time at most (the MT6771 is slow). */
+    private val queueDecodes: CoroutineDispatcher = graph.env.dispatchers.io.limitedParallelism(2)
+    private val covers by lazy { MediaModule.covers(graph) }
     private val main = Handler(Looper.getMainLooper())
     private val bt = BtAudioSource(graph)
 
@@ -101,6 +108,11 @@ internal class MediaSessionRepository(private val graph: AppServices) : MediaRep
     private val activeTokens = HashSet<MediaSession.Token>()
     private val labels = HashMap<String, String>()
     private val queueArt = LruCache<String, ImageBitmap>(QUEUE_ART_CACHE)
+    /** Local-URI queue art being decoded, and art that failed to decode (not retried while it is remembered). */
+    private val queueArtLoading = HashSet<String>()
+    private val queueArtFailed = LruCache<String, Boolean>(QUEUE_ART_CACHE)
+    /** "package|place|kind" already logged (main thread only; bounded by [MAX_ART_KIND_LOGS]). */
+    private val loggedArtKinds = HashSet<String>()
     private var order: List<MediaSession.Token> = emptyList() // most recent first, as MediaSessionManager returns them
     private var selected: MediaController? = null
 
@@ -111,6 +123,8 @@ internal class MediaSessionRepository(private val graph: AppServices) : MediaRep
     private var artTrack: String? = null
     private var artImage: ImageBitmap? = null
     private var artLoaded = false
+    /** How good the art loaded or loading for [artTrack] is: better art in a later metadata update replaces it. */
+    private var artRank = ArtUris.Rank.NONE
     private var artJob: Job? = null
     private var colors: MediaColors = MediaColors.Neutral
 
@@ -225,7 +239,7 @@ internal class MediaSessionRepository(private val graph: AppServices) : MediaRep
         if (active) activeTokens.add(token)
         if (active || activeTokens.remove(token)) lastPlayingAt[token] = now
         val trackKey = "${c.packageName}|$title|$artist|$album"
-        ensureArt(trackKey, md)
+        ensureArt(trackKey, c.packageName, md)
 
         val custom = ps?.customActions.orEmpty().map { it.action.lowercase() }
         val queue = cachedQueue(c, ps)
@@ -246,7 +260,7 @@ internal class MediaSessionRepository(private val graph: AppServices) : MediaRep
                 isPlaying = active,
                 playbackSpeed = if (playing) ps?.playbackSpeed?.takeIf { it > 0f } ?: 1f else 0f,
                 colors = colors,
-                queue = upNext(queue, ps, current),
+                queue = upNext(c.packageName, queue, ps, current),
                 queueShared = queue.isNotEmpty(),
                 shuffle = if (custom.any { "shuffle" in it }) false else null,
                 repeat = null,
@@ -278,33 +292,42 @@ internal class MediaSessionRepository(private val graph: AppServices) : MediaRep
     }
 
     // Art: decoded once per track, bounded to MAX_ART_PX, Palette off the main thread. The previous colours stay
-    // until the new art is ready, so the 1.5 s colour crossfade goes old → new without a grey dip.
-    private fun ensureArt(trackKey: String, md: MediaMetadata) {
+    // until the new art is ready, so the 1.5 s colour crossfade goes old → new without a grey dip. A later metadata
+    // update with better art (a bitmap after CDN art) replaces it; the same or worse art isn't loaded again.
+    private fun ensureArt(trackKey: String, pkg: String, md: MediaMetadata) {
+        val bitmap = md.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: md.getBitmap(MediaMetadata.METADATA_KEY_ART)
+            ?: md.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+        val uris = ART_URI_KEYS.map { md.getString(it) }
+        val offer = ArtUris.track(bitmap != null, uris)
+        logArtKind(pkg, "current track", ArtUris.kind(bitmap != null, uris.firstOrNull { !it.isNullOrBlank() }))
         val newTrack = trackKey != artTrack
         if (newTrack) {
             artTrack = trackKey
             artImage = null
             artLoaded = false
+            artRank = ArtUris.Rank.NONE
             artJob?.cancel()
-        } else if (artLoaded || artJob?.isActive == true) {
+        } else if (!ArtUris.replaces(offer.rank, artRank, artLoaded || artJob?.isActive == true)) {
             return
         }
-        val bitmap = md.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
-            ?: md.getBitmap(MediaMetadata.METADATA_KEY_ART)
-            ?: md.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
-        val uri = listOf(
-            MediaMetadata.METADATA_KEY_ALBUM_ART_URI,
-            MediaMetadata.METADATA_KEY_ART_URI,
-            MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI,
-        ).firstNotNullOfOrNull { k -> md.getString(k)?.let(Uri::parse)?.takeIf { it.scheme in LOCAL_ART_SCHEMES } }
-        if (bitmap == null && uri == null) {
+        if (offer == ArtUris.TrackArt.None) {
             // No art (yet). Some apps send the art in a second metadata update: that one loads it.
             if (newTrack) colors = MediaColors.Neutral
             return
         }
+        artJob?.cancel()
+        artRank = offer.rank
+        artLoaded = false
         artJob = scope.launch(graph.env.dispatchers.default) {
             val loaded = try {
-                val source = if (bitmap != null) softwareCopy(bitmap) else uri?.let { withContext(graph.env.dispatchers.io) { decodeUri(it) } }
+                val source = when (offer) {
+                    ArtUris.TrackArt.Bitmap -> bitmap?.let(::softwareCopy)
+                    is ArtUris.TrackArt.Local -> withContext(graph.env.dispatchers.io) { decodeUri(Uri.parse(offer.uri), MAX_ART_PX) }
+                    // Decoded by the cover cache to <= MAX_ART_PX, ARGB_8888 in software memory (Palette can read it).
+                    is ArtUris.TrackArt.Remote -> covers.cover(offer.url, MAX_ART_PX)?.asAndroidBitmap()
+                    ArtUris.TrackArt.None -> null
+                }
                 source?.scaledToFit(MAX_ART_PX)?.let { scaled -> scaled.asImageBitmap().also { it.prepareToDraw() } to ArtColors.fromBitmap(scaled) }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
@@ -314,6 +337,8 @@ internal class MediaSessionRepository(private val graph: AppServices) : MediaRep
             withContext(graph.env.dispatchers.main) {
                 if (artTrack != trackKey) return@withContext
                 artLoaded = true
+                // Better art that fails keeps what is already shown (e.g. CDN art, then a broken bitmap).
+                if (loaded == null && artImage != null) return@withContext
                 artImage = loaded?.first
                 colors = loaded?.second ?: MediaColors.Neutral
                 publish(selected)
@@ -325,12 +350,12 @@ internal class MediaSessionRepository(private val graph: AppServices) : MediaRep
     private fun softwareCopy(b: Bitmap): Bitmap? =
         if (b.config == Bitmap.Config.HARDWARE) b.copy(Bitmap.Config.ARGB_8888, false) else b
 
-    /** Local art only (content:// or android.resource://), decoded straight to <= [MAX_ART_PX] in software memory. */
-    private fun decodeUri(uri: Uri): Bitmap? = try {
+    /** Local art only (content:// or android.resource://), decoded straight to about [maxPx] in software memory. */
+    private fun decodeUri(uri: Uri, maxPx: Int): Bitmap? = try {
         ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
             val longest = maxOf(info.size.width, info.size.height)
             var sample = 1
-            while (longest / (sample * 2) >= MAX_ART_PX) sample *= 2
+            while (longest / (sample * 2) >= maxPx) sample *= 2
             decoder.setTargetSampleSize(sample)
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         }
@@ -338,6 +363,15 @@ internal class MediaSessionRepository(private val graph: AppServices) : MediaRep
         null
     } catch (e: SecurityException) {
         null
+    }
+
+    /**
+     * One line per app, place ("current track" / "up next") and kind of art ([ArtUris.kind]: bitmap, content, https
+     * host, none...), so a car test shows what each app really sends. Never URLs, titles or ids.
+     */
+    private fun logArtKind(pkg: String, place: String, kind: String) {
+        if (loggedArtKinds.size >= MAX_ART_KIND_LOGS) return
+        if (loggedArtKinds.add("$pkg|$place|$kind")) Log.i(TAG, "Art from $pkg, $place: $kind")
     }
 
     /** The session's queue; `null`-safe and never throws (a dead session reads as no queue). */
@@ -358,8 +392,13 @@ internal class MediaSessionRepository(private val graph: AppServices) : MediaRep
         return readQueue(c).also { queues[token] = it }
     }
 
-    /** Up to [MAX_QUEUE] items after the playing one ([UpNext]); art scaled once and cached. */
-    private fun upNext(queue: List<MediaSession.QueueItem>, ps: PlaybackState?, current: CurrentTrack): List<QueueItem> {
+    /**
+     * Up to [MAX_QUEUE] items after the playing one ([UpNext]). Art: the item's bitmap (scaled once and cached), else
+     * its local icon URI (decoded off the main thread, then the card updates), else its icon URI as an allowlisted CDN
+     * URL ([QueueItem.artUrl], loaded by the cover cache). Cache keys carry the song (and the URI), so a renumbered
+     * queue id never shows another song's art.
+     */
+    private fun upNext(pkg: String, queue: List<MediaSession.QueueItem>, ps: PlaybackState?, current: CurrentTrack): List<QueueItem> {
         if (queue.isEmpty()) {
             logUpNext("Up next: the app shares no queue")
             return emptyList()
@@ -375,10 +414,50 @@ internal class MediaSessionRepository(private val graph: AppServices) : MediaRep
         val byId = queue.associateBy { it.queueId }
         return next.map { e ->
             val title = e.title.orEmpty()
-            val artKey = "${e.id}|$title"
-            val art = queueArt.get(artKey) ?: byId[e.id]?.description?.iconBitmap?.let(::softwareCopy)?.scaledToFit(QUEUE_ART_PX)?.asImageBitmap()
-                ?.also { queueArt.put(artKey, it) }
-            QueueItem(title = title, artist = e.subtitle, art = art, id = e.id)
+            val d = byId[e.id]?.description
+            val icon = d?.iconBitmap
+            val iconUri = d?.iconUri?.toString()
+            logArtKind(pkg, "up next", ArtUris.kind(icon != null, iconUri))
+            var artUrl: String? = null
+            val art = when {
+                icon != null -> {
+                    val key = "${e.id}|$title"
+                    queueArt.get(key) ?: softwareCopy(icon)?.scaledToFit(QUEUE_ART_PX)?.asImageBitmap()?.also { queueArt.put(key, it) }
+                }
+                iconUri != null && ArtUris.isLocal(iconUri) -> {
+                    val key = "${e.id}|$title|$iconUri"
+                    queueArt.get(key).also { if (it == null) decodeQueueArt(key, iconUri) }
+                }
+                else -> {
+                    artUrl = ArtUris.remote(iconUri)
+                    null
+                }
+            }
+            QueueItem(title = title, artist = e.subtitle, art = art, id = e.id, artUrl = artUrl)
+        }
+    }
+
+    /** Decodes a queue item's local icon URI off the main thread, then republishes so the card shows it. */
+    private fun decodeQueueArt(key: String, uri: String) {
+        if (key in queueArtLoading || queueArtFailed.get(key) != null) return
+        queueArtLoading.add(key)
+        scope.launch(queueDecodes) {
+            val art = try {
+                decodeUri(Uri.parse(uri), QUEUE_ART_PX)?.scaledToFit(QUEUE_ART_PX)?.asImageBitmap()?.also { it.prepareToDraw() }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                Log.w(TAG, "Up next art unusable: ${e.javaClass.simpleName}")
+                null
+            }
+            withContext(graph.env.dispatchers.main) {
+                queueArtLoading.remove(key)
+                if (art == null) {
+                    queueArtFailed.put(key, true)
+                } else {
+                    queueArt.put(key, art)
+                    publish(selected)
+                }
+            }
         }
     }
 
@@ -545,7 +624,13 @@ internal class MediaSessionRepository(private val graph: AppServices) : MediaRep
         const val QUEUE_ART_PX = 116
         const val QUEUE_ART_CACHE = 16
         const val MAX_QUEUE = 4
-        val LOCAL_ART_SCHEMES = setOf(ContentResolver.SCHEME_CONTENT, ContentResolver.SCHEME_ANDROID_RESOURCE)
+        /** Art kind lines per process: a handful of apps x places x kinds; the cap only guards against a runaway app. */
+        const val MAX_ART_KIND_LOGS = 64
+        val ART_URI_KEYS = listOf(
+            MediaMetadata.METADATA_KEY_ALBUM_ART_URI,
+            MediaMetadata.METADATA_KEY_ART_URI,
+            MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI,
+        )
     }
 }
 

@@ -2,6 +2,7 @@ package app.clahome.media.picks
 
 import androidx.compose.ui.graphics.ImageBitmap
 import app.clahome.core.QueueItem
+import app.clahome.media.ArtUris
 import app.clahome.media.spotify.PlayHistoryItem
 import app.clahome.media.spotify.PlaylistsResponse
 import app.clahome.media.spotify.RecentlyPlayedResponse
@@ -16,9 +17,11 @@ import java.time.format.DateTimeParseException
  *   uris; local files are skipped), at most [KEEP].
  * - Playlists: in Spotify's order (the owner's library order), subtitle "N songs", at most [KEEP].
  * - Up next: the session queue after the current song, keyed "queue:<id>:<song>"; its art (a bitmap the app shared,
- *   not a URL) is served by [MusicPicks.cover] for the "queueart:<id>:<bitmap>" pseudo URL. Session apps renumber
- *   queue ids on track and queue changes, so both strings carry the song's identity too: a reused id with another
- *   song is a new cover cell and a new cached image, never the previous song's art.
+ *   or a local URI the repository decoded) is served by [MusicPicks.cover] for the "queueart:<id>:<bitmap>" pseudo
+ *   URL. Session apps renumber queue ids on track and queue changes, so both strings carry the song's identity too: a
+ *   reused id with another song is a new cover cell and a new cached image, never the previous song's art. An item
+ *   with no bitmap but an allowlisted CDN URL ([QueueItem.artUrl], [ArtUris.remote]) uses that URL as is: the image
+ *   URL names the song's own art, whatever its queue id.
  */
 internal object PicksMapping {
     /** Covers kept per list (the card shows 4, or 6 when nothing plays; the rest is headroom). */
@@ -89,7 +92,8 @@ internal object PicksMapping {
                 key = QUEUE_KEY_PREFIX + item.id + ":" + songHash(item),
                 title = item.title,
                 subtitle = item.artist.orEmpty(),
-                artUrl = item.art?.let { QUEUE_ART_SCHEME + item.id + ":" + System.identityHashCode(it) },
+                artUrl = item.art?.let { QUEUE_ART_SCHEME + item.id + ":" + System.identityHashCode(it) }
+                    ?: ArtUris.remote(item.artUrl),
                 kind = Pick.Kind.QUEUE_ITEM,
                 queueId = item.id,
             )

@@ -39,7 +39,11 @@ class MusicPicksImplTest {
 
     class CountingCovers : CoverSource {
         var clears = 0
-        override suspend fun cover(url: String, sizePx: Int): androidx.compose.ui.graphics.ImageBitmap? = null
+        val requested = mutableListOf<String>()
+        override suspend fun cover(url: String, sizePx: Int): androidx.compose.ui.graphics.ImageBitmap? {
+            requested += url
+            return null
+        }
         override fun clear() {
             clears++
         }
@@ -339,6 +343,17 @@ class MusicPicksImplTest {
         runCurrent()
         assertTrue(r.shows(PickTab.RECENT) is PickList.Ready)
         assertTrue(r.shows(PickTab.PLAYLISTS) is PickList.Ready)
+    }
+
+    @Test
+    fun upNextCdnArtLoadsThroughTheCoverCacheWithoutASpotifySignIn() = runTest {
+        val queue = listOf(QueueItem("Night Drive", "Tidewater", id = 21, artUrl = "https://i.scdn.co/image/ab12cd34"))
+        val r = rig(media = FakeMedia(PicksTestData.media(queue = queue)), api = FakeLibraryApi(scopes = ApiResult.SignedOut), account = FakeAccount(signedIn = false))
+        r.picks.start()
+        runCurrent()
+        val pick = (r.shows(PickTab.UP_NEXT) as PickList.Ready).items.single()
+        r.picks.cover(pick.artUrl!!, 116)
+        assertEquals(listOf("https://i.scdn.co/image/ab12cd34"), r.covers.requested)
     }
 
     @Test
