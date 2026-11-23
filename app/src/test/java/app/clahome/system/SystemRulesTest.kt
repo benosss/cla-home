@@ -15,7 +15,7 @@ class SystemRulesTest {
         assertTrue(NetworkRules.isIphoneHotspot(listOf(byteArrayOf(172.toByte(), 20, 10, 3)), null))
         assertFalse(NetworkRules.isIphoneHotspot(listOf(byteArrayOf(172.toByte(), 20, 10, 17)), null))
         assertFalse(NetworkRules.isIphoneHotspot(listOf(byteArrayOf(192.toByte(), 168.toByte(), 1, 20)), "\"HomeWifi\""))
-        assertTrue(NetworkRules.isIphoneHotspot(emptyList(), "\"Bhavish’s iPhone\""))
+        assertTrue(NetworkRules.isIphoneHotspot(emptyList(), "\"Sam’s iPhone\""))
     }
 
     @Test

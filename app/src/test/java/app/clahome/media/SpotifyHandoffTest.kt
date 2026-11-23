@@ -24,7 +24,7 @@ import org.junit.Test
  */
 class SpotifyHandoffTest {
 
-    private val iphone = SpotifyDevice(id = "phone", name = "Bhavish's iPhone", type = "Smartphone", isActive = true)
+    private val iphone = SpotifyDevice(id = "phone", name = "Sam's iPhone", type = "Smartphone", isActive = true)
     private val unit = SpotifyDevice(id = "unit", name = "CLA Home", type = "Tablet")
     private val speaker = SpotifyDevice(id = "spk", name = "Kitchen", type = "Speaker")
     private val laptop = SpotifyDevice(id = "mac", name = "MacBook", type = "Computer", isActive = true)
@@ -247,7 +247,7 @@ class SpotifyHandoffTest {
 
     @Test
     fun matcherNeverPicksThePhoneOrAnAppleDeviceOrARestrictedOne() {
-        assertNull(DeviceMatcher(listOf("Bhavish's iPhone")).pick(listOf(iphone), iphone))
+        assertNull(DeviceMatcher(listOf("Sam's iPhone")).pick(listOf(iphone), iphone))
         assertNull(DeviceMatcher(listOf("x")).pick(listOf(iphone, speaker), iphone))
         val newIpad = SpotifyDevice(id = "ipad", name = "iPad", type = "Tablet")
         assertNull(DeviceMatcher(listOf("x")).pick(listOf(iphone, newIpad), iphone, seenBefore = setOf("phone")))

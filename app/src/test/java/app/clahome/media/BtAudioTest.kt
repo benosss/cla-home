@@ -95,7 +95,7 @@ class BtAudioTest {
     @Test
     fun callAndPhonebookFramesAreIgnored() {
         val t = BtAudioTracker()
-        for (f in listOf("ID+447700900123", "PBJane Doe\n+447700900123", "MXO001122334455Bhavish's iPhone", "IG", "OK")) {
+        for (f in listOf("ID+447700900123", "PBJane Doe\n+447700900123", "MXO001122334455Sam's iPhone", "IG", "OK")) {
             assertFalse(f, t.apply(f.toByteArray(), 0))
         }
         assertEquals(BtAudioState(), t.state)
