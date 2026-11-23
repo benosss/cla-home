@@ -140,4 +140,37 @@ class PicksMappingTest {
         // The same song keeps its key and url while the queue is re-read.
         assertEquals(after, PicksMapping.upNext(afterQueue).single())
     }
+
+    @Test
+    fun upNextUsesAnAllowlistedCdnUrlWhenTheAppSharesNoBitmap() {
+        val picks = PicksMapping.upNext(
+            listOf(
+                QueueItem("Night Drive", "Tidewater", id = 4, artUrl = "https://i.scdn.co/image/ab12cd34"),
+                QueueItem("Coastline", "Quiet Pier", id = 5, artUrl = "https://images.example.test/coastline.jpg"),
+                QueueItem("Slow Burn", null, id = 6, artUrl = "http://i.scdn.co/image/ab12cd35"),
+            ),
+        )
+        assertEquals("served by the cover cache as is", "https://i.scdn.co/image/ab12cd34", picks[0].artUrl)
+        assertNull("not an image CDN we know: placeholder", picks[1].artUrl)
+        assertNull("HTTPS only", picks[2].artUrl)
+        assertNull(PicksMapping.queueArtId(picks[0].artUrl!!))
+    }
+
+    @Test
+    fun aSharedBitmapStillWinsOverACdnUrl() {
+        val art = androidx.compose.ui.graphics.ImageBitmap(1, 1)
+        val pick = PicksMapping.upNext(listOf(QueueItem("Night Drive", "Tidewater", art = art, id = 4, artUrl = "https://i.scdn.co/image/ab12"))).single()
+        assertTrue(pick.artUrl!!.startsWith(PicksMapping.QUEUE_ART_SCHEME))
+    }
+
+    @Test
+    fun aRenumberedQueueIdNeverReusesAnotherSongsCdnArt() {
+        // Id 1 was "Night Drive" with its image; after a skip id 1 is "Coastline" with its own image (or none).
+        val before = PicksMapping.upNext(listOf(QueueItem("Night Drive", "Tidewater", id = 1, artUrl = "https://i.scdn.co/image/aaaa"))).single()
+        val after = PicksMapping.upNext(listOf(QueueItem("Coastline", "Quiet Pier", id = 1, artUrl = "https://i.scdn.co/image/bbbb"))).single()
+        val bare = PicksMapping.upNext(listOf(QueueItem("Coastline", "Quiet Pier", id = 1))).single()
+        assertTrue(before.key != after.key)
+        assertEquals("https://i.scdn.co/image/bbbb", after.artUrl)
+        assertNull("no art of its own: the placeholder, never the old song's image", bare.artUrl)
+    }
 }

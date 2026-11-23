@@ -32,6 +32,11 @@ data class QueueItem(
     val art: ImageBitmap? = null,
     /** The session's queue id (`MediaSession.QueueItem.queueId`), for [MediaRepository.skipToQueueItem]; [NO_ID] = not playable. */
     val id: Long = NO_ID,
+    /**
+     * The item's art on an allowlisted image CDN (HTTPS) when the app shares a URL instead of a bitmap; loaded by the
+     * music card's cover cache. [art] wins when both are set.
+     */
+    val artUrl: String? = null,
 ) {
     val playable: Boolean get() = id != NO_ID
 

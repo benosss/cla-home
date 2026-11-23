@@ -13,10 +13,10 @@ import app.clahome.core.MediaState
 import app.clahome.core.Packages
 import app.clahome.core.QueueItem
 import app.clahome.core.SpeedSource
+import app.clahome.media.MediaModule
 import app.clahome.media.spotify.ApiResult
 import app.clahome.media.spotify.DeviceMatch
 import app.clahome.media.spotify.DeviceMatcher
-import app.clahome.media.spotify.OkHttpSpotifyApi
 import app.clahome.media.spotify.Pkce
 import app.clahome.media.spotify.PlayRequest
 import app.clahome.media.spotify.PlaylistsResponse
@@ -425,12 +425,7 @@ internal class MusicPicksImpl(
                 account = spotify,
                 api = api,
                 store = FilePicksStore { File(context.noBackupFilesDir, FilePicksStore.FILE_NAME) },
-                covers = CoverLoader(
-                    httpClient = { OkHttpSpotifyApi.sharedClient },
-                    dir = { File(context.cacheDir, CoverLoader.DIR_NAME) },
-                    io = env.dispatchers.io,
-                    scope = env.scope,
-                ),
+                covers = MediaModule.covers(graph),
                 player = PlayOnCar(
                     api = api,
                     car = spotify,
