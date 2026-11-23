@@ -40,7 +40,10 @@ import app.clahome.system.waze.WazeWindowMachine.Timer
  *   on the main display some other way).
  * - **Stay guard** ([WazeStayGuard]): for 20 s after every start into the panel, and on every task-stack change
  *   Android reports, Waze found on the main display without the owner asking for full screen comes back the
- *   size-neutral way, even while our Home is hidden behind it (a cold start's splash moves it there).
+ *   size-neutral way, even while our Home is hidden behind it (a cold start's splash moves it there). After a cold
+ *   start it waits until Waze has started up (moving it earlier crashes it); while Waze covers our Home, our Home
+ *   comes to the front first (a start into our display is ignored otherwise) and the checks go on, with a growing
+ *   pause, until Waze is back.
  */
 @SuppressLint("ViewConstructor")
 internal class WazePanelView(context: Context, private val host: WazeHostImpl) : FrameLayout(context) {
@@ -77,15 +80,16 @@ internal class WazePanelView(context: Context, private val host: WazeHostImpl) :
             val av = activityView ?: return
             if (!isAttachedToWindow || wazeStarted) return
             if (host.launchIntent() == null) return host.onStrategyFailed(WazeStrategy.ACTIVITY_VIEW, "not installed")
+            val before = landing()
             // A Waze task already on the main display (a leftover from our previous process: Android 9 moves the tasks
             // of a removed ActivityView display there) comes back the size-neutral way.
-            if (policy.attempts == 0 && Hidden.virtualDisplay(av) != null && landing() == Landing.MAIN) {
+            if (policy.attempts == 0 && Hidden.virtualDisplay(av) != null && before == Landing.MAIN) {
                 wazeStarted = true
                 policy.onStarted()
-                execute(machine.adoptFromMain())
+                execute(machine.adoptFromMain(showHome = wazeCoversHome(before)))
                 return
             }
-            val (result, detail) = startEntry(av)
+            val (result, detail) = startEntry(av, cold = WazeStayGuard.isColdStart(before))
             when (result) {
                 Hidden.StartResult.STARTED -> {
                     wazeStarted = true
@@ -107,13 +111,31 @@ internal class WazePanelView(context: Context, private val host: WazeHostImpl) :
         }
     }
 
-    /** Re-sends the start after a backoff pause. */
+    /**
+     * Re-sends the start after a backoff pause. If Waze is in front over our Home by then, our Home comes first: a start
+     * into our display is ignored while Waze's task is the top of the focused stack.
+     */
     private val relaunch: Runnable = Runnable {
+        if (activityView == null || !isAttachedToWindow || shown != WazeStrategy.ACTIVITY_VIEW) return@Runnable
+        if (wazeCoversHome(landing())) {
+            host.showOurHome()
+            removeCallbacks(relaunchNow)
+            postDelayed(relaunchNow, HOME_FIRST_MS)
+        } else {
+            relaunchNow.run()
+        }
+    }
+
+    private val relaunchNow: Runnable = Runnable {
         if (activityView == null || !isAttachedToWindow || shown != WazeStrategy.ACTIVITY_VIEW) return@Runnable
         wazeStarted = false
         readyAttempts = 0
         tryStart.run()
     }
+
+    /** Waze in front on the main display with our Home hidden behind it (not behind some other app). */
+    private fun wazeCoversHome(where: Landing): Boolean =
+        where == Landing.MAIN && !host.homeVisible() && Hidden.focusedTopPackage() == Packages.WAZE
 
     /** Where Waze landed after a start into the ActivityView; see [WazeLaunchPolicy]. */
     private val verifyLanding: Runnable = object : Runnable {
@@ -136,10 +158,14 @@ internal class WazePanelView(context: Context, private val host: WazeHostImpl) :
                 }
                 is WazeLaunchPolicy.Decision.CheckAgain -> postDelayed(this, d.delayMs)
                 is WazeLaunchPolicy.Decision.Relaunch -> {
-                    host.warn("Waze not in the panel (${d.why}); start ${d.attempt} in ${d.delayMs / 1000} s")
-                    if (where == Landing.MAIN || where == Landing.UNKNOWN_HOME_COVERED) host.showOurHome()
+                    val onMain = where == Landing.MAIN || where == Landing.UNKNOWN_HOME_COVERED
+                    // A cold start's MainActivity moved before it has a window crashes Waze: wait out the hold.
+                    val delay = if (onMain) maxOf(d.delayMs, stayGuard.holdRemainingMs(SystemClock.elapsedRealtime())) else d.delayMs
+                    host.warn("Waze not in the panel (${d.why}); start ${d.attempt} in ${(delay + 999) / 1000} s")
+                    if (onMain) host.showOurHome()
                     removeCallbacks(relaunch)
-                    postDelayed(relaunch, d.delayMs)
+                    removeCallbacks(relaunchNow)
+                    postDelayed(relaunch, delay)
                 }
                 is WazeLaunchPolicy.Decision.GiveUp -> {
                     verifying = false
@@ -169,14 +195,16 @@ internal class WazePanelView(context: Context, private val host: WazeHostImpl) :
         val interval = if (displays == null) RELAUNCH_MIN_INTERVAL_MS else minIntervalMs
         val away = displays == null || where == Landing.MAIN || where == Landing.NOWHERE
         if (!away || SystemClock.elapsedRealtime() - lastRelaunchAtMs < interval) return false
+        // Waze still in its cold start: moving it now could crash it; the stay guard brings it back after the hold.
+        if (where == Landing.MAIN && stayGuard.holdRemainingMs(SystemClock.elapsedRealtime()) > 0) return false
         lastRelaunchAtMs = SystemClock.elapsedRealtime()
         if (where == Landing.MAIN) {
-            execute(machine.adoptFromMain())
+            execute(machine.adoptFromMain(showHome = wazeCoversHome(where)))
             return true
         }
         if (host.launchIntent() == null) return false
         if (displays != null) host.warn("Waze was gone; relaunching it in the panel")
-        val (result, _) = startEntry(av)
+        val (result, _) = startEntry(av, cold = where == Landing.NOWHERE)
         if (result == Hidden.StartResult.STARTED) {
             policy.reset()
             policy.onStarted()
@@ -218,6 +246,7 @@ internal class WazePanelView(context: Context, private val host: WazeHostImpl) :
                 Action.ResizeToPanel -> resizeDisplay(toScreen = false)
                 Action.MoveToMain -> host.moveToMain()
                 Action.StartInPanel -> startInPanel()
+                Action.ShowHome -> host.showOurHome()
                 Action.CheckLanding -> {
                     val where = landing()
                     if (where == Landing.OURS || where == Landing.UNKNOWN_HOME_VISIBLE) {
@@ -267,9 +296,10 @@ internal class WazePanelView(context: Context, private val host: WazeHostImpl) :
 
     /**
      * Starts Waze into our display with the host's entry intent ([WazeEntry]: MainActivity without the splash when
-     * allowed). A refused direct start falls back to the launcher activity at once, for good. Arms the stay guard.
+     * allowed). A refused direct start falls back to the launcher activity at once, for good. Arms the stay guard;
+     * [cold]: Waze had no task before this start, so the guard holds off moving it while it starts up.
      */
-    private fun startEntry(av: View): Pair<Hidden.StartResult, String?> {
+    private fun startEntry(av: View, cold: Boolean = false): Pair<Hidden.StartResult, String?> {
         val intent = host.launchIntent() ?: return Hidden.StartResult.FAILED to "not installed"
         host.noteEntry()
         var result = Hidden.startInActivityView(av, intent)
@@ -278,23 +308,21 @@ internal class WazePanelView(context: Context, private val host: WazeHostImpl) :
             val launcher = host.launchIntent() ?: return result
             result = Hidden.startInActivityView(av, launcher)
         }
-        if (result.first == Hidden.StartResult.STARTED) armStayGuard()
+        if (result.first == Hidden.StartResult.STARTED) armStayGuard(cold)
         return result
     }
 
-    private fun armStayGuard() {
-        stayGuard.onStartedInPanel(SystemClock.elapsedRealtime())
+    private fun armStayGuard(cold: Boolean = false) {
+        stayGuard.onStartedInPanel(SystemClock.elapsedRealtime(), cold)
         removeCallbacks(stayCheck)
         postDelayed(stayCheck, stayGuard.checkEveryMs)
     }
 
-    /** Every second while the guard is armed: Waze still on our display? */
-    private val stayCheck: Runnable = object : Runnable {
-        override fun run() {
-            checkStay()
-            if (stayGuard.armed(SystemClock.elapsedRealtime())) postDelayed(this, stayGuard.checkEveryMs)
-        }
-    }
+    /**
+     * Every second while the guard is armed (after a start, during a cold-start hold, and while Waze covers our Home):
+     * Waze still on our display? Runs while our Home is hidden too, unlike [keepEmbedded].
+     */
+    private val stayCheck = Runnable { checkStay() }
 
     private val taskEventCheck = Runnable { checkStay() }
 
@@ -312,11 +340,21 @@ internal class WazePanelView(context: Context, private val host: WazeHostImpl) :
         var where = landing()
         // Without the stacks: Waze focused while our Home is covered means it is in front on the main display.
         if (where == Landing.UNKNOWN_HOME_COVERED && Hidden.focusedTopPackage() == Packages.WAZE) where = Landing.MAIN
-        when (val d = stayGuard.check(SystemClock.elapsedRealtime(), where, machine.fullScreen, machine.busy, verifying)) {
+        val now = SystemClock.elapsedRealtime()
+        val covers = wazeCoversHome(where)
+        when (val d = stayGuard.check(now, where, machine.fullScreen, machine.busy, verifying, coversHome = covers)) {
             WazeStayGuard.Decision.Stay -> Unit
-            is WazeStayGuard.Decision.PullBack -> execute(machine.adoptFromMain(d.why))
+            is WazeStayGuard.Decision.PullBack -> execute(machine.adoptFromMain(d.why, showHome = d.showHome))
+            is WazeStayGuard.Decision.Wait -> {
+                host.log(d.why)
+                // Our Home in front meanwhile, not Waze drawn at the panel's scale over it; Waze itself stays put.
+                if (d.showHome) host.showOurHome()
+            }
             is WazeStayGuard.Decision.Leave -> host.warn(d.why)
         }
+        // One loop, whether this check came from the timer or a task-stack event.
+        removeCallbacks(stayCheck)
+        if (stayGuard.armed(now)) postDelayed(stayCheck, stayGuard.checkEveryMs)
     }
 
     /** Resizes our virtual display to the screen (size and density) or back to the panel. */
@@ -448,6 +486,7 @@ internal class WazePanelView(context: Context, private val host: WazeHostImpl) :
         wazeStarted = false
         verifying = false
         policy.reset()
+        stayGuard.reset()
         execute(machine.reset())
         if (taskEventsHandle == null) {
             taskEventsHandle = Hidden.registerTaskStackListener(taskEvents)
@@ -497,6 +536,7 @@ internal class WazePanelView(context: Context, private val host: WazeHostImpl) :
     fun releaseEmbedded() {
         removeCallbacks(tryStart)
         removeCallbacks(relaunch)
+        removeCallbacks(relaunchNow)
         removeCallbacks(embedRunnable)
         removeCallbacks(verifyLanding)
         removeCallbacks(keepEmbedded)
@@ -568,6 +608,9 @@ internal class WazePanelView(context: Context, private val host: WazeHostImpl) :
         const val KEEP_EMBEDDED_MS = 5_000L
         const val REEMBED_MIN_INTERVAL_MS = 10_000L
         const val SURFACE_FALLBACK_MS = 300L
+
+        /** Our Home brought to the front before a re-start: the activity manager has it on top well within this. */
+        const val HOME_FIRST_MS = 400L
 
         /** After Waze is seen on our display: time for its first frames (about 19 at 47 Hz). */
         const val DRAW_SETTLE_MS = 400L
