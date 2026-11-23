@@ -141,6 +141,22 @@ Tag `com.backaudio.android.driver.bluetooth.BluetoothProtocolAnalyzer2`, prefix 
 | `IA: HFP断开` / `IB: HFP连接成功` | HFP down / up | phone disconnected (call ends) / connected |
 | ` hexstring: MX0<12-char address><name>` | connected device | `connectedPhone` = name |
 | `PB: name=<n> number=<x>`, `PD: ...` | phonebook / call records | caller names (memory only, last 9 digits match) |
+| `MI: -+- <title>...`, `MA: 音乐暂停中/连接成功`, `MB: 音乐播放中`, `MU: 2` / `MU: 3` | BT music info / paused / playing | live only: evidence of a connected phone |
+| `MY: A2DP断开`, `MU: 1` | A2DP down / music disconnected | not evidence (logged right after `IA:`) |
+
+**Connected phone after our own restart (car 2026-11-23).** The connect lines (`IB:`, `MG3`/CONNECTED, `MX0`) are
+logged only when the phone connects; this unit's log ring is wiped every few minutes, so after a deploy, crash or
+the stock force-stop at ACC off the start-up seed usually lacks them and Quick controls said "No phone connected"
+with the phone connected. Now (`CallTracker`, `PhoneStore`, `CarLogPipeline`):
+
+- **Evidence**: a *live* music line above, or a live call line (`ID:`, `IR:`, `IC:`, `IG:`, `MG` INCOMING_CALL /
+  CALLING_OUT / TALKING), counts as connected. Name = last `MX0` name seen, else "Phone". In the 2026-11-22/23
+  captures these lines never appear between `IA:`/`UNCONNECT` and the next `IB:`. Replayed ones are not evidence.
+- **Saved phone** (device-protected prefs `car_phone`): written only from live lines (connect or evidence; the time
+  refreshed at most every 5 min), cleared on any `IA:`, `UNCONNECT`, `INITIALIZING` and on `onEnterStandbyMode`
+  (live or replayed). At start it is restored only if saved in this boot (`BootId`) and confirmed live within the
+  last 4 h, then the seed can still clear it. The captures show `IA:` + `UNCONNECT` within a second of every ACC
+  off and `IS:`, `IA:` a few seconds after every wake, so a stale restore ends at the next wake at the latest.
 
 This matches the stock BluetoothService's own idea of "in a call" (`iIsCallingInButNotalkingState` set by
 incoming/calling-out, cleared by connected/connecting/talking; `isCalling` set by talking/incoming), which is

@@ -158,6 +158,9 @@ Goal: install, first boot, everything works while parked.
 - [ ] Outgoing call from the iPhone: the call banner shows.
 - [ ] Note: does the stock call window ALSO show over our Home (duplicate)?
 - [ ] Phone page → Open phone: the stock phone screen comes to the front.
+- [ ] Phone connected, then a deploy (or ACC off/on cycle): Quick controls → Phone Bluetooth shows the phone
+      (not "No phone connected") without reconnecting it; play BT music if it doesn't. Turn the iPhone's
+      Bluetooth off: it says "No phone connected" within a few seconds and stays so after another deploy.
 
 **Stock screens**
 - [ ] Settings → Mercedes system settings: the stock settings come to the front.

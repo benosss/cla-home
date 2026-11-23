@@ -17,6 +17,16 @@ import app.clahome.core.CallState
  * | `MG: onPhoneStatus() <EPhoneStatus>` | module status (CONNECTED = idle, TALKING, ...) |
  * | `PB: name=<n> number=<x>`, `PD: ...` | phonebook / call-record entry (used only to name callers, kept in memory) |
  * | ` hexstring: MX0<12-char address><name>` | the connected phone's name |
+ * | `MI: -+- <title>...`, `MA: ...`, `MB: ...`, `MU: 2` / `MU: 3` | BT music info / paused / playing (A2DP + AVRCP) |
+ *
+ * **Connection evidence.** The connect lines (`IB:`, `MG: ... CONNECTED`, `MX0`) are logged only when the phone
+ * connects, so after our own process restarts (deploy, crash, the stock launcher's force-stop) the start-up seed
+ * usually no longer holds them. Lines the module logs only while a phone is connected therefore count as a
+ * connection too, but only when [live] (a replayed one may predate a disconnect that was wiped from the ring):
+ * the music lines above (car captures 2026-11-22/23: never seen after `IA:`/`UNCONNECT` before the next `IB:`;
+ * `MU: 1` and `MY:` are their disconnected forms and are not evidence) and the call lines (`ID:`, `IR:`, `IC:`,
+ * `IG:`, `MG: ... INCOMING_CALL/CALLING_OUT/TALKING`). The name is then the last `MX0` name seen (or [restore]d),
+ * else [DEFAULT_PHONE_NAME]. Disconnects stay `IA:` and `MG: ... UNCONNECT/INITIALIZING`.
  *
  * Names and numbers stay in memory and are never logged. Not thread-safe; one caller.
  */
@@ -28,6 +38,16 @@ class CallTracker(private val wallClock: () -> Long) {
         private set
     var connectedPhone: String? = null
         private set
+
+    /**
+     * Counts live lines that confirmed a phone connection (connect lines and evidence lines): the pipeline saves
+     * the phone name when this moves, so only something the module said live is ever persisted.
+     */
+    var liveConfirmations = 0
+        private set
+
+    /** The last phone name from an `MX0` line (or [restore]); kept across a disconnect to name the next evidence. */
+    private var lastKnownName: String? = null
 
     private val phonebook = LinkedHashMap<String, String>()
     private var callStartWallMs = 0L
@@ -48,20 +68,37 @@ class CallTracker(private val wallClock: () -> Long) {
         if (live) lastBtLineAtMs = nowMs
         val before = Triple(state, recent, connectedPhone)
         when {
-            body.startsWith(" hexstring: MX0") -> deviceName(body.removePrefix(" hexstring: MX0"))
+            body.startsWith(" hexstring: MX0") -> deviceName(body.removePrefix(" hexstring: MX0"), live)
             body.startsWith("PB: ") -> phonebookEntry(body.removePrefix("PB: "))
             body.startsWith("PD: ") -> phonebookEntry(body.removePrefix("PD: "))
             body.startsWith("IA:") -> { connectedPhone = null; endCall() }
-            body.startsWith("IB:") -> if (connectedPhone == null) connectedPhone = DEFAULT_PHONE_NAME
+            body.startsWith("IB:") -> connected(live)
             body.startsWith("MG: onPhoneStatus() ") -> status(body.removePrefix("MG: onPhoneStatus() ").trim(), nowMs, live)
             !live -> Unit
-            body.startsWith("ID: onIncomingCall() ") -> ring(body.removePrefix("ID: onIncomingCall() ").trim(), nowMs)
-            body.startsWith("IR: onPhoneCallingOut() ") -> dial(body.removePrefix("IR: onPhoneCallingOut() ").trim(), nowMs)
-            body.startsWith("IC:") -> dial(null, nowMs)
-            body.startsWith("IG:") -> talk(nowMs)
+            MUSIC_EVIDENCE.any { body.startsWith(it) } -> connected(live = true)
+            body.startsWith("ID: onIncomingCall() ") -> { connected(live = true); ring(body.removePrefix("ID: onIncomingCall() ").trim(), nowMs) }
+            body.startsWith("IR: onPhoneCallingOut() ") -> { connected(live = true); dial(body.removePrefix("IR: onPhoneCallingOut() ").trim(), nowMs) }
+            body.startsWith("IC:") -> { connected(live = true); dial(null, nowMs) }
+            body.startsWith("IG:") -> { connected(live = true); talk(nowMs) }
             body.startsWith("IF:") -> endCall()
         }
         return before != Triple(state, recent, connectedPhone)
+    }
+
+    /**
+     * The phone name saved before this process started, still trusted by the caller (see `PhoneStore`). Shown until
+     * the log says otherwise: a disconnect line clears it, an `MX0` line renames it. Call before the first line.
+     */
+    fun restore(name: String) {
+        val clean = name.trim().take(MAX_NAME).ifEmpty { return }
+        lastKnownName = clean
+        if (connectedPhone == null) connectedPhone = clean
+    }
+
+    /** A line that only exists while a phone is connected (or a connect line). */
+    private fun connected(live: Boolean) {
+        if (connectedPhone == null) connectedPhone = lastKnownName ?: DEFAULT_PHONE_NAME
+        if (live) liveConfirmations++
     }
 
     /**
@@ -85,12 +122,12 @@ class CallTracker(private val wallClock: () -> Long) {
             "UNCONNECT", "INITIALIZING" -> { connectedPhone = null; endCall() }
             "CONNECTING" -> endCall()
             "CONNECTED" -> {
-                if (connectedPhone == null) connectedPhone = DEFAULT_PHONE_NAME
+                connected(live)
                 endCall()
             }
-            "INCOMING_CALL" -> if (live && state !is CallState.Ringing) ring(null, nowMs)
-            "CALLING_OUT" -> if (live && state !is CallState.Dialing) dial(null, nowMs)
-            "TALKING", "MULTI_TALKING" -> if (live) talk(nowMs)
+            "INCOMING_CALL" -> if (live) { connected(live = true); if (state !is CallState.Ringing) ring(null, nowMs) }
+            "CALLING_OUT" -> if (live) { connected(live = true); if (state !is CallState.Dialing) dial(null, nowMs) }
+            "TALKING", "MULTI_TALKING" -> if (live) { connected(live = true); talk(nowMs) }
         }
     }
 
@@ -141,10 +178,13 @@ class CallTracker(private val wallClock: () -> Long) {
         if (entry != null) recent = (listOf(entry) + recent).take(MAX_RECENT)
     }
 
-    private fun deviceName(rest: String) {
+    private fun deviceName(rest: String, live: Boolean) {
         if (rest.length <= ADDRESS_LEN) return
         val name = rest.substring(ADDRESS_LEN).trim().take(MAX_NAME)
-        if (name.isNotEmpty()) connectedPhone = name
+        if (name.isEmpty()) return
+        connectedPhone = name
+        lastKnownName = name
+        if (live) liveConfirmations++
     }
 
     private fun phonebookEntry(rest: String) {
@@ -172,6 +212,9 @@ class CallTracker(private val wallClock: () -> Long) {
         private const val MAX_RECENT = 6
         private const val MAX_NAME = 48
         private const val MAX_PHONEBOOK = 3_000
-        private const val DEFAULT_PHONE_NAME = "Phone"
+        const val DEFAULT_PHONE_NAME = "Phone"
+
+        /** BT music lines logged only while a phone is connected (see the class KDoc); `MU: 1` = disconnected. */
+        private val MUSIC_EVIDENCE = listOf("MI: ", "MA:", "MB:", "MU: 2", "MU: 3")
     }
 }
