@@ -60,7 +60,7 @@ class AppCatalogTest {
     fun romAppsNeedTheAllowListButTheOwnersAppsShow() {
         // ROM apps: only the allow-list (and the pinned apps, whose tiles are fixed).
         assertFalse(AppCatalog.isListed(LaunchableApp("com.google.android.apps.photos", "Photos", system = true)))
-        assertTrue(AppCatalog.isListed(LaunchableApp("com.android.chrome", "Chrome", system = true)))
+        assertFalse("Chrome is only for the sign-in", AppCatalog.isListed(LaunchableApp("com.android.chrome", "Chrome", system = true)))
         assertTrue(AppCatalog.isListed(LaunchableApp("com.google.android.youtube", "YouTube", system = true)))
         for (pkg in AppCatalog.PINNED) assertTrue(pkg, AppCatalog.isListed(LaunchableApp(pkg, pkg, system = true)))
         // The owner's: installed from Play, or a ROM app the Play Store updated.

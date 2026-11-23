@@ -55,11 +55,14 @@ internal object AppCatalog {
     /** The fixed tiles at the start of the page: the [PINNED] apps plus Mercedes (the car's original screen, no package). */
     const val PINNED_TILES = 7
 
-    /** Never listed (rule 1). */
-    val EXCLUDED = setOf(Packages.SELF, Packages.STOCK_LAUNCHER, "com.whatsapp", "com.whatsapp.w4b")
+    /**
+     * Never listed (rule 1). Chrome is installed only for the Spotify sign-in (the unit's WebView is too old); the owner
+     * doesn't browse on the car (car test 2026-11-23), so it has no tile.
+     */
+    val EXCLUDED = setOf(Packages.SELF, Packages.STOCK_LAUNCHER, "com.whatsapp", "com.whatsapp.w4b", "com.android.chrome")
 
     /** ROM apps that are worth a tile (rule 2). Short on purpose: an allow-list, not an ever-growing deny-list. */
-    val SYSTEM_ALLOWED = setOf("com.android.chrome", "com.google.android.youtube")
+    val SYSTEM_ALLOWED = setOf("com.google.android.youtube")
 
     /**
      * The stock ROM's extras (rule 4). The vendor preinstalls some of them as ordinary apps, so FLAG_SYSTEM alone
