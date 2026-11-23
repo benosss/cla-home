@@ -73,15 +73,18 @@ and isolated. Fictional names only; no real places, people, numbers or track tit
      down.
 - **Status.** Open. The canbox AUX switch doesn't work; next-start test pending.
 
-## 4. CLA Home, Waze and Spotify force-stopped while parked
-
-- **Evidence.** `ActivityManager: Killing ... stop com.spotify.music` at 12:02:35, `stop com.waze` at
-  12:08:43, `stop app.clahome` + Spotify at 12:09:13. Same pid for the stock launcher; uptime unchanged (no
-  reboot). The log ring is wiped every few minutes on this unit, so the trigger isn't visible.
-- **Possible cause.** The standby path (ROUND3-SPEC section 10) or a stock clean-up. Not confirmed.
-- **Effect.** On restart Waze showed its full-width splash (the known cold-start bug, fixed on fix/r2). Two HOME
-  presses re-docked it.
-- **Status.** Open. Run a live `adb logcat` capture during the next test.
+- **Corrections (2026-11-23).**
+  - The ROM does send `com.unibroad.AudioFocus` (from `MediaFocusControl.requestAudioFocus`) when an app newly
+    takes audio focus from another holder: Spotify at 12-22 12:36:59 and 12:50:39, FM radio at 12:54:15. A
+    pause/play inside an app that already holds focus sends nothing (the 11:55 test). So the stock Auto switch
+    does fire; only the canbox's AUX command fails.
+  - The canbox reports `source--RADIO` in every log we have, including 12-23 10:13-10:20 after the owner had set
+    AUX by hand and Spotify played. `source--AUX` has never been seen. The music card's "The car is on Radio"
+    hint therefore shows even on AUX (screenshot 12-23 10:20). r2 and r3/home still have the hint.
+- **Owner (2026-11-23).** "Just set it to aux for now", no alert on the Home screen when on AUX, and maybe an AUX
+  button on the bottom-left card. An AUX button needs a command the car accepts; none found yet.
+- **Plan change.** Remove the hint (and its "Open the car's radio" button) from the music card before the r3
+  install. Done on branch fix/car2 (on top of r3/home), with a test that no hint shows while the car reports Radio.
 
 ## 2. Spotify handoff does nothing
 
@@ -102,3 +105,40 @@ and isolated. Fictional names only; no real places, people, numbers or track tit
     to AUX when BT music starts. The card shows the Bluetooth player.
   - Optional iPhone Shortcut: "when Benz_0327 connects, Play".
 - **Status.** Open. Needs entry 1 working.
+
+## 4. CLA Home, Waze and Spotify force-stopped while parked
+
+- **Evidence.** `ActivityManager: Killing ... stop com.spotify.music` at 12:02:35, `stop com.waze` at
+  12:08:43, `stop app.clahome` + Spotify at 12:09:13. Same pid for the stock launcher; uptime unchanged (no
+  reboot). The log ring is wiped every few minutes on this unit, so the trigger isn't visible.
+- **Cause (confirmed 12-22 12:45 from a live log).** Every ACC off: the stock `enterAcc` runs `stopOtherAPP`, which
+  force-stops every non-stock task (CLA Home, Waze, Spotify), then shows its own Launcher. Same before any of our
+  changes (10:43, 10:59). Round 3 `WakeRecovery` brings Home back at the next wake; fix/car2 adds the stock media
+  restore (entry 5).
+- **Effect.** On restart Waze showed its full-width splash (the known cold-start bug, fixed on fix/r2). Two HOME
+  presses re-docked it.
+- **Status.** Fix in the r3 + fix/car2 install; verify on the car.
+
+## 5. The unit's own FM radio app opens at start-up and takes the audio
+
+- **Symptom (2026-11-23 10:05).** First screen after ignition: the unit's FM radio app (`com.android.fmradio`,
+  not the car's radio) full screen. Spotify silent although the owner had set the car to AUX.
+- **Evidence.**
+  - 12-22 12:53:55 ACC off: enterAcc, the stock launcher kills our apps and SystemUI Recents ends up focused.
+  - 12-22 12:54:14 `START ... cmp=com.android.fmradio/.FmMainActivity flg=0x10300000` (launched from Recents),
+    FmService takes audio focus, the ROM's focus broadcast makes the stock launcher save `packageName` =
+    com.android.fmradio and `MEDIA_TYPE` = 5 (after enterAcc had already run, so nothing reset it).
+  - 12-23 10:05:53 (about 20 s after boot) the stock `recoverMedia` ran `startAppByPkg(packageName)`: usagestats
+    `MOVE_TO_FOREGROUND com.android.fmradio`. FmService held the audio focus; Spotify was not running.
+  - Fixed live at 10:19: force-stop FM radio, HOME, media PLAY key (Spotify resumed in the background).
+- **Not covered by round 3.** r3 `WakeRecovery` brings Home to the front only when the stock Launcher is in front
+  after a standby in the same boot. Here another app was in front, after a cold boot. The same path also
+  reopens Spotify full screen at the next start if it was playing at ACC off (stock `packageName` = Spotify).
+- **Fix plan.**
+  1. Disable the unit's FM app (`pm disable-user`, reversible; the car's own tuner stays the radio). Done
+     2026-11-23 ~10:25 with the owner's OK ("fix it"). Undo: `pm enable com.android.fmradio`.
+  2. In CLA Home: when the stock logs `ENTERACC: VariableManage.musicType = 5` (it is about to reopen its last
+     media app), at wake or boot, bring Home to the front about 2 s later and let the music keep playing in the
+     background. Not for CarPlay, calls or reverse. Done on fix/car2: `ENTERACC` tag read, `StockEvent.MediaRestore`,
+     `WakeRecovery` restore checks at 3 s and 8 s, resume via the card's play.
+- **Status.** Fixed on fix/car2, to verify on the car after the install.
