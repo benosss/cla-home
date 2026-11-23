@@ -142,3 +142,42 @@ and isolated. Fictional names only; no real places, people, numbers or track tit
      background. Not for CarPlay, calls or reverse. Done on fix/car2: `ENTERACC` tag read, `StockEvent.MediaRestore`,
      `WakeRecovery` restore checks at 3 s and 8 s, resume via the card's play.
 - **Status.** Fixed on fix/car2, to verify on the car after the install.
+
+## 6. Start-up fix didn't run after an off/on (build 1073)
+
+- **Evidence (11-23 10:59-11:01).** The stock force-stop at ACC off; Android restarted our process only to rebind
+  WazeNotificationListener (and a HomeActivity process start). Nothing called `AppGraph.start()`, so CarCoreService
+  and the log reader were down; the live `ENTERACC: VariableManage.musicType = 5` at 11:01:14 went unseen and Spotify
+  stayed full screen, paused.
+- **Fix (build 1075, installed 11:18).** WazeNotificationListener.onCreate starts the app graph.
+- **Status.** Owner off/on test pending.
+
+## 7. Waze full screen after a wake
+
+- **Evidence (11-23 11:04).** Cold start after the stock force-stop: the splash moved MainActivity to the main
+  display; four pull-backs failed during Waze's own start-up, the guard gave up, and nothing acted until two HOME
+  presses at ~11:06 (then one start docked it in 1 s).
+- **Status.** Fix in progress (branch fix/car2-waze).
+
+## 8. No sound after an off/on (11:06)
+
+- **Evidence.** Spotify playing with focus, music stream not muted, the stock launcher's normal "music started" path
+  (same as 10:20 when it was heard). The canbox always reports Radio, so the car's source can't be read. Owner rebooted
+  and it played again. Likely the car's own source/volume; not confirmed.
+- **Status.** Watch.
+
+## 9. Owner requests and findings, 11-23 ~11:15
+
+- **Waze typing.** The full-width keyboard on a 1920 px screen is hard to use. Done: default keyboard switched to
+  Gboard (installed), whose Floating mode gives a small movable keyboard. Owner to try.
+- **Boot animation.** `/system/media/bootanimation_38.zip` (Mercedes; 39 = AMG, 40 = 1024x600), chosen by
+  `sys.bootlogo.index`. Done: `deploy/bootanim-off.sh` (our init file sets `debug.sf.nobootanimation=1`; files left in
+  place; undo `deploy/bootanim-restore.sh --backup deploy/backups/20261123-112150-bootanim`). A static firmware logo
+  may still show first. Own splash later.
+- **Spotify sign-in.** The only WebView provider is `com.android.webview` 66 (AOSP); Play can't update it, and the
+  sign-in keeps its WebView >= 80 floor. Chrome installed from Play; sign-in via Chrome in progress (fix/car2-signin).
+- **Quick controls "No phone connected"** while the phone is connected: connect lines missing from the start-up seed
+  after our restarts. Fixed on fix/car2-btphone (evidence lines + boot-scoped saved phone).
+- **Up next covers / current art missing:** only shared bitmaps were used. Fixed on fix/car2-art (icon URIs, allowlisted
+  CDN hosts, one diagnostic line per source).
+- **Phone off the right-hand rail.** Done on fix/car2.
