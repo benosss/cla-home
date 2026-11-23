@@ -209,4 +209,34 @@ class CarLogPipelineTest {
         assertTrue(p.state.value.hasData)
         assertTrue(s.isEmpty())
     }
+
+    @Test
+    fun theStockMediaRestoreLineIsALiveStockEvent() = runTest {
+        val p = pipeline()
+        val stock = mutableListOf<StockEvent>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { p.stockEvents.collect { stock += it } }
+        // Seeded (old) lines never trigger an action; the other ENTERACC lines aren't the restore.
+        p.process("11-23 10:05:51.000 E/ENTERACC( 1000: 2493): VariableManage.musicType = 5", false, 0)
+        p.process("11-23 10:05:52.000 E/ENTERACC( 1000: 2493): enterAcc VariableManage.iAccOff = false", true, 1)
+        p.process("11-23 10:05:52.100 E/ENTERACC( 1000: 2493): wakeUpFromAcc end", true, 2)
+        runCurrent()
+        assertTrue(stock.isEmpty())
+        p.process("11-23 10:05:53.000 E/ENTERACC( 1000: 2493): VariableManage.musicType = 5", true, 3)
+        p.process("11-23 10:05:54.000 E/ENTERACC( 1000: 2493): VariableManage.musicType = 0", true, 4)
+        runCurrent()
+        assertEquals(listOf(StockEvent.MediaRestore(5), StockEvent.MediaRestore(0)), stock)
+        // Another app writing the stock tag doesn't count (I2).
+        p.process("11-23 10:05:55.000 E/ENTERACC( 10123: 4444): VariableManage.musicType = 5", true, 5)
+        runCurrent()
+        assertEquals(2, stock.size)
+    }
+
+    @Test
+    fun musicTypeParsesOnlyTheRecoverMediaLine() {
+        assertEquals(5, app.clahome.car.decode.StockLogParser.musicType("VariableManage.musicType = 5"))
+        assertEquals(0, app.clahome.car.decode.StockLogParser.musicType(" VariableManage.musicType = 0 "))
+        assertNull(app.clahome.car.decode.StockLogParser.musicType("enterAcc VariableManage.iAccOff = true"))
+        assertNull(app.clahome.car.decode.StockLogParser.musicType("VariableManage.musicType = x"))
+        assertNull(app.clahome.car.decode.StockLogParser.musicType("VariableManage.musicType = 12345"))
+    }
 }

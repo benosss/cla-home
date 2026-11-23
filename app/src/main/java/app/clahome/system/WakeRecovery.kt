@@ -42,6 +42,12 @@ internal interface WakeScreen {
 
     /** Brings HomeActivity to the front, keeping its current page. */
     fun bringHomeToFront()
+
+    /** Something plays on the unit now (a media session or the phone's Bluetooth audio). */
+    fun musicPlaying(): Boolean
+
+    /** Play on the last music app, in the background (the play key reaches it even when its process is gone). */
+    fun resumeMusic()
 }
 
 /** Why the recovery did or didn't bring Home to the front, for the log and the tests. */
@@ -69,13 +75,26 @@ internal enum class WakeDecision {
  * owner: not if they opened a stock screen through us in the last [OWNER_INTENT_MS], not during a call, not in
  * reverse, not in standby; and at most once per wake. It never disables or patches the stock launcher. Not
  * thread-safe: [WakeRecoveryRunner] drives it from one coroutine.
+ *
+ * The stock media restore (car test 2026-11-23): at boot and about 1.5 s after each wake the stock `recoverMedia`
+ * reopens its last third-party media app full screen when music was playing at the ACC off (it once reopened the
+ * unit's FM radio app at a cold start). [onMediaRestore] arms a check that also brings Home back over that app (not
+ * over CarPlay), and the music it played resumes in the background.
  */
 internal class WakeRecovery(private val clock: Clock, private val screen: WakeScreen) {
     private var armed = false
 
+    /** The stock launcher is reopening its last media app: that app in front isn't the owner's choice. */
+    private var restoring = false
+
+    /** Music was playing at the ACC off (the restore says so) and hasn't been resumed yet. */
+    private var resumePending = false
+
     /** ACC off: nothing to do until the next wake. */
     fun onStandby() {
         armed = false
+        restoring = false
+        resumePending = false
     }
 
     /** A wake signal: arms one check, due [SETTLE_MS] from now. */
@@ -83,12 +102,34 @@ internal class WakeRecovery(private val clock: Clock, private val screen: WakeSc
         armed = true
     }
 
-    /** The armed check (call it [SETTLE_MS] after [onWake]). Disarms whatever it decides. */
-    fun check(): WakeDecision {
+    /** The stock `recoverMedia` line: arms a check, due [RESTORE_CHECKS_MS] from now; other values change nothing. */
+    fun onMediaRestore(musicType: Int) {
+        if (musicType != StockEvent.MediaRestore.THIRD_PARTY_APP) return
+        armed = true
+        restoring = true
+        resumePending = true
+    }
+
+    /**
+     * The armed check (call it [SETTLE_MS] after [onWake], or at each of [RESTORE_CHECKS_MS] after [onMediaRestore];
+     * the last one [final]). Disarms whatever it decides, except that an early restore check that finds Home in
+     * front stays armed: the reopened app may still be on its way. During a restore, the first check that finds Home
+     * in front (or brings it there) resumes the music if nothing plays.
+     */
+    fun check(final: Boolean = true): WakeDecision {
         if (!armed) return WakeDecision.NOT_ARMED
-        armed = false
         val decision = decide()
+        val keepWaiting = !final && restoring && decision == WakeDecision.HOME_IN_FRONT
+        if (!keepWaiting) {
+            armed = false
+            restoring = false
+        }
         if (decision == WakeDecision.BROUGHT_HOME) screen.bringHomeToFront()
+        if (resumePending && decision in RESUME_AFTER) {
+            resumePending = false
+            if (!screen.musicPlaying()) screen.resumeMusic()
+        }
+        if (!keepWaiting) resumePending = false
         return decision
     }
 
@@ -96,8 +137,11 @@ internal class WakeRecovery(private val clock: Clock, private val screen: WakeSc
         if (screen.standby()) return WakeDecision.STANDBY
         if (screen.homeVisible()) return WakeDecision.HOME_IN_FRONT
         // Unreadable counts as the stock launcher: right after a wake every other app has just been force-stopped.
+        // During a restore the app in front is the one the stock launcher reopened, except CarPlay (the phone's choice).
         val top = screen.topPackage()
-        if (top != null && top != Packages.STOCK_LAUNCHER) return WakeDecision.OTHER_APP_IN_FRONT
+        if (top != null && top != Packages.STOCK_LAUNCHER && (!restoring || top == Packages.ZLINK)) {
+            return WakeDecision.OTHER_APP_IN_FRONT
+        }
         val asked = screen.ownerStockRequestAtMs()
         if (asked != null && clock.nowMs() - asked < OWNER_INTENT_MS) return WakeDecision.OWNER_OPENED_STOCK
         if (screen.callActive()) return WakeDecision.CALL
@@ -114,6 +158,15 @@ internal class WakeRecovery(private val clock: Clock, private val screen: WakeSc
 
         /** How long a process start waits for the ACC state to be rebuilt (log seed or the saved flag). */
         const val RESTORE_TIMEOUT_MS = 15_000L
+
+        /**
+         * After the stock `recoverMedia` line: an early check, then the final one. The reopened app is the focused
+         * top within milliseconds (`startActivity` right after the line); its window can take seconds on a busy unit.
+         */
+        val RESTORE_CHECKS_MS = longArrayOf(3_000L, 8_000L)
+
+        /** Only these end a restore with the music resumed (not in standby, a call, reverse, CarPlay or a stock screen). */
+        private val RESUME_AFTER = setOf(WakeDecision.BROUGHT_HOME, WakeDecision.HOME_IN_FRONT)
     }
 }
 
@@ -144,6 +197,9 @@ internal class WakeRecoveryRunner(private val graph: AppServices, private val sc
                         recovery.onStandby()
                     }
                     StockEvent.Wake -> schedule(scope)
+                    is StockEvent.MediaRestore -> if (event.musicType == StockEvent.MediaRestore.THIRD_PARTY_APP) {
+                        scheduleRestore(scope, event.musicType)
+                    }
                     is StockEvent.Zlink -> Unit
                 }
             }
@@ -158,6 +214,24 @@ internal class WakeRecoveryRunner(private val graph: AppServices, private val sc
             val decision = recovery.check()
             if (decision == WakeDecision.BROUGHT_HOME) Log.i(TAG, "Back in front after a standby/wake cycle")
             else Log.d(TAG, "Wake check: $decision")
+        }
+    }
+
+    /** The stock launcher reopens its last media app: checks at each of [WakeRecovery.RESTORE_CHECKS_MS]. */
+    private fun scheduleRestore(scope: CoroutineScope, musicType: Int) {
+        recovery.onMediaRestore(musicType)
+        pending?.cancel()
+        pending = scope.launch {
+            var waited = 0L
+            val checks = WakeRecovery.RESTORE_CHECKS_MS
+            for ((i, at) in checks.withIndex()) {
+                delay(at - waited)
+                waited = at
+                val decision = recovery.check(final = i == checks.lastIndex)
+                if (decision == WakeDecision.BROUGHT_HOME) Log.i(TAG, "Back in front over the stock media restore")
+                else Log.d(TAG, "Restore check: $decision")
+                if (decision != WakeDecision.HOME_IN_FRONT) break
+            }
         }
     }
 
@@ -181,6 +255,17 @@ internal class AndroidWakeScreen(private val graph: AppServices) : WakeScreen {
     override fun reverseActive(): Boolean = graph.carData.state.value.reverseActive
 
     override fun ownerStockRequestAtMs(): Long? = (graph.stockLauncher as? StockControl)?.lastStockScreenRequestAtMs
+
+    override fun musicPlaying(): Boolean = graph.media.state.value?.isPlaying == true
+
+    /** The card's play: the session's transport, or the play/pause key to the last media-button receiver. */
+    override fun resumeMusic() {
+        graph.env.scope.launch {
+            withContext(graph.env.dispatchers.main) {
+                if (graph.media.state.value?.isPlaying != true) graph.media.playPause()
+            }
+        }
+    }
 
     /**
      * An explicit intent without CATEGORY_HOME: HomeActivity (singleTask) comes to the front and its onNewIntent

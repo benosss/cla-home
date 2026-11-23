@@ -154,3 +154,14 @@ Wanted: after a standby/wake cycle, CLA Home is in front again without a key pre
   once.
 - Seen at 10:59, 12:32 (an 8 s off/on) and 12:45 today. Before any config change, so this is not a regression.
 - Waze is force-stopped too, so after wake it cold-starts. The fix/r2 cold-start fix must hold here.
+
+### 10b. The stock media restore (added after car test 2026-11-23)
+
+- At boot and about 1.5 s after each wake, the stock `recoverMedia` logs `ENTERACC: VariableManage.musicType = N`.
+  With 5 (music was playing at the ACC off, or a third-party app took focus after it) it reopens its saved
+  `packageName` full screen. On 12-23 that was the unit's FM radio app (opened from Recents after an ACC off), which
+  also took the audio focus. The FM app is now disabled on the unit (`pm disable-user`; `pm enable` undoes it).
+- CLA Home reads the `ENTERACC` tag too: a live `musicType = 5` line arms `WakeRecovery` (checks at 3 s and 8 s).
+  During a restore the app in front is not the owner's choice, so Home comes back over it (not over CarPlay, a call,
+  reverse or a stock screen the owner opened), and the music resumes with the card's play if nothing plays.
+- The music card's car-audio hint is gone: the canbox reports Radio even on AUX.

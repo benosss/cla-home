@@ -205,6 +205,7 @@ internal class CarPlayController(
                 }
                 else -> Unit
             }
+            is StockEvent.MediaRestore -> Unit
         }
     }
 

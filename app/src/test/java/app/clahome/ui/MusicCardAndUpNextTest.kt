@@ -11,17 +11,14 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import app.clahome.core.CarAudioSource
 import app.clahome.core.DrivingState
-import app.clahome.core.MediaTargets
 import app.clahome.core.Packages
 import app.clahome.core.Page
 import app.clahome.core.QueueItem
 import app.clahome.core.Samples
 import app.clahome.core.UiAction
 import app.clahome.ui.home.ARTWORK_LOCKED_HINT
-import app.clahome.ui.home.CAR_AUDIO_BUTTON
 import app.clahome.ui.home.artworkLocked
 import app.clahome.ui.home.artworkTarget
-import app.clahome.ui.home.carAudioHint
 import app.clahome.ui.pages.upNextEmptyText
 import app.clahome.ui.pages.upNextRows
 import app.clahome.ui.theme.LocalAnimate
@@ -29,7 +26,6 @@ import app.clahome.ui.theme.LocalWallClock
 import com.github.takahirom.roborazzi.captureRoboImage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -90,28 +86,6 @@ class MusicCardAndUpNextTest {
     // ---- Pure rules ----
 
     @Test
-    fun theHintNamesTheCarsSourceOnlyWhileTheUnitPlaysAndTheCarIsNotOnAux() {
-        val playing = Samples.media
-        val car = Samples.carParked
-        assertEquals(
-            "The car is on Radio. Switch it to AUX to hear this.",
-            carAudioHint(car.copy(audioSource = CarAudioSource.RADIO), playing),
-        )
-        assertEquals("The car is on CD. Switch it to AUX to hear this.", carAudioHint(car.copy(audioSource = CarAudioSource.DISC), playing))
-        assertEquals("The car is on FM radio. Switch it to AUX to hear this.", carAudioHint(car.copy(audioSource = CarAudioSource.FM), playing))
-        assertEquals("The car's audio is off. Switch it to AUX to hear this.", carAudioHint(car.copy(audioSource = CarAudioSource.POWER_OFF), playing))
-
-        assertNull("on AUX", carAudioHint(car.copy(audioSource = CarAudioSource.AUX), playing))
-        assertNull("unknown source", carAudioHint(car.copy(audioSource = null), playing))
-        assertNull("a code that names a screen", carAudioHint(car.copy(audioSource = CarAudioSource.GPS), playing))
-        assertNull("paused", carAudioHint(car.copy(audioSource = CarAudioSource.RADIO), playing.copy(isPlaying = false)))
-        assertNull("nothing playing", carAudioHint(car.copy(audioSource = CarAudioSource.RADIO), null))
-        assertNull("stale car data", carAudioHint(car.copy(audioSource = CarAudioSource.RADIO, stale = true), playing))
-        // The phone's Bluetooth audio plays through the unit too.
-        assertTrue(carAudioHint(car.copy(audioSource = CarAudioSource.RADIO), playing.copy(appPackage = Packages.BT_AUDIO)) != null)
-    }
-
-    @Test
     fun theArtworkOpensTheAppAndLocksWhileMovingExceptCarUis() {
         assertEquals(Packages.SPOTIFY, artworkTarget(Packages.SPOTIFY))
         assertEquals(Packages.BT_AUDIO, artworkTarget(Packages.BT_AUDIO))
@@ -169,29 +143,15 @@ class MusicCardAndUpNextTest {
     // ---- Home: car audio source ----
 
     @Test
-    fun theCardAsksForAuxWhileTheCarIsOnTheRadioAndHidesOnAux() {
+    fun noCarAudioHintEvenWhileTheCarReportsRadio() {
+        // Car test 2026-11-23: the canbox reports Radio even on AUX, and the owner wants no alerts.
         fake.withCar(Samples.carParked.copy(outsideTempC = 26f, audioSource = CarAudioSource.RADIO))
         show()
-        compose.onNodeWithText("The car is on Radio. Switch it to AUX to hear this.").assertExists()
-        capture("home_car_on_radio")
-
-        compose.onNodeWithText(CAR_AUDIO_BUTTON).performClick()
+        compose.onAllNodesWithText("Switch it to AUX", substring = true).assertCountEquals(0)
+        compose.onAllNodesWithText("Open the car's radio").assertCountEquals(0)
+        fake.withCar(fake.car.value.copy(audioSource = CarAudioSource.POWER_OFF))
         compose.waitForIdle()
-        assertEquals(listOf("open:${MediaTargets.CAR_AUDIO}"), fake.mediaCommands)
-
-        fake.withCar(fake.car.value.copy(audioSource = CarAudioSource.AUX))
-        compose.waitForIdle()
-        compose.onAllNodesWithText(CAR_AUDIO_BUTTON).assertCountEquals(0)
-    }
-
-    @Test
-    fun noHintForAnUnknownSourceOrWhilePaused() {
-        show()
-        compose.onAllNodesWithText(CAR_AUDIO_BUTTON).assertCountEquals(0)
-        fake.mediaState.value = fake.mediaState.value!!.copy(isPlaying = false)
-        fake.withCar(Samples.carParked.copy(audioSource = CarAudioSource.RADIO))
-        compose.waitForIdle()
-        compose.onAllNodesWithText(CAR_AUDIO_BUTTON).assertCountEquals(0)
+        compose.onAllNodesWithText("Switch it to AUX", substring = true).assertCountEquals(0)
     }
 
     // ---- Media: Up next ----

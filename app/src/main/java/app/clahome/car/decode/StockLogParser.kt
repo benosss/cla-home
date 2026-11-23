@@ -35,6 +35,18 @@ object StockLogParser {
         }
     }
 
+    /**
+     * The stock `recoverMedia` line, logged under the `ENTERACC` tag: `VariableManage.musicType = 5` → 5. Other
+     * `ENTERACC` lines (`enterAcc ...`, `wakeUpFromAcc ...`) → null.
+     */
+    fun musicType(message: String): Int? {
+        val text = message.trim()
+        if (!text.startsWith(MUSIC_TYPE_PREFIX)) return null
+        return text.substring(MUSIC_TYPE_PREFIX.length).trim().toIntOrNull()?.takeIf { it in 0..99 }
+    }
+
+    private const val MUSIC_TYPE_PREFIX = "VariableManage.musicType = "
+
     /** `Name [a=1, b=true, c=2.5]` → map. */
     internal fun fields(body: String): Map<String, String> {
         val open = body.indexOf('[')

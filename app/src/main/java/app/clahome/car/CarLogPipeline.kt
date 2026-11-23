@@ -85,7 +85,7 @@ class CarLogPipeline(
 
     private val _stockEvents = MutableSharedFlow<StockEvent>(extraBufferCapacity = 8, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
-    /** ACC on/off as seen in the log (`onWakeUp` / `onEnterStandbyMode`), live lines only. */
+    /** ACC on/off as seen in the log (`onWakeUp` / `onEnterStandbyMode`) and the stock media restore, live lines only. */
     val stockEvents: SharedFlow<StockEvent> = _stockEvents.asSharedFlow()
 
     private val _restoredAcc = MutableStateFlow<RestoredAcc?>(null)
@@ -184,6 +184,12 @@ class CarLogPipeline(
         val handled = when (line.tag) {
             TAG_CANBOX -> handleFrame(line.message, live, nowMs)
             TAG_LISTEN, TAG_MAIN_SERVICE -> handleDecoded(line.message, live, nowMs)
+            TAG_ENTERACC -> {
+                // The stock recoverMedia (boot / wake): an action trigger, so live lines only. Not car data.
+                val type = StockLogParser.musicType(line.message)
+                if (type != null && live) _stockEvents.tryEmit(StockEvent.MediaRestore(type))
+                false
+            }
             TAG_BT -> {
                 if (calls.apply(line.message, nowMs, live)) publishCalls()
                 false
@@ -344,7 +350,10 @@ class CarLogPipeline(
         const val TAG_LISTEN = "listenlogread"
         const val TAG_MAIN_SERVICE = "com.touchus.benchilauncher.MainService"
         const val TAG_BT = "com.backaudio.android.driver.bluetooth.BluetoothProtocolAnalyzer2"
-        private val STOCK_TAGS = setOf(TAG_CANBOX, TAG_LISTEN, TAG_MAIN_SERVICE, TAG_BT)
+
+        /** The stock MainService's ACC lines (`enterAcc`, `wakeUpFromAcc`, `recoverMedia`'s `musicType`). */
+        const val TAG_ENTERACC = "ENTERACC"
+        private val STOCK_TAGS = setOf(TAG_CANBOX, TAG_LISTEN, TAG_MAIN_SERVICE, TAG_BT, TAG_ENTERACC)
         private const val WATCHDOG_MS = 5_000L
         const val STALE_MS = 15_000L
         private const val MAX_UNKNOWN_TYPES_LOGGED = 16

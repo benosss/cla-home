@@ -118,7 +118,7 @@ object CarModule {
                 when (it) {
                     StockEvent.Wake -> stock.onWake()
                     StockEvent.Standby -> stock.onStandby()
-                    is StockEvent.Zlink -> Unit
+                    is StockEvent.Zlink, is StockEvent.MediaRestore -> Unit
                 }
             }
         }
@@ -272,6 +272,7 @@ internal class StockEventSourceImpl(
                 StockEvent.Wake -> it.copy(standby = false, restored = true)
                 StockEvent.Standby -> it.copy(standby = true, restored = true)
                 is StockEvent.Zlink -> it.copy(zlinkStatus = event.status, zlinkPhoneMode = event.phoneMode)
+                is StockEvent.MediaRestore -> it
             }
         }
         _events.tryEmit(event)

@@ -135,6 +135,8 @@ class LogcatReader(
             "com.touchus.benchilauncher.MainService:D",
             "driverlog_canbox:D",
             "com.backaudio.android.driver.bluetooth.BluetoothProtocolAnalyzer2:D",
+            // The stock ACC lines: recoverMedia's `musicType` says it is reopening its last media app.
+            "ENTERACC:D",
         )
 
         internal fun backoffMs(attempt: Int): Long = (1_000L shl (attempt - 1).coerceIn(0, 5)).coerceAtMost(30_000L)

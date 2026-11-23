@@ -91,6 +91,17 @@ sealed interface StockEvent {
     /** `com.zjinnova.zlink` status (CONNECTED, DISCONNECT, ENTER, EXIT, MAIN_PAGE_SHOW, MAIN_PAGE_HIDDEN, ...). */
     data class Zlink(val status: String, val phoneMode: String?) : StockEvent
 
+    /**
+     * The stock launcher's `recoverMedia` ran (its live `ENTERACC: VariableManage.musicType = N` line), at boot and
+     * about 1.5 s after each wake. [musicType] [THIRD_PARTY_APP] means music was playing at the last ACC off and it is
+     * now reopening its last media app (`startAppByPkg`) full screen, in front of us (car test 2026-11-23).
+     */
+    data class MediaRestore(val musicType: Int) : StockEvent {
+        companion object {
+            const val THIRD_PARTY_APP = 5
+        }
+    }
+
     companion object {
         const val ACTION_WAKE = "com.unibroad.mcu.wakeUp"
         const val ACTION_STANDBY = "com.unibroad.mcu.enterStandbyMode"

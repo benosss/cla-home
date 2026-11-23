@@ -38,11 +38,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.clahome.core.CarAudioSource
-import app.clahome.core.CarState
 import app.clahome.core.MediaColors
 import app.clahome.core.MediaState
-import app.clahome.core.MediaTargets
 import app.clahome.core.Packages
 import app.clahome.media.picks.MusicPicks
 import app.clahome.media.picks.PickList
@@ -60,7 +57,6 @@ import app.clahome.ui.theme.Icon
 import app.clahome.ui.theme.Icons
 import app.clahome.ui.theme.LocalAnimate
 import app.clahome.ui.theme.LocalInk
-import app.clahome.ui.theme.Tokens
 import app.clahome.ui.theme.px
 import app.clahome.ui.theme.sub
 import app.clahome.ui.theme.text
@@ -137,8 +133,6 @@ private fun PlayingCard(
     memory: MusicCardMemory,
 ) {
     val ink = LocalInk.current
-    // The unit is only heard while the car is on AUX: say so, with the way to the car's own audio screen.
-    val audioHint = carAudioHint(m.car, media)
     Column(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Artwork(m, media, a, c1)
@@ -180,7 +174,7 @@ private fun PlayingCard(
             IconTile(Icons.SkipForward, size = 88, iconSize = 48, radius = 44, tint = ink.silver, onClick = next)
         }
         Spacer(Modifier.weight(1f))
-        BottomArea(m, media, a, audioHint, picks, memory)
+        BottomArea(m, media, picks, memory)
     }
 }
 
@@ -188,44 +182,31 @@ private fun PlayingCard(
 private const val BOTTOM_H = CHIP_H + 16 + 116 + 8 + 2 * COVER_TITLE_LINE + 26
 
 /**
- * The bottom of the card: the chips and their covers, or (while the car isn't on AUX) the car-audio hint in their
- * place, since nothing picked would be heard. The two swap in place in a fixed area, so nothing above moves.
+ * The bottom of the card: the chips and their covers, in a fixed area so nothing above moves. No car-audio hint here
+ * (car test 2026-11-23): the canbox reports Radio even while the car is on AUX, so a hint would always be wrong, and
+ * the owner wants no alerts.
  */
 @Composable
-private fun BottomArea(m: HomeModel, media: MediaState, a: HomeActions, audioHint: String?, picks: MusicPicks?, memory: MusicCardMemory) {
-    val motion = LocalMotion.current
-    AnimatedContent(
-        targetState = audioHint,
-        contentKey = { it != null },
-        transitionSpec = { motion.swapInPlace() },
-        contentAlignment = Alignment.BottomStart,
-        label = "music-bottom",
-        modifier = Modifier.fillMaxWidth().height(BOTTOM_H.px),
-    ) { hint ->
-        when {
-            hint != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-                CarAudioHint(hint) { a.openApp(MediaTargets.CAR_AUDIO) }
-            }
-            picks != null -> {
-                val upNext by rememberUpNext(picks)
-                val shown = shownTab(memory.picked, playing = true, queueHasItems = queueHasItems(upNext, media))
-                PicksArea(
-                    picks = picks,
-                    tabs = tabsFor(playing = true),
-                    shown = shown,
-                    onPick = { memory.picked = it },
-                    coverSize = 116,
-                    columns = 4,
-                    rows = 1,
-                    gapToCovers = 16,
-                    memory = memory,
-                    night = m.night,
-                    moving = m.moving,
-                    playBadge = false,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-            else -> Box(Modifier.fillMaxSize())
+private fun BottomArea(m: HomeModel, media: MediaState, picks: MusicPicks?, memory: MusicCardMemory) {
+    Box(Modifier.fillMaxWidth().height(BOTTOM_H.px), contentAlignment = Alignment.BottomStart) {
+        if (picks != null) {
+            val upNext by rememberUpNext(picks)
+            val shown = shownTab(memory.picked, playing = true, queueHasItems = queueHasItems(upNext, media))
+            PicksArea(
+                picks = picks,
+                tabs = tabsFor(playing = true),
+                shown = shown,
+                onPick = { memory.picked = it },
+                coverSize = 116,
+                columns = 4,
+                rows = 1,
+                gapToCovers = 16,
+                memory = memory,
+                night = m.night,
+                moving = m.moving,
+                playBadge = false,
+                modifier = Modifier.fillMaxSize(),
+            )
         }
     }
 }
@@ -343,58 +324,6 @@ private fun Artwork(m: HomeModel, media: MediaState, a: HomeActions, c1: State<C
 
 /** The lock hint on the artwork while moving (the same words as the idle card's locked app buttons). */
 internal const val ARTWORK_LOCKED_HINT = "Opens when you're parked"
-
-/** "The car is on Radio…" with the button to the car's own audio screen, where the owner picks AUX. */
-@Composable
-private fun CarAudioHint(message: String, onOpen: () -> Unit) {
-    val ink = LocalInk.current
-    val shape = RoundedCornerShape(20.px)
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .background(Color(0x0FFFFFFF), shape)
-            .border(1.px, Tokens.Warning.copy(alpha = 0.45f), shape)
-            .padding(horizontal = 18.px, vertical = 14.px),
-    ) {
-        Row(verticalAlignment = Alignment.Top) {
-            Icon(Icons.VolumeMute, 28, Tokens.Warning)
-            Spacer(Modifier.width(12.px))
-            BasicText(message, style = text(22, FontWeight.SemiBold), maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
-        Spacer(Modifier.height(12.px))
-        Row(
-            Modifier
-                .tap(onClick = onOpen)
-                .fillMaxWidth()
-                .height(80.px)
-                .background(Tokens.Button, RoundedCornerShape(24.px)),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Radio, 28, ink.silver)
-            Spacer(Modifier.width(12.px))
-            BasicText(CAR_AUDIO_BUTTON, style = text(24, FontWeight.SemiBold))
-        }
-    }
-}
-
-internal const val CAR_AUDIO_BUTTON = "Open the car's radio"
-
-/**
- * The music card's car-audio hint, or null. The unit's sound only reaches the speakers while the car's own audio
- * system is on AUX, so while something plays on the unit and the car reports another source, the card says which one.
- * No hint while paused, on AUX, for a source we can't name (unknown code, or a code that names a screen rather than a
- * source), or while the car data is stale (the source may have changed since).
- */
-internal fun carAudioHint(car: CarState, media: MediaState?): String? {
-    if (media == null || !media.isPlaying || car.stale) return null
-    val source = car.audioSource ?: return null
-    return when {
-        source == CarAudioSource.AUX -> null
-        source == CarAudioSource.POWER_OFF -> "The car's audio is off. Switch it to AUX to hear this."
-        else -> source.label?.let { "The car is on $it. Switch it to AUX to hear this." }
-    }
-}
 
 /**
  * What a tap on the artwork opens: the app playing (at the current song, see `MediaRepository.openApp`), or for the

@@ -115,8 +115,9 @@ Goal: install, first boot, everything works while parked.
 - [ ] Bluetooth audio from the iPhone: track and artist show.
 - [ ] Previous / play-pause / next work.
 - [ ] Spotify on the unit (if installed): the card follows it.
+- [ ] Music playing, ignition off, wait, on: CLA Home in front (not Spotify / another app full screen) and the music resumes within about 10 s (`logcat.txt`: `WakeRecovery: Back in front over the stock media restore` or `Restore check: HOME_IN_FRONT`).
 - [ ] Visualiser moves. Diagnostics says `real` or `synthetic`.
-- [ ] Car on Radio, Spotify playing on the unit: the card says "The car is on Radio. Switch it to AUX to hear this." "Open the car's radio" brings up the Audio 20 screen; switch to AUX there and the hint goes away within a few seconds. Paused: no hint. (`logcat.txt`: `MediaRepository: Car audio source RADIO, unit playing true`.)
+- [ ] Car on AUX or Radio, Spotify playing on the unit: no "Switch it to AUX" hint on the card (removed 2026-11-23).
 - [ ] Tap the artwork when parked: Spotify / YT Music opens at the current song. While moving: "Opens when you're parked" on the art, nothing opens.
 - [ ] Media → Up next (Spotify, then YT Music): the songs after the current one show; tap one and it plays. (`logcat.txt`: `Up next: N shown of M queued, current item at X` and `Up next tap: sent`.)
 

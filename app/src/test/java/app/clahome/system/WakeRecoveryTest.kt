@@ -41,6 +41,8 @@ class WakeRecoveryTest {
         var reverse = false
         var ownerAskedAtMs: Long? = null
         var broughtHome = 0
+        var playing = false
+        var resumed = 0
         override fun topPackage() = top
         override fun homeVisible() = home
         override fun standby() = standby
@@ -51,6 +53,11 @@ class WakeRecoveryTest {
             broughtHome++
             home = true
             top = Packages.SELF
+        }
+        override fun musicPlaying() = playing
+        override fun resumeMusic() {
+            resumed++
+            playing = true
         }
     }
 
@@ -100,6 +107,94 @@ class WakeRecoveryTest {
         r.onStandby()
         assertEquals(WakeDecision.NOT_ARMED, r.check())
         assertEquals(0, screen.broughtHome)
+    }
+
+    // ---- The stock media restore (car test 2026-11-23) ----
+
+    @Test
+    fun theAppTheStockLauncherReopensGetsHomeBroughtBackOverItAndTheMusicResumes() {
+        // The cold start: recoverMedia reopened the unit's FM radio app full screen.
+        val screen = Screen().apply { top = "com.android.fmradio" }
+        val r = WakeRecovery(clock, screen)
+        r.onMediaRestore(StockEvent.MediaRestore.THIRD_PARTY_APP)
+        assertEquals(WakeDecision.BROUGHT_HOME, r.check(final = false))
+        assertEquals(1, screen.broughtHome)
+        assertEquals(1, screen.resumed)
+        // Done: the final check has nothing left to do.
+        assertEquals(WakeDecision.NOT_ARMED, r.check(final = true))
+        assertEquals(1, screen.broughtHome)
+        assertEquals(1, screen.resumed)
+    }
+
+    @Test
+    fun aPlainWakeStillLeavesAnotherAppAloneButARestoreDoesNot() {
+        val plain = Screen().apply { top = Packages.SPOTIFY }
+        WakeRecovery(clock, plain).apply { onWake() }.check().let { assertEquals(WakeDecision.OTHER_APP_IN_FRONT, it) }
+        assertEquals(0, plain.broughtHome)
+        assertEquals(0, plain.resumed)
+
+        // The stock wake: the wake signal, then recoverMedia 1.5 s later reopens Spotify.
+        val restored = Screen().apply { top = Packages.SPOTIFY }
+        val r = WakeRecovery(clock, restored)
+        r.onWake()
+        r.onMediaRestore(StockEvent.MediaRestore.THIRD_PARTY_APP)
+        assertEquals(WakeDecision.BROUGHT_HOME, r.check())
+        assertEquals(1, restored.broughtHome)
+    }
+
+    @Test
+    fun aRestoreLeavesCarPlayCallsReverseAndTheOwnersStockScreenAlone() {
+        fun decide(setup: Screen.() -> Unit): Triple<WakeDecision, Int, Int> {
+            val screen = Screen().apply { top = Packages.SPOTIFY }.apply(setup)
+            val r = WakeRecovery(clock, screen)
+            r.onMediaRestore(StockEvent.MediaRestore.THIRD_PARTY_APP)
+            return Triple(r.check(final = true), screen.broughtHome, screen.resumed)
+        }
+        assertEquals(Triple(WakeDecision.OTHER_APP_IN_FRONT, 0, 0), decide { top = Packages.ZLINK })
+        assertEquals(Triple(WakeDecision.CALL, 0, 0), decide { call = true })
+        assertEquals(Triple(WakeDecision.REVERSE, 0, 0), decide { reverse = true })
+        assertEquals(Triple(WakeDecision.STANDBY, 0, 0), decide { standby = true })
+        assertEquals(Triple(WakeDecision.OWNER_OPENED_STOCK, 0, 0), decide { top = Packages.STOCK_LAUNCHER; ownerAskedAtMs = now - 1_000 })
+        // Music already playing (a Spotify handoff got there first): no extra play.
+        assertEquals(Triple(WakeDecision.BROUGHT_HOME, 1, 0), decide { playing = true })
+    }
+
+    @Test
+    fun otherMusicTypesArmNothing() {
+        // 0 = nothing was playing at the ACC off; 1/2/3/7 are the stock launcher's own media screens.
+        for (type in listOf(0, 1, 2, 3, 7)) {
+            val screen = Screen().apply { top = Packages.SPOTIFY }
+            val r = WakeRecovery(clock, screen)
+            r.onMediaRestore(type)
+            assertEquals("musicType $type", WakeDecision.NOT_ARMED, r.check())
+            assertEquals(0, screen.resumed)
+        }
+    }
+
+    @Test
+    fun anEarlyCheckWithHomeInFrontResumesTheMusicAndWaitsForTheReopenedApp() {
+        val screen = Screen().apply { home = true; top = Packages.SELF }
+        val r = WakeRecovery(clock, screen)
+        r.onMediaRestore(StockEvent.MediaRestore.THIRD_PARTY_APP)
+        assertEquals(WakeDecision.HOME_IN_FRONT, r.check(final = false))
+        assertEquals(1, screen.resumed)
+        // The reopened app shows late: the final check still brings Home back, without a second play.
+        screen.home = false
+        screen.top = Packages.YT_MUSIC
+        assertEquals(WakeDecision.BROUGHT_HOME, r.check(final = true))
+        assertEquals(1, screen.broughtHome)
+        assertEquals(1, screen.resumed)
+    }
+
+    @Test
+    fun aStandbyCancelsAPendingRestore() {
+        val screen = Screen().apply { top = Packages.SPOTIFY }
+        val r = WakeRecovery(clock, screen)
+        r.onMediaRestore(StockEvent.MediaRestore.THIRD_PARTY_APP)
+        r.onStandby()
+        assertEquals(WakeDecision.NOT_ARMED, r.check())
+        assertEquals(0, screen.broughtHome)
+        assertEquals(0, screen.resumed)
     }
 
     // ---- The sequence on the car ----
@@ -211,5 +306,49 @@ class WakeRecoveryTest {
         advanceTimeBy(WakeRecovery.SETTLE_MS + 100)
         runCurrent()
         assertEquals(0, screen.broughtHome)
+    }
+
+    @Test
+    fun aColdStartRestoreBringsHomeBackAfterTheFirstCheck() = kotlinx.coroutines.test.runTest {
+        // 12-23 10:05: no standby this boot; about 20 s after boot recoverMedia reopened the FM radio app.
+        val screen = Screen()
+        val events = Events()
+        events.state.value = StockStatus(standby = false, restored = true)
+        runner(this, screen, events)
+        runCurrent()
+        screen.top = "com.android.fmradio"
+        events.flow.emit(StockEvent.MediaRestore(StockEvent.MediaRestore.THIRD_PARTY_APP))
+        advanceTimeBy(WakeRecovery.RESTORE_CHECKS_MS[0] - 100)
+        runCurrent()
+        assertEquals(0, screen.broughtHome)
+        advanceTimeBy(200)
+        runCurrent()
+        assertEquals(1, screen.broughtHome)
+        assertEquals(1, screen.resumed)
+        advanceTimeBy(WakeRecovery.RESTORE_CHECKS_MS.last())
+        runCurrent()
+        assertEquals(1, screen.broughtHome)
+        assertEquals(1, screen.resumed)
+    }
+
+    @Test
+    fun aWakeThenTheStockRestoreBringsHomeBackOverTheReopenedApp() = kotlinx.coroutines.test.runTest {
+        val screen = Screen()
+        val events = Events()
+        events.state.value = StockStatus(standby = true, restored = true)
+        screen.standby = true
+        runner(this, screen, events)
+        runCurrent()
+        // ACC on: the wake signal, and 1.5 s later recoverMedia reopens Spotify in front of the stock Launcher.
+        screen.standby = false
+        events.flow.emit(StockEvent.Wake)
+        advanceTimeBy(1_500)
+        runCurrent()
+        screen.top = Packages.SPOTIFY
+        events.flow.emit(StockEvent.MediaRestore(StockEvent.MediaRestore.THIRD_PARTY_APP))
+        advanceTimeBy(WakeRecovery.RESTORE_CHECKS_MS.last() + 100)
+        runCurrent()
+        assertEquals(1, screen.broughtHome)
+        assertEquals(1, screen.resumed)
     }
 }
