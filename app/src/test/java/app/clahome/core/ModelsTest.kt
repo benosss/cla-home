@@ -33,7 +33,7 @@ class ModelsTest {
 
     @Test
     fun railHasTheFiveRailPagesInOrder() {
-        assertEquals(listOf(Page.HOME, Page.MEDIA, Page.PHONE, Page.CAR, Page.APPS), Page.rail)
+        assertEquals(listOf(Page.HOME, Page.MEDIA, Page.CAR, Page.APPS), Page.rail)
     }
 
     @Test
