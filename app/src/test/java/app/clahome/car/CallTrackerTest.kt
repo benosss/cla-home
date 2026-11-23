@@ -64,8 +64,8 @@ class CallTrackerTest {
 
     @Test
     fun connectedPhoneNameAndDisconnect() {
-        bt(" hexstring: MX0A1B2C3D4E5F6Bhavish's iPhone")
-        assertEquals("Bhavish's iPhone", t.connectedPhone)
+        bt(" hexstring: MX0A1B2C3D4E5F6Test Phone")
+        assertEquals("Test Phone", t.connectedPhone)
         bt("IA: HFP断开")
         assertNull(t.connectedPhone)
     }
