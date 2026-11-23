@@ -9,6 +9,8 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.RemoteViews
 import android.widget.TextView
+import app.clahome.CrashGuard
+import app.clahome.appGraph
 import app.clahome.appServices
 import app.clahome.core.AppServices
 import app.clahome.core.NextTurn
@@ -30,6 +32,17 @@ import kotlinx.coroutines.flow.asStateFlow
 class WazeNotificationListener : NotificationListenerService() {
 
     private val source: WazeNextTurnSource? get() = applicationContext.appServices.nextTurn as? WazeNextTurnSource
+
+    /**
+     * At every ACC off the stock launcher force-stops us. Android restarts our process at once to rebind this
+     * listener, but nothing else starts the app graph (CarCoreService, the car log, the wake recovery, the handoff)
+     * until HOME is pressed, so the next wake went unseen (car test 2026-11-23: Spotify stayed full screen). Start it
+     * here; [AppGraph.start] runs once per process.
+     */
+    override fun onCreate() {
+        super.onCreate()
+        if (!CrashGuard.isTripped(this)) appGraph.start()
+    }
 
     override fun onListenerConnected() {
         val src = source ?: return
