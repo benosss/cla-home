@@ -95,8 +95,9 @@
             </intent-filter>
         </activity>
 
-        <!-- Spotify sign-in (WebView). The clahome://callback redirect is caught inside the WebView,
-             so this activity has no intent filter and is not exported. -->
+        <!-- Spotify sign-in (WebView, or Chrome when the system WebView is too old). The WebView's
+             clahome://callback redirect is caught inside the WebView, so this activity has no intent
+             filter and is not exported; Chrome's redirect arrives through SpotifyCallbackActivity. -->
         <activity
             android:name=".media.SpotifyAuthActivity"
             android:configChanges="density|fontScale|keyboard|keyboardHidden|layoutDirection|locale|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
@@ -105,6 +106,27 @@
             android:theme="@style/Theme.ClaHome"
             android:windowSoftInputMode="adjustResize"
             tools:ignore="DiscouragedApi,LockedOrientationActivity" />
+
+        <!-- UNTRUSTED INPUT. Chrome's clahome://callback redirect after a browser sign-in (units whose
+             system WebView is too old). Exported because the browser must reach it, so any app can send
+             it anything: it acts only on the redirect whose state matches the one pending sign-in
+             (in memory, 10 minutes, single use), never logs the URL, code or state, has no UI and opens
+             nothing for anything else (media/spotify/BrowserSignIn.kt). -->
+        <activity
+            android:name=".media.SpotifyCallbackActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="callback"
+                    android:scheme="clahome" />
+            </intent-filter>
+        </activity>
 
         <!-- Long-lived foreground service: keeps the car data pipeline alive while Home isn't visible. -->
         <service
