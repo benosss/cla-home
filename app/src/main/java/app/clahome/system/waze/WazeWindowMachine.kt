@@ -19,7 +19,9 @@ package app.clahome.system.waze
  *
  * - **Adopt:** Waze found on the main display without the owner asking for full screen (a leftover task, or Waze's
  *   own splash moving it there on a cold start, [WazeStayGuard]) comes back the same way as Back, also while our Home
- *   is hidden behind it.
+ *   is hidden behind it. When Waze covers our Home, our Home is brought to the front first ([Action.ShowHome]):
+ *   Android 9 ignores a start into our display while Waze's task is the top of the focused stack (seen on the car:
+ *   eight starts did nothing until HOME was pressed).
  *
  * Without access to the virtual display (a ROM change), it falls back to the plain moves.
  */
@@ -61,6 +63,9 @@ internal class WazeWindowMachine(private val canResize: () -> Boolean) {
 
         /** Start Waze into our display (moves the existing task, no relaunch). */
         data object StartInPanel : Action
+
+        /** Bring our Home to the front (Waze covers it on the main display: a start into our display would be ignored). */
+        data object ShowHome : Action
 
         /** Read the stacks and report with [landing]. */
         data object CheckLanding : Action
@@ -112,28 +117,36 @@ internal class WazeWindowMachine(private val canResize: () -> Boolean) {
         }
     }
 
-    /** The panel's surface is ready (again) while the panel is on screen. */
-    fun surfaceReady(): List<Action> =
-        if (state == State.FULL_SCREEN) bringBack("Back to the panel", forOwner = true) else emptyList()
+    /**
+     * The panel's surface is ready (again) while the panel is on screen. During a return, before Waze is moved:
+     * ActivityView has just sized our display back to the panel (its own surface callback runs first), so it goes to
+     * the screen's size again and the settle starts over (e.g. our Home brought to the front by [Action.ShowHome]).
+     */
+    fun surfaceReady(): List<Action> = when (state) {
+        State.FULL_SCREEN -> bringBack("Back to the panel", forOwner = true, showHome = false)
+        State.RETURNING -> listOf(Action.ResizeToScreen, Action.Schedule(Timer.RETURN_SETTLE, RESIZE_SETTLE_MS))
+        else -> emptyList()
+    }
 
     /**
      * Waze was found on the main display while we thought it was in the panel (opened from elsewhere, a leftover task
      * from our previous process, or Waze's splash moving it there): bring it back the same size-neutral way. Works
      * while the panel is hidden too (Waze on the main display covers our Home): leaving it then doesn't cancel it.
+     * [showHome]: Waze covers our Home, which comes to the front first so the start into our display isn't ignored.
      */
-    fun adoptFromMain(why: String = ADOPT_LOG): List<Action> = when (state) {
-        State.PANEL, State.FULL_SCREEN -> bringBack(why, forOwner = false)
+    fun adoptFromMain(why: String = ADOPT_LOG, showHome: Boolean = false): List<Action> = when (state) {
+        State.PANEL, State.FULL_SCREEN -> bringBack(why, forOwner = false, showHome = showHome)
         else -> emptyList()
     }
 
-    private fun bringBack(why: String, forOwner: Boolean): List<Action> {
+    private fun bringBack(why: String, forOwner: Boolean, showHome: Boolean): List<Action> {
         returnForOwner = forOwner
         returnStarts = 0
         landingChecks = 0
+        val home = if (showHome) listOf(Action.ShowHome) else emptyList()
         return if (canResize()) {
             state = State.RETURNING
-            listOf(
-                Action.CancelTimers,
+            listOf(Action.CancelTimers) + home + listOf(
                 Action.CoverOn,
                 Action.ResizeToScreen,
                 Action.Schedule(Timer.RETURN_SETTLE, RESIZE_SETTLE_MS),
@@ -142,8 +155,7 @@ internal class WazeWindowMachine(private val canResize: () -> Boolean) {
         } else {
             state = State.LANDING
             returnStarts = 1
-            listOf(
-                Action.CancelTimers,
+            listOf(Action.CancelTimers) + home + listOf(
                 Action.CoverOn,
                 Action.StartInPanel,
                 Action.Schedule(Timer.LANDING_CHECK, LANDING_CHECK_MS),

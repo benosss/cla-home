@@ -109,6 +109,7 @@ Goal: install, first boot, everything works while parked.
 - [ ] Search box and keyboard work (parked).
 - [ ] Expand button → Waze full screen.
 - [ ] Home → Waze goes back into the panel, no restart (map keeps its place).
+- [ ] Ignition off, wait, on with Waze in the panel (the stock launcher force-stops Waze, so it cold-starts): Waze ends up back in the panel by itself, without pressing HOME, within about 15 s of our Home showing. Waze may show full screen for a moment while it starts; our Home comes back over it, then Waze moves into the panel (`logcat.txt`: `Waze is still starting; bringing it into the panel in … s`, then `Waze is back in the panel`; no `BadTokenException` crash from Waze). Fixed 2026-11-23: Waze stayed full screen for 90 s until HOME was pressed.
 - [ ] Sign Waze into the same account as the iPhone (owner setup, K6).
 
 **Music card**
@@ -288,7 +289,7 @@ deploy/collect.sh --label s3-call-answer --reset-gfx --framestats
 - [ ] Ignition off for 30 s (unit in standby or off).
 - [ ] Ignition on. Stopwatch: key to our Home.
 - [ ] Note how long the boot animation and the stock launcher show.
-- [ ] Our Home comes back, Waze back in the panel, car data live.
+- [ ] Our Home comes back, Waze back in the panel without pressing HOME (see 1.3 Waze panel), car data live.
 - [ ] Screen off from Settings, ignition off/on: the screen state is sensible.
 - [ ] Capture:
   ```sh

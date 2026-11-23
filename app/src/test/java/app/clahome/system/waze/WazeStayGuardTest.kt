@@ -154,6 +154,158 @@ class WazeStayGuardTest {
         assertEquals(State.LANDING, other.state)
     }
 
+    // ---- ACC off/on, 2026-11-23: the stock launcher force-stopped Waze, CLA Home cold-started it ----
+    // Times are ms after the start in question was sent. Waze's own log: MainActivity started 1.85 s after our start,
+    // added its first window at 4.9 s, and reported its start-up done ("StartStateReady") at 9.7 s.
+
+    private fun checkOverHome(at: Long, where: Landing = Landing.MAIN, covers: Boolean = true) =
+        guard.check(at, where, machine.fullScreen, machine.busy, verifying, coversHome = covers)
+
+    @Test
+    fun theLandingPolicysRestartWaitsOutTheColdStartInsteadOfCrashingWaze() {
+        // Start 1, cold (no Waze task before it). The check at 1.5 s finds Waze on the main display (the splash already
+        // started MainActivity there). On the car the re-start went 2 s later, 3.6 s into the cold start, moved
+        // MainActivity before it had a window, and Waze crashed (BadTokenException).
+        policy.onStarted()
+        guard.onStartedInPanel(0, cold = WazeStayGuard.isColdStart(Landing.NOWHERE))
+        verifying = true
+        val d = policy.onLanding(Landing.MAIN)
+        assertTrue(d is WazeLaunchPolicy.Decision.Relaunch)
+        val delay = maxOf((d as WazeLaunchPolicy.Decision.Relaunch).delayMs, guard.holdRemainingMs(1_500))
+        assertEquals("start 2 at 12 s, not at 3.5 s", 12_000L, 1_500 + delay)
+        // Meanwhile the guard keeps out of the policy's way (our Home was brought to the front by the policy).
+        assertEquals(Decision.Stay, checkOverHome(2_000))
+        // Start 2 (Waze running: not cold) is free to move it; the policy sees it land in the panel.
+        policy.onStarted()
+        guard.onStartedInPanel(12_000, cold = WazeStayGuard.isColdStart(Landing.MAIN))
+        assertEquals(0L, guard.holdRemainingMs(12_000))
+        assertEquals(WazeLaunchPolicy.Decision.Working, policy.onLanding(Landing.OURS))
+        verifying = false
+        assertEquals(Decision.Stay, check(14_000, Landing.OURS))
+    }
+
+    @Test
+    fun theCarsColdStartOverHomeEndsInThePanelSoonAfterWazeHasStartedWithNoHomePress() {
+        // "Waze was gone; relaunching it in the panel" (Waze had crashed): a cold start. The landing check at 1.5 s
+        // still sees the splash on our display.
+        policy.onStarted()
+        guard.onStartedInPanel(0, cold = WazeStayGuard.isColdStart(Landing.NOWHERE))
+        verifying = true
+        assertEquals(WazeLaunchPolicy.Decision.Working, policy.onLanding(Landing.OURS))
+        verifying = false
+
+        // 1.85 s: MainActivity on the main display, over our Home. On the car the guard pulled at 2.08 s, during the
+        // cold start. Now it waits (not counted) and brings our Home to the front meanwhile; Waze isn't moved.
+        val wait = checkOverHome(2_080)
+        assertTrue(wait is Decision.Wait)
+        assertTrue("our Home in front while Waze starts", (wait as Decision.Wait).showHome)
+        assertEquals("Waze is still starting; bringing it into the panel in 10 s", wait.why)
+        for (t in 3_000L..11_000L step 1_000L) {
+            assertTrue("the periodic check keeps running while our Home is hidden", guard.armed(t))
+            assertEquals("held at $t", Decision.Stay, checkOverHome(t, covers = false))
+        }
+
+        // 12 s (Waze finished its start-up at 9.7 s): back the size-neutral way. Our Home is in front already.
+        val pull = checkOverHome(12_000, covers = false)
+        assertEquals(Decision.PullBack("Waze left the panel for the main display; bringing it back", showHome = false), pull)
+        runReturn(machine.adoptFromMain((pull as Decision.PullBack).why), startAt = 12_000)
+        assertEquals(Decision.Stay, check(14_000, Landing.OURS))
+    }
+
+    @Test
+    fun wazeStillOverHomeAfterTheHoldIsPulledWithHomeFirst() {
+        guard.onStartedInPanel(0, cold = true)
+        assertTrue(checkOverHome(2_000) is Decision.Wait)
+        // Waze came back over our Home before the hold ended (only one Wait per cold start: Home shown once).
+        assertEquals(Decision.Stay, checkOverHome(6_000))
+        val pull = checkOverHome(12_000)
+        assertEquals(Decision.PullBack("Waze is full screen over Home; bringing it back into the panel", showHome = true), pull)
+        val adopt = machine.adoptFromMain((pull as Decision.PullBack).why, showHome = pull.showHome)
+        assertEquals(
+            "our Home on top first: Android 9 ignores the start into our display while Waze's task is in front",
+            listOf(Action.CancelTimers, Action.ShowHome, Action.CoverOn, Action.ResizeToScreen, Action.Schedule(Timer.RETURN_SETTLE, WazeWindowMachine.RESIZE_SETTLE_MS)),
+            adopt.steps(),
+        )
+        // Our Home's surface comes back: ActivityView has sized our display to the panel, so to the screen again.
+        assertEquals(
+            listOf(Action.ResizeToScreen, Action.Schedule(Timer.RETURN_SETTLE, WazeWindowMachine.RESIZE_SETTLE_MS)),
+            machine.surfaceReady(),
+        )
+        assertEquals(State.RETURNING, machine.state)
+        assertEquals(Action.StartInPanel, machine.timer(Timer.RETURN_SETTLE).first())
+    }
+
+    @Test
+    fun aWaitIsRepeatedOnceIfWazeCoversHomeOnlyLaterInTheHold() {
+        guard.onStartedInPanel(0, cold = true)
+        val first = checkOverHome(2_000, covers = false)
+        assertEquals(false, (first as Decision.Wait).showHome)
+        assertEquals(Decision.Stay, checkOverHome(3_000, covers = false))
+        assertEquals(true, (checkOverHome(4_000) as Decision.Wait).showHome)
+        assertEquals(Decision.Stay, checkOverHome(5_000))
+    }
+
+    @Test
+    fun theHoldFollowsOnlyAColdStartAndKeepsItsFirstTime() {
+        assertTrue(WazeStayGuard.isColdStart(Landing.NOWHERE))
+        assertTrue(WazeStayGuard.isColdStart(Landing.UNKNOWN_HOME_VISIBLE))
+        assertFalse(WazeStayGuard.isColdStart(Landing.MAIN))
+        assertFalse(WazeStayGuard.isColdStart(Landing.OURS))
+        assertFalse(WazeStayGuard.isColdStart(Landing.UNKNOWN_HOME_COVERED))
+
+        guard.onStartedInPanel(0, cold = false)
+        assertEquals(0L, guard.holdRemainingMs(0))
+        guard.onStartedInPanel(1_000, cold = true)
+        guard.onStartedInPanel(5_000, cold = true) // a re-start within the same cold start
+        assertEquals(8_000L, guard.holdRemainingMs(5_000))
+        assertEquals(0L, guard.holdRemainingMs(13_000))
+        guard.onStartedInPanel(20_000, cold = true) // a new cold start (Waze died again)
+        assertEquals(WazeStayGuard.COLD_START_HOLD_MS, guard.holdRemainingMs(20_000))
+    }
+
+    @Test
+    fun wazeOverHomeIsNeverLeftAfterFourPullsButKeepsAGrowingPauseAndACapPerWake() {
+        // The car: four pulls in 25 s, then "leaving it to the periodic check", which never ran (our Home was hidden,
+        // so the panel's own check was paused, and the guard's window had run out). 85 s until HOME was pressed.
+        val pulls = mutableListOf<Long>()
+        var leave: Decision.Leave? = null
+        for (t in 0L..400_000L step 1_000L) {
+            if (t > 0) assertTrue("still checking at $t", leave != null || guard.armed(t))
+            when (val d = checkOverHome(t)) {
+                is Decision.PullBack -> {
+                    assertTrue(d.showHome)
+                    pulls += t
+                }
+                is Decision.Leave -> {
+                    assertEquals("logged once", null, leave)
+                    leave = d
+                }
+                else -> Unit
+            }
+        }
+        assertEquals(listOf(0L, 3_000L, 8_000L, 18_000L, 38_000L, 68_000L, 98_000L), pulls.take(7))
+        assertEquals(WazeStayGuard.MAX_PULLS_PER_WAKE, pulls.size)
+        assertEquals("Waze keeps leaving the panel (12 times); it comes back when Home is shown", leave?.why)
+        assertFalse("given up for this wake: the timer stops", guard.armed(400_001))
+        // The next wake starts over: Waze cold-started again (the panel lived on through ACC off)...
+        guard.onStartedInPanel(500_000, cold = true)
+        assertTrue(checkOverHome(501_000) is Decision.Wait)
+        assertTrue(checkOverHome(512_000) is Decision.PullBack)
+        // ...or a new panel.
+        guard.reset()
+        assertTrue(checkOverHome(600_000) is Decision.PullBack)
+    }
+
+    @Test
+    fun theOwnersFullScreenOverHomeIsNeitherPulledNorWatched() {
+        machine.expand()
+        machine.timer(Timer.EXPAND_SETTLE)
+        assertEquals(Decision.Stay, checkOverHome(1_000))
+        assertFalse(guard.armed(1_000))
+        guard.onStartedInPanel(2_000, cold = true)
+        assertEquals("not even a Wait", Decision.Stay, checkOverHome(3_000))
+    }
+
     // ---- Which activity the starts use ----
 
     @Test

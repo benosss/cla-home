@@ -189,6 +189,39 @@ class WazeWindowMachineTest {
     }
 
     @Test
+    fun adoptingWazeThatCoversOurHomeBringsHomeToTheFrontFirst() {
+        val adopt = m.adoptFromMain(showHome = true)
+        assertEquals(
+            listOf(Action.CancelTimers, Action.ShowHome, Action.CoverOn, Action.ResizeToScreen, Action.Schedule(Timer.RETURN_SETTLE, WazeWindowMachine.RESIZE_SETTLE_MS)),
+            adopt.steps(),
+        )
+        assertEquals("Home is on top before Waze is sent to our display", listOf(Action.StartInPanel, Action.Schedule(Timer.LANDING_CHECK, WazeWindowMachine.LANDING_CHECK_MS)), m.timer(Timer.RETURN_SETTLE).steps())
+
+        val plain = WazeWindowMachine(canResize = { false })
+        assertEquals(
+            listOf(Action.CancelTimers, Action.ShowHome, Action.CoverOn, Action.StartInPanel, Action.Schedule(Timer.LANDING_CHECK, WazeWindowMachine.LANDING_CHECK_MS)),
+            plain.adoptFromMain(showHome = true).steps(),
+        )
+        assertFalse("not asked: no Home", Action.ShowHome in WazeWindowMachine(canResize = { true }).adoptFromMain())
+        val owner = WazeWindowMachine(canResize = { true }).apply {
+            expand()
+            timer(Timer.EXPAND_SETTLE)
+        }
+        assertFalse("the owner's own return never needs it", Action.ShowHome in owner.surfaceReady())
+    }
+
+    @Test
+    fun theSurfaceComingBackDuringAReturnSizesOurDisplayToTheScreenAgainBeforeTheMove() {
+        m.adoptFromMain(showHome = true)
+        // Our Home in front: its surface is created and ActivityView sizes our display to the panel first.
+        assertEquals(listOf(Action.ResizeToScreen, Action.Schedule(Timer.RETURN_SETTLE, WazeWindowMachine.RESIZE_SETTLE_MS)), m.surfaceReady())
+        assertEquals(State.RETURNING, m.state)
+        m.timer(Timer.RETURN_SETTLE)
+        assertEquals(State.LANDING, m.state)
+        assertEquals("once Waze is on its way, an in-place resize is fine", emptyList<Action>(), m.surfaceReady())
+    }
+
+    @Test
     fun expandingInTheMiddleOfAReturnCancelsIt() {
         toFullScreen()
         m.surfaceReady()
