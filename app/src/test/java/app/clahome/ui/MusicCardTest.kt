@@ -29,6 +29,7 @@ import app.clahome.ui.home.ELLIPSIS
 import app.clahome.ui.home.IDLE_SUBTITLE
 import app.clahome.ui.home.IDLE_TITLE
 import app.clahome.ui.home.NOTHING_PLAYING_COLORS
+import app.clahome.ui.home.OPEN_PREFIX
 import app.clahome.ui.home.PLAY_PREFIX
 import app.clahome.ui.home.SIGN_IN_BUTTON
 import app.clahome.ui.home.SIGN_IN_PARKED
@@ -97,8 +98,11 @@ class MusicCardTest {
 
     private fun cover(title: String) = compose.onNodeWithContentDescription("$PLAY_PREFIX$title")
 
+    /** A Playlists cover: a tap opens it on the Media page. */
+    private fun playlist(title: String) = compose.onNodeWithContentDescription("$OPEN_PREFIX$title")
+
     private fun covers() = compose.onAllNodes(androidx.compose.ui.test.SemanticsMatcher("cover") { n ->
-        n.config.getOrNull(SemanticsProperties.ContentDescription)?.any { it.startsWith(PLAY_PREFIX) } == true
+        n.config.getOrNull(SemanticsProperties.ContentDescription)?.any { it.startsWith(PLAY_PREFIX) || it.startsWith(OPEN_PREFIX) } == true
     })
 
     private fun moving() {
@@ -208,7 +212,7 @@ class MusicCardTest {
         compose.waitForIdle()
         chip("Playlists").assertIsSelected()
         chip("Up next").assertIsNotSelected()
-        cover("Drive Home").assertExists()
+        playlist("Drive Home").assertExists()
         compose.onAllNodesWithContentDescription("${PLAY_PREFIX}Night Drive").assertCountEquals(0)
         compose.onNodeWithText("38 songs", useUnmergedTree = true).assertExists()
         chip("Recent").performClick()
@@ -233,18 +237,34 @@ class MusicCardTest {
     // ---- Covers ----
 
     @Test
-    fun tappingACoverPlaysIt() {
+    fun tappingAnUpNextOrRecentCoverPlaysItOnHome() {
         show()
         cover("Coastline").performClick()
         compose.waitForIdle()
         assertEquals(listOf(FakeMusicPicks.UP_NEXT[1]), picks.played)
-        chip("Playlists").performClick()
+        chip("Recent").performClick()
         compose.waitForIdle()
-        cover("Road Mix").performClick()
+        cover("Low Sun").performClick()
         compose.waitForIdle()
-        assertEquals(FakeMusicPicks.PLAYLISTS[2], picks.played.last())
+        assertEquals(FakeMusicPicks.RECENT[1], picks.played.last())
+        assertEquals("staying on Home", Page.HOME, fake.navigator.page.value)
         // The card itself sends nothing to the media session: the picks play it.
         assertTrue(fake.mediaCommands.isEmpty())
+    }
+
+    @Test
+    fun tappingAPlaylistCoverOpensItOnTheMediaPageWithoutPlaying() {
+        // Owner, 2026-11-23: only the Playlists covers open the Media page; nothing plays until a song or Play.
+        show()
+        chip("Playlists").performClick()
+        compose.waitForIdle()
+        playlist("Road Mix").performClick()
+        compose.waitForIdle()
+        assertEquals(Page.MEDIA, fake.navigator.page.value)
+        assertTrue(picks.played.isEmpty())
+        assertTrue(picks.contextPlays.isEmpty())
+        compose.onNodeWithText("Road Mix").assertExists() // the header (its songs are still loading)
+        compose.onNodeWithContentDescription("Now playing").assertExists()
     }
 
     @Test

@@ -106,7 +106,9 @@ import app.clahome.ui.pages.CarActions
 import app.clahome.ui.pages.CarPage
 import app.clahome.ui.pages.MediaActions
 import app.clahome.ui.pages.MediaModel
+import app.clahome.ui.pages.MediaMemory
 import app.clahome.ui.pages.MediaPage
+import app.clahome.ui.pages.OpenCollection
 import app.clahome.ui.pages.PhoneActions
 import app.clahome.ui.pages.PhoneModel
 import app.clahome.ui.pages.PhonePage
@@ -203,7 +205,7 @@ object UiModule {
                             .clearFocusOnTouch(focus),
                     ) {
                         BlobBackground(glowColors(media), speed, night, active = !stock.standby && !screenOff)
-                        KnobRail(page, tabs, graph, Modifier.settleLayer(boot.rail))
+                        KnobRail(page, tabs, graph, ui, Modifier.settleLayer(boot.rail))
                         // A direct child of this Box, outside the pages' shared-element layout: the Waze panel hosts a
                         // separate surface and never animates (L6, G3). MotionRulesTest keeps it that way.
                         WazePanel(graph, onHome = page == Page.HOME, night = night)
@@ -263,11 +265,15 @@ private val OutsideWaze: Shape = object : Shape {
 
 /** The rail, with its pill on the tab a fast knob spin is heading for ([KnobTabs.pending]) while the page catches up. */
 @Composable
-private fun KnobRail(page: Page, tabs: KnobTabs, graph: AppServices, modifier: Modifier) {
+private fun KnobRail(page: Page, tabs: KnobTabs, graph: AppServices, ui: UiState, modifier: Modifier) {
     Rail(
         page,
         selected = tabs.pending ?: page,
-        onSelect = graph.navigator::navigate,
+        onSelect = { target ->
+            // The Music tab while the Media page shows a playlist: back to Now playing.
+            if (target == Page.MEDIA && page == Page.MEDIA) ui.media.showNowPlaying()
+            graph.navigator.navigate(target)
+        },
         onHomeLongPress = graph.stockLauncher::closeScreen,
         modifier = modifier,
     )
@@ -287,6 +293,9 @@ internal class UiState {
 
     /** The Home music card's chip pick and recent covers, kept while other pages show. */
     val music = MusicCardMemory()
+
+    /** The Media page's side-card chip, its covers, and a playlist a Home cover asked it to open. */
+    val media = MediaMemory()
 }
 
 /** How long the setup code stays on screen once revealed. */
@@ -356,7 +365,17 @@ private fun PageContent(graph: AppServices, page: Page, now: State<Long>, drivin
             val wall by rememberWallTime()
             HomePage(
                 HomeModel(car, media, connectivity, weather, wall, now, levels, speed, night, carStatus(car, warnings), moving),
-                HomeActions(graph.media::previous, graph.media::playPause, graph.media::next, graph.media::openApp),
+                HomeActions(
+                    graph.media::previous,
+                    graph.media::playPause,
+                    graph.media::next,
+                    graph.media::openApp,
+                    // A Playlists cover opens the playlist on the Media page; nothing plays until a song or Play is tapped.
+                    openPlaylist = { pick, art ->
+                        ui.media.openOnArrival(OpenCollection(pick.key, pick.title, pick.artUrl, art))
+                        graph.navigator.navigate(Page.MEDIA)
+                    },
+                ),
                 picks = graph.musicPicks,
                 music = ui.music,
             )
@@ -374,8 +393,9 @@ private fun PageContent(graph: AppServices, page: Page, now: State<Long>, drivin
                 shuffle = graph.media::toggleShuffle,
                 repeat = graph.media::cycleRepeat,
                 like = graph.media::toggleLike,
-                skipToQueueItem = graph.media::skipToQueueItem,
             ),
+            picks = graph.musicPicks,
+            memory = ui.media,
         )
         Page.PHONE -> {
             val call by graph.calls.state.collectAsStateWithLifecycle()
@@ -697,7 +717,9 @@ private fun KnobActions(graph: AppServices, focus: KnobFocus, overlayFocus: Knob
  * ([overlayTakesKnob]: call card, warnings off Home/Media), turn, slide up/down and push go to its buttons. Otherwise
  * at tab level turn and slide up/down switch the rail tab ([KnobTabs]) and a push on Phone, Car, Apps or Settings
  * enters the page; inside it they move the ring and open the focused item, and Back returns to tab level. Back at tab
- * level dismisses a warning, else goes up a page. The push on Home and Media plays/pauses the music (the mapper sends
+ * level dismisses a warning, else goes up a page. A page may handle Back itself first ([KnobFocus.back]: the Media
+ * page closes its playlist) or hold the knob with no ring ([KnobFocus.holdsKnob]: the Media page's open playlist, where a
+ * turn walks the songs and a push plays one). Otherwise the push on Home and Media plays/pauses the music (the mapper sends
  * every knob push as [UiAction.Activate], so the page it acts on is decided here, after a fast spin is committed).
  * A push during a spin first shows the spin's tab and then acts on it (entering Phone, Car, Apps or Settings); Back and
  * Home drop the spin. Returns true when [tabs] holds a fast spin's tab for [KnobTabs.flush]. (Track keys are AppGraph's.)
@@ -728,13 +750,15 @@ internal fun handleKnob(
     }
     val page = nav.page.value
     val toOverlay = overlayTakesKnob(overlay, page)
-    val inPage = !toOverlay && knobEntersPage(page) && focus.inPage
+    // Page level: the ring is on the page, or the page holds the knob by itself (the Media page's open playlist).
+    val inPage = !toOverlay && (focus.inPage || focus.holdsKnob)
     fun tab(delta: Int): Boolean {
         tabs.step(page, delta, nowMs)?.let(nav::navigate)
         return tabs.spinning
     }
     when (action) {
         UiAction.Back -> when {
+            !toOverlay && focus.back() -> Unit // the page's own level (the Media page's playlist back to Now playing)
             inPage -> focus.clear()
             overlay != null && overlay.dismissible -> graph.overlays.dismiss(overlay.key)
             else -> nav.back()
@@ -758,8 +782,8 @@ internal fun handleKnob(
         }
         UiAction.Activate -> when {
             toOverlay -> overlayFocus.activate()
-            knobEntersPage(page) -> focus.activate() // enters the page, or opens the focused item
-            else -> graph.media.playPause() // Home and Media (F4)
+            knobEntersPage(page) || inPage -> focus.activate() // enters the page, or opens the focused item
+            else -> graph.media.playPause() // Home and Media at tab level (F4)
         }
         UiAction.NextTrack, UiAction.PrevTrack, UiAction.PlayPause -> Unit
     }

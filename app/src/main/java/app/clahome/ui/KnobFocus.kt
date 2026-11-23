@@ -34,19 +34,37 @@ class KnobFocus(initial: Int = -1) {
     private var enteredFor: Any? = null
     private var enterWhenBound = false
     private var onActivate: (Int) -> Unit = {}
+    private var onBack: (() -> Boolean)? = null
 
     /** The ring is showing: the knob is inside the page (page level). */
     val inPage: Boolean get() = index >= 0
+
+    /**
+     * The page keeps the knob at page level even with no ring showing (the Media page's open playlist: a list on its
+     * own). A turn brings the ring back on the entry item, a push opens it there (an unfocused push enters first).
+     */
+    var holdsKnob: Boolean = false
+        private set
 
     /**
      * A page declares [count] focusable items in display order, laid out in [columns] columns; [entry] is where the
      * ring appears when the knob enters the page. A non-null [enterFor] enters the page by itself, once per distinct
      * value (e.g. a ringing call on the Phone page, like the call card it replaces).
      */
-    fun bind(count: Int, columns: Int = 1, entry: Int = 0, enterFor: Any? = null, onActivate: (Int) -> Unit) {
+    fun bind(
+        count: Int,
+        columns: Int = 1,
+        entry: Int = 0,
+        enterFor: Any? = null,
+        holdsKnob: Boolean = false,
+        onBack: (() -> Boolean)? = null,
+        onActivate: (Int) -> Unit,
+    ) {
         this.count = count
         this.columns = columns.coerceAtLeast(1)
         this.entry = entry
+        this.holdsKnob = holdsKnob
+        this.onBack = onBack
         this.onActivate = onActivate
         if (index >= count) index = count - 1
         if (enterFor != enteredFor) {
@@ -72,10 +90,10 @@ class KnobFocus(initial: Int = -1) {
         if (count > 0) index = entry.coerceIn(0, count - 1)
     }
 
-    /** Knob turn: next/previous item, clamped at the ends. */
+    /** Knob turn: next/previous item, clamped at the ends; with no ring yet, the ring appears on the entry item. */
     fun move(delta: Int) {
         if (count == 0) return
-        index = if (index < 0) 0 else (index + delta).coerceIn(0, count - 1)
+        index = if (index < 0) entry.coerceIn(0, count - 1) else (index + delta).coerceIn(0, count - 1)
     }
 
     /** Knob slide up/down: one row up or down, staying in the same column when it can. */
@@ -108,6 +126,9 @@ class KnobFocus(initial: Int = -1) {
 
     fun isFocused(i: Int) = index == i
 
+    /** Knob Back for the page itself first (e.g. closing the Media page's playlist); true when the page handled it. */
+    fun back(): Boolean = onBack?.invoke() == true
+
     /** Clears the highlight and leaves the page level (knob Back, a touch, idle). */
     fun clear() {
         index = -1
@@ -125,10 +146,19 @@ internal const val KNOB_IDLE_CLEAR_MS = 8_000L
  * [enterFor]: see [KnobFocus.bind]).
  */
 @Composable
-internal fun BindKnobFocus(count: Int, columns: Int = 1, entry: Int = 0, enterFor: Any? = null, onActivate: (Int) -> Unit) {
+internal fun BindKnobFocus(
+    count: Int,
+    columns: Int = 1,
+    entry: Int = 0,
+    enterFor: Any? = null,
+    holdsKnob: Boolean = false,
+    onBack: (() -> Boolean)? = null,
+    onActivate: (Int) -> Unit,
+) {
     val focus = LocalKnobFocus.current
     val latest by rememberUpdatedState(onActivate)
-    SideEffect { focus.bind(count, columns, entry, enterFor) { latest(it) } }
+    val back by rememberUpdatedState(onBack)
+    SideEffect { focus.bind(count, columns, entry, enterFor, holdsKnob, back?.let { { back?.invoke() == true } }) { latest(it) } }
 }
 
 /** Pages where the knob push enters the page (REQUIREMENTS F4): every page except Home and Media (push = play/pause). */

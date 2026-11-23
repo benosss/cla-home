@@ -66,6 +66,7 @@ import app.clahome.ui.motion.Springs
 import app.clahome.ui.motion.Thresholds
 import app.clahome.ui.motion.animateToLeading
 import app.clahome.ui.motion.rememberMotionAnimatable
+import app.clahome.ui.motion.sharedArtwork
 import app.clahome.ui.motion.swapInPlace
 import app.clahome.ui.theme.Icon
 import app.clahome.ui.theme.Icons
@@ -272,6 +273,7 @@ internal fun PicksArea(
     playBadge: Boolean,
     modifier: Modifier = Modifier,
     coversHeight: Int? = null,
+    onOpenPlaylist: ((Pick, ImageBitmap?) -> Unit)? = null,
 ) {
     RecomposeProbe.Mark("PicksArea")
     // A chip on show is a chip opened: refresh its list (the picks rate-limit this themselves).
@@ -290,7 +292,7 @@ internal fun PicksArea(
             modifier = area,
         ) { tab ->
             val list by remember(picks, tab) { picks.list(tab) }.collectAsStateWithLifecycle()
-            PickListContent(tab, list, picks, coverSize, columns, rows, memory, titles, night, moving, playBadge)
+            PickListContent(tab, list, picks, coverSize, columns, rows, memory, titles, night, moving, playBadge, onOpenPlaylist)
         }
     }
 }
@@ -309,6 +311,7 @@ private fun PickListContent(
     night: Boolean,
     moving: Boolean,
     playBadge: Boolean,
+    onOpenPlaylist: ((Pick, ImageBitmap?) -> Unit)?,
 ) {
     val motion = LocalMotion.current
     // Loading, covers, empty and sign-in replace each other in place; a fresh copy of a ready list just redraws.
@@ -330,7 +333,16 @@ private fun PickListContent(
                 CoverGrid(columns, rows, coverSize) { index ->
                     val pick = items.getOrNull(index)
                     // Keyed by the pick, so a cover's loaded art and fade never carry over to the next list's item.
-                    if (pick != null) key(pick.key) { PickCover(pick, coverSize, picks, memory, titles, night, playBadge) { picks.play(pick) } }
+                    // A playlist cover opens it on the Media page (owner, 2026-11-23: nothing plays until a song or Play is
+                    // tapped there); Up next and Recent covers play at once, staying on Home.
+                    val open = onOpenPlaylist?.takeIf { pick?.kind == Pick.Kind.PLAYLIST }
+                    if (pick != null) {
+                        key(pick.key) {
+                            PickCover(pick, coverSize, picks, memory, titles, night, playBadge, flies = open != null) { art ->
+                                if (open != null) open(pick, art) else picks.play(pick)
+                            }
+                        }
+                    }
                 }
             }
             PickList.Empty -> EmptyLine(tab)
@@ -382,7 +394,8 @@ private fun PickCover(
     titles: TitleFit,
     night: Boolean,
     playBadge: Boolean,
-    onTap: () -> Unit,
+    flies: Boolean,
+    onTap: (ImageBitmap?) -> Unit,
 ) {
     val shape = RoundedCornerShape(COVER_RADIUS.px)
     val art = rememberCover(pick.artUrl, size, picks, memory)
@@ -391,13 +404,15 @@ private fun PickCover(
     val placeholder = remember(pick.key) { placeholderBrush(pick.key) }
     Column(
         Modifier
-            .semantics(mergeDescendants = true) { contentDescription = "$PLAY_PREFIX${pick.title}" }
-            .tap(onClick = onTap)
+            .semantics(mergeDescendants = true) { contentDescription = (if (flies) OPEN_PREFIX else PLAY_PREFIX) + pick.title }
+            .tap { onTap(art) }
             .width(size.px),
     ) {
         Box(
             Modifier
                 .size(size.px)
+                // A playlist cover flies into the Media page's playlist header (parked; a crossfade while moving).
+                .then(if (flies) Modifier.sharedArtwork(collectionArtKey(pick.key)) else Modifier)
                 .clip(shape)
                 .background(COVER_BASE)
                 .drawBehind { drawRect(placeholder) }
@@ -430,6 +445,12 @@ private fun PickCover(
 /** Prefix of a cover's accessibility label ("Play Night Drive"). */
 internal const val PLAY_PREFIX = "Play "
 
+/** Prefix of a playlist cover's label when a tap opens it on the Media page ("Open Drive Home"). */
+internal const val OPEN_PREFIX = "Open playlist "
+
+/** The shared-element key of a playlist's cover: Home's cover and the Media page's playlist header. */
+internal fun collectionArtKey(uri: String): String = "collection-art:$uri"
+
 private const val COVER_RADIUS = 14
 private val COVER_BASE = Color(0xFF1A1A1F)
 private const val NIGHT_ART_ALPHA = 0.7f
@@ -447,11 +468,17 @@ private fun PlayBadge(modifier: Modifier) {
  * [MusicPicks.cover] has loaded and downscaled it (off the main thread). A failed load stays on the placeholder.
  */
 @Composable
-private fun rememberCover(url: String?, size: Int, picks: MusicPicks, memory: MusicCardMemory): ImageBitmap? {
+private fun rememberCover(url: String?, size: Int, picks: MusicPicks, memory: MusicCardMemory): ImageBitmap? =
+    rememberCover(url, size, picks, memory.covers)
+
+/** [rememberCover] with its own memory ([covers]: decoded covers by "url@size"), e.g. the Media page's. */
+@Composable
+internal fun rememberCover(url: String?, size: Int, picks: MusicPicks, covers: LruCache<String, ImageBitmap>, seed: ImageBitmap? = null): ImageBitmap? {
     val key = url?.let { "$it@$size" }
-    val state = remember(key) { mutableStateOf(key?.let { memory.covers.get(it) }) }
+    // A seed (the smaller cover that was tapped) shows until this size has loaded.
+    val state = remember(key) { mutableStateOf(key?.let { covers.get(it) } ?: seed) }
     LaunchedEffect(key, picks) {
-        if (url == null || key == null || state.value != null) return@LaunchedEffect
+        if (url == null || key == null || covers.get(key) != null) return@LaunchedEffect
         val loaded = try {
             picks.cover(url, size)
         } catch (e: CancellationException) {
@@ -460,7 +487,7 @@ private fun rememberCover(url: String?, size: Int, picks: MusicPicks, memory: Mu
             null
         }
         if (loaded != null) {
-            memory.covers.put(key, loaded)
+            covers.put(key, loaded)
             state.value = loaded
         }
     }
@@ -535,7 +562,7 @@ private val LOADING_FILL = Color(0x12FFFFFF)
 
 /** "Sign in to Spotify to see this" and the button to the existing sign-in flow (locked while moving, A12). */
 @Composable
-private fun SignInPrompt(moving: Boolean, signIn: () -> Unit) {
+internal fun SignInPrompt(moving: Boolean, signIn: () -> Unit) {
     val ink = LocalInk.current
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         BasicText(SIGN_IN_TEXT, style = text(24), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -565,7 +592,7 @@ internal const val LOCKED_ALPHA = 0.45f
  * reflows the row; the label crossfades between the regular grey and the bold white.
  */
 @Composable
-private fun PickChips(tabs: List<PickTab>, selected: PickTab, onPick: (PickTab) -> Unit) {
+internal fun PickChips(tabs: List<PickTab>, selected: PickTab, onPick: (PickTab) -> Unit) {
     val motion = LocalMotion.current
     val bounds = remember(tabs) { mutableStateMapOf<PickTab, ChipSpan>() }
     val left = rememberMotionAnimatable(0f, Thresholds.OFFSET_PX)
@@ -673,7 +700,7 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit, modifier
  * A cover's placeholder: a soft diagonal gradient picked from [key], so each cover keeps its own colour while it
  * loads and a list never shows a row of identical tiles. Dimmed, so it reads as a placeholder next to real art.
  */
-private fun placeholderBrush(key: String): Brush {
+internal fun placeholderBrush(key: String): Brush {
     val (a, b) = PLACEHOLDERS[Math.floorMod(key.hashCode(), PLACEHOLDERS.size)]
     return Brush.linearGradient(listOf(a.copy(alpha = PLACEHOLDER_ALPHA), b.copy(alpha = PLACEHOLDER_ALPHA)))
 }

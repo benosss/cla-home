@@ -17,7 +17,15 @@ data class PlayerState(
     val device: SpotifyDevice? = null,
     @SerialName("is_playing") val isPlaying: Boolean = false,
     @SerialName("progress_ms") val progressMs: Long? = null,
+    /** What the playback was started from (a playlist, an album, an artist...); null for a lone track or a queue. */
+    val context: PlayContext? = null,
+    /** The track playing (null for an ad or between items). */
+    val item: SpotifyTrack? = null,
 )
+
+/** `context` of `GET /v1/me/player`: [uri] is a spotify: uri, [type] "playlist", "album", "artist", "show"... */
+@Serializable
+data class PlayContext(val uri: String? = null, val type: String? = null)
 
 @Serializable
 internal data class DevicesResponse(val devices: List<SpotifyDevice> = emptyList())
@@ -69,7 +77,11 @@ data class SpotifyImage(val url: String? = null, val width: Int? = null, val hei
 data class SpotifyArtist(val name: String? = null)
 
 @Serializable
-data class SpotifyAlbum(val images: List<SpotifyImage>? = null)
+data class SpotifyAlbum(
+    val images: List<SpotifyImage>? = null,
+    val uri: String? = null,
+    val name: String? = null,
+)
 
 /** A track as `/me/player/recently-played` returns it (only the fields the music card uses). */
 @Serializable
@@ -80,10 +92,16 @@ data class SpotifyTrack(
     val artists: List<SpotifyArtist>? = null,
     val album: SpotifyAlbum? = null,
     @SerialName("is_local") val isLocal: Boolean = false,
+    @SerialName("duration_ms") val durationMs: Long? = null,
 )
 
 @Serializable
-data class PlayHistoryItem(val track: SpotifyTrack? = null, @SerialName("played_at") val playedAt: String? = null)
+data class PlayHistoryItem(
+    val track: SpotifyTrack? = null,
+    @SerialName("played_at") val playedAt: String? = null,
+    /** Where it was played from (a playlist, an album...), when Spotify knows. */
+    val context: PlayContext? = null,
+)
 
 /** `GET /v1/me/player/recently-played`. */
 @Serializable
@@ -108,9 +126,63 @@ data class SpotifyPlaylist(
 @Serializable
 data class PlaylistsResponse(val items: List<SpotifyPlaylist?> = emptyList())
 
-/** Body of `PUT /v1/me/player/play`: [uris] for tracks, or [contextUri] for a playlist/album. Nulls are omitted. */
+/**
+ * Body of `PUT /v1/me/player/play`: [uris] for tracks, or [contextUri] for a playlist/album, optionally starting at
+ * [offset] (a song of that context). Nulls are omitted.
+ */
 @Serializable
 data class PlayRequest(
     val uris: List<String>? = null,
     @SerialName("context_uri") val contextUri: String? = null,
+    val offset: PlayOffset? = null,
+)
+
+/** Where in a context playback starts: the song's [uri] (or its [position], 0-based). */
+@Serializable
+data class PlayOffset(val uri: String? = null, val position: Int? = null)
+
+/** One entry of a playlist's track page. Newer responses name the track "item"; read whichever is present. */
+@Serializable
+data class PlaylistEntry(val track: SpotifyTrack? = null, val item: SpotifyTrack? = null) {
+    val song: SpotifyTrack? get() = track ?: item
+}
+
+/** A page of `GET /v1/playlists/{id}/tracks` (or the first page inside the playlist object). */
+@Serializable
+data class PlaylistTrackPage(
+    val items: List<PlaylistEntry?>? = null,
+    val total: Int? = null,
+    val next: String? = null,
+)
+
+/** `GET /v1/playlists/{id}` with the [OkHttpSpotifyApi.PLAYLIST_FIELDS] filter. */
+@Serializable
+data class PlaylistDetail(
+    val uri: String? = null,
+    val name: String? = null,
+    val images: List<SpotifyImage>? = null,
+    val tracks: PlaylistTrackPage? = null,
+    /** Newer responses name the track page "items". */
+    val items: PlaylistTrackPage? = null,
+) {
+    val page: PlaylistTrackPage? get() = tracks ?: items
+}
+
+/** A page of an album's (simplified) tracks: no album object, the album's own art is used. */
+@Serializable
+data class AlbumTrackPage(
+    val items: List<SpotifyTrack?>? = null,
+    val total: Int? = null,
+    val next: String? = null,
+)
+
+/** `GET /v1/albums/{id}`: the album with its first page of tracks. */
+@Serializable
+data class AlbumDetail(
+    val uri: String? = null,
+    val name: String? = null,
+    val images: List<SpotifyImage>? = null,
+    val artists: List<SpotifyArtist>? = null,
+    val tracks: AlbumTrackPage? = null,
+    @SerialName("total_tracks") val totalTracks: Int? = null,
 )

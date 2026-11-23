@@ -39,7 +39,9 @@ import app.clahome.ui.overlay.issueText
 import app.clahome.ui.overlay.overlayButtons
 import app.clahome.ui.overlay.overlayFor
 import app.clahome.ui.pages.MediaActions
-import app.clahome.ui.pages.TransportControl
+import app.clahome.ui.pages.fromContext
+import app.clahome.ui.pages.kicker
+import app.clahome.media.picks.PlayingContext
 import app.clahome.ui.pages.DATA_LIMIT_STEPS
 import app.clahome.ui.pages.MAX_DEVICE_ROWS
 import app.clahome.ui.pages.ago
@@ -58,7 +60,6 @@ import app.clahome.ui.pages.redactTopic
 import app.clahome.ui.pages.relayText
 import app.clahome.ui.pages.avgSpeedReason
 import app.clahome.ui.pages.statusRows
-import app.clahome.ui.pages.transportControls
 import app.clahome.ui.pages.tripCells
 import app.clahome.ui.theme.Tokens
 import com.google.zxing.BinaryBitmap
@@ -441,15 +442,16 @@ class UiRulesTest {
     }
 
     @Test
-    fun transportShowsOnlyWhatTheAppSupports() {
-        val a = MediaActions({}, {}, {}, {}, {}, {}, {}, {}, {}, {})
-        assertEquals(
-            listOf(TransportControl.Kind.PREV, TransportControl.Kind.PLAY_PAUSE, TransportControl.Kind.NEXT),
-            transportControls(Samples.media, a).map { it.kind },
-        )
-        val full: MediaState = Samples.media.copy(shuffle = false, repeat = RepeatMode.OFF, liked = true)
-        assertEquals(6, transportControls(full, a).size)
-        assertTrue(transportControls(null, a).isEmpty())
+    fun theFromChipIsOnlyForTheSongTheCarShowsFromAPlaylistOrAlbum() {
+        val spotify = Samples.media.copy(appPackage = Packages.SPOTIFY, title = "Slow Burn")
+        val ctx = PlayingContext("spotify:playlist:p1", "spotify:track:t3", "Slow Burn")
+        assertEquals("spotify:playlist:p1", fromContext(spotify, ctx))
+        assertEquals("another song (the Web API lags behind)", null, fromContext(spotify, ctx.copy(trackTitle = "Coastline")))
+        assertEquals("not Spotify", null, fromContext(spotify.copy(appPackage = Packages.YT_MUSIC), ctx))
+        assertEquals("no context (a lone track)", null, fromContext(spotify, ctx.copy(contextUri = null)))
+        assertEquals(null, fromContext(null, ctx))
+        assertEquals("PLAYLIST", kicker("spotify:playlist:p1"))
+        assertEquals("ALBUM", kicker("spotify:album:a1"))
     }
 
     @Test

@@ -403,4 +403,147 @@ class MusicPicksImplTest {
         runCurrent()
         assertEquals("unit" to PlayRequest(uris = listOf("spotify:track:t2")), r.api.plays.last())
     }
+
+    // ---- The Media page's playlists ----
+
+    @Test
+    fun aPlaylistLoadsPageByPageAndIsKeptInMemory() = runTest {
+        val api = FakeLibraryApi(
+            playlistResult = ApiResult.Ok(PicksTestData.detail(PicksTestData.playlistDetail(total = 250, first = 100))),
+            pages = mutableMapOf(
+                100 to ApiResult.Ok(PicksTestData.trackPage(PicksTestData.page(100, 200, 250, next = true))),
+                200 to ApiResult.Ok(PicksTestData.trackPage(PicksTestData.page(200, 250, 250, next = false))),
+            ),
+        )
+        val r = rig(api = api)
+        val flow = r.picks.collection("spotify:playlist:p1")
+        assertEquals(CollectionState.Loading, flow.value)
+        runCurrent()
+        val c = (flow.value as CollectionState.Ready).collection
+        assertEquals(250, c.songs.size)
+        assertEquals("spotify:track:s249", c.songs.last().uri)
+        assertTrue(c.complete)
+        assertEquals(listOf(100, 200), api.pageOffsets)
+        assertEquals(listOf("p1"), api.playlistCallsById)
+        r.picks.collection("spotify:playlist:p1")
+        runCurrent()
+        assertEquals("kept in memory: no second request", listOf("p1"), api.playlistCallsById)
+    }
+
+    @Test
+    fun aFailedLaterPageKeepsWhatLoaded() = runTest {
+        val api = FakeLibraryApi(playlistResult = ApiResult.Ok(PicksTestData.detail(PicksTestData.playlistDetail(total = 150, first = 100))))
+        val r = rig(api = api)
+        val flow = r.picks.collection("spotify:playlist:p1")
+        runCurrent()
+        val c = (flow.value as CollectionState.Ready).collection
+        assertEquals(100, c.songs.size)
+        assertEquals(150, c.total)
+    }
+
+    @Test
+    fun signedOutOrNoPlaylistScopeAsksForSignIn() = runTest {
+        val signedOut = rig(api = FakeLibraryApi(scopes = ApiResult.SignedOut))
+        val a = signedOut.picks.collection("spotify:playlist:p1")
+        runCurrent()
+        assertEquals(CollectionState.NeedsSignIn, a.value)
+        assertEquals(0, signedOut.api.playlistCallsById.size)
+
+        val legacy = rig(api = FakeLibraryApi(scopes = ApiResult.Ok(PicksTestData.LEGACY)))
+        val b = legacy.picks.collection("spotify:playlist:p1")
+        runCurrent()
+        assertEquals(CollectionState.NeedsSignIn, b.value)
+        // An album needs no scope beyond a token.
+        val album = legacy.picks.collection("spotify:album:a1")
+        runCurrent()
+        assertEquals("Low Tide Radio", (album.value as CollectionState.Ready).collection.title)
+    }
+
+    @Test
+    fun offlineSaysSoAndTriesAgainWhenTheConnectionIsBack() = runTest {
+        val api = FakeLibraryApi(playlistResult = ApiResult.Network("UnknownHostException"))
+        val r = rig(api = api)
+        r.picks.start()
+        runCurrent()
+        val flow = r.picks.collection("spotify:playlist:p1")
+        runCurrent()
+        assertEquals(CollectionState.Unavailable(CollectionState.Reason.OFFLINE), flow.value)
+        r.picks.collection("spotify:playlist:p1")
+        runCurrent()
+        assertEquals("not again within 10 s", 1, api.playlistCallsById.size)
+        api.playlistResult = ApiResult.Ok(PicksTestData.detail(PicksTestData.playlistDetail(total = 3)))
+        r.online.value = false
+        runCurrent()
+        r.online.value = true
+        runCurrent()
+        assertEquals(3, (flow.value as CollectionState.Ready).collection.songs.size)
+    }
+
+    @Test
+    fun aNotFoundPlaylistSaysSo() = runTest {
+        val r = rig(api = FakeLibraryApi(playlistResult = ApiResult.Http(404)))
+        val flow = r.picks.collection("spotify:playlist:p1")
+        runCurrent()
+        assertEquals(CollectionState.Unavailable(CollectionState.Reason.NOT_FOUND), flow.value)
+        val odd = r.picks.collection("spotify:artist:r1")
+        runCurrent()
+        assertEquals(CollectionState.Unavailable(CollectionState.Reason.NOT_FOUND), odd.value)
+    }
+
+    @Test
+    fun aSongRowPlaysInItsContextOnTheCar() = runTest {
+        val r = rig()
+        r.picks.playInContext("spotify:playlist:p1", "spotify:track:s2")
+        runCurrent()
+        assertEquals(PlayRequest(contextUri = "spotify:playlist:p1", offset = app.clahome.media.spotify.PlayOffset(uri = "spotify:track:s2")), r.api.plays.single().second)
+    }
+
+    @Test
+    fun eachSpotifySongChangeAsksWhatItPlaysFrom() = runTest {
+        val media = FakeMedia(PicksTestData.media(title = "Ocean Static"))
+        val api = FakeLibraryApi(playback = ApiResult.Ok(PicksTestData.player()))
+        val r = rig(api = api, media = media)
+        r.picks.start()
+        runCurrent()
+        assertEquals(PlayingContext("spotify:playlist:p1", "spotify:track:s2", "Ocean Static"), r.picks.playing.value)
+        assertEquals(1, api.playbackCalls)
+        // The Media page asking again within 5 s costs nothing.
+        r.picks.refreshPlaying()
+        runCurrent()
+        assertEquals(1, api.playbackCalls)
+        // A YT Music song: no Spotify context.
+        media.state.value = PicksTestData.media(title = "Coastline", app = Packages.YT_MUSIC)
+        runCurrent()
+        assertEquals(null, r.picks.playing.value)
+    }
+
+    @Test
+    fun theWebApiLaggingBehindASongChangeIsAskedOnceMore() = runTest {
+        val media = FakeMedia(PicksTestData.media(title = "Night Drive"))
+        val api = FakeLibraryApi(playback = ApiResult.Ok(PicksTestData.player())) // still says Ocean Static
+        val r = rig(api = api, media = media)
+        r.picks.start()
+        runCurrent()
+        assertEquals(1, api.playbackCalls)
+        assertEquals(null, r.picks.playing.value)
+        advanceTimeBy(MusicPicksImpl.PLAYING_SETTLE_MS + 1)
+        runCurrent()
+        assertEquals(2, api.playbackCalls)
+        assertEquals("still another song: nothing shown rather than the wrong playlist", null, r.picks.playing.value)
+    }
+
+    @Test
+    fun signingOutForgetsThePlaylists() = runTest {
+        val r = rig()
+        r.picks.start()
+        runCurrent()
+        r.picks.collection("spotify:playlist:p1")
+        runCurrent()
+        r.account.signedInFlow.value = false
+        runCurrent()
+        r.api.scopes = ApiResult.SignedOut
+        assertEquals(CollectionState.Loading, r.picks.collection("spotify:playlist:p1").value)
+        runCurrent()
+        assertEquals(CollectionState.NeedsSignIn, r.picks.collection("spotify:playlist:p1").value)
+    }
 }

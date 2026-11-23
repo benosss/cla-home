@@ -445,20 +445,20 @@ class MediaMotionTest {
     private fun top(text: String): Float = compose.onAllNodesWithText(text, useUnmergedTree = true).fetchSemanticsNodes().first().boundsInRoot.top
 
     @Test
-    fun theSourcesListRubberBandsAndSpringsBack() {
+    fun theSideCardListRubberBandsAndSpringsBack() {
         home(parkedCar, page = Page.MEDIA)
-        val rest = top("YT Music")
+        val rest = top("Coastline")
         compose.onRoot().performTouchInput {
-            down(androidx.compose.ui.geometry.Offset(200f, 300f))
+            down(androidx.compose.ui.geometry.Offset(1300f, 300f))
             repeat(10) { moveBy(androidx.compose.ui.geometry.Offset(0f, 30f)) }
         }
         compose.mainClock.advanceTimeByFrame()
-        val pulled = top("YT Music") - rest
+        val pulled = top("Coastline") - rest
         // Past the edge the content follows the finger less and less (iOS rubber band), but it does follow.
         assertTrue("pulled $pulled px for a 300 px drag", pulled > 20f && pulled < 300f)
         compose.onRoot().performTouchInput { up() }
         compose.mainClock.advanceTimeBy(1_500)
-        assertEquals(rest, top("YT Music"), 0.5f)
+        assertEquals(rest, top("Coastline"), 0.5f)
     }
 
     private companion object {

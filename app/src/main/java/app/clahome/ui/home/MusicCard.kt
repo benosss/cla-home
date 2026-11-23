@@ -174,7 +174,7 @@ private fun PlayingCard(
             IconTile(Icons.SkipForward, size = 88, iconSize = 48, radius = 44, tint = ink.silver, onClick = next)
         }
         Spacer(Modifier.weight(1f))
-        BottomArea(m, media, picks, memory)
+        BottomArea(m, media, a, picks, memory)
     }
 }
 
@@ -187,7 +187,7 @@ private const val BOTTOM_H = CHIP_H + 16 + 116 + 8 + 2 * COVER_TITLE_LINE + 26
  * the owner wants no alerts.
  */
 @Composable
-private fun BottomArea(m: HomeModel, media: MediaState, picks: MusicPicks?, memory: MusicCardMemory) {
+private fun BottomArea(m: HomeModel, media: MediaState, a: HomeActions, picks: MusicPicks?, memory: MusicCardMemory) {
     Box(Modifier.fillMaxWidth().height(BOTTOM_H.px), contentAlignment = Alignment.BottomStart) {
         if (picks != null) {
             val upNext by rememberUpNext(picks)
@@ -206,6 +206,7 @@ private fun BottomArea(m: HomeModel, media: MediaState, picks: MusicPicks?, memo
                 moving = m.moving,
                 playBadge = false,
                 modifier = Modifier.fillMaxSize(),
+                onOpenPlaylist = a.openPlaylist,
             )
         }
     }

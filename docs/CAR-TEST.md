@@ -122,6 +122,19 @@ Goal: install, first boot, everything works while parked.
 - [ ] Tap the artwork when parked: Spotify / YT Music opens at the current song. While moving: "Opens when you're parked" on the art, nothing opens.
 - [ ] Media → Up next (Spotify, then YT Music): the songs after the current one show; tap one and it plays. (`logcat.txt`: `Up next: N shown of M queued, current item at X` and `Up next tap: sent`.)
 
+**Media page v4** (Spotify signed in; mock-ups in `docs/mocks/media-v4/`)
+- [ ] Media page: slim source bar on the left (icons only), the playing source on a lighter tile in its colour with a dot. No "● Spotify" label next to the title.
+- [ ] Home music card, Up next and Recent covers: a tap still plays at once and stays on Home.
+- [ ] Home music card, Playlists chip, tap a cover: the Media page opens with that playlist (header, songs in two columns: 1-5 left, 6-10 right). Nothing starts playing. If the playing song is in it, its row is green with the equaliser and on screen.
+- [ ] Tap a song row: it plays in that playlist (the next songs are the playlist's, `logcat.txt`: `Play in context on car: web_api`). Play pill = from the first song; shuffle button = shuffle on.
+- [ ] A long playlist (100+ songs): scroll to the end; the songs keep coming (paged), fling and rubber band feel like the other lists.
+- [ ] "‹ Now playing", the Music rail tab and the knob's Back each return to Now playing. While a playlist plays, "From <playlist>" shows under the album; a tap reopens it.
+- [ ] Library (bottom of the source bar): the side card switches to Playlists; a row opens the playlist.
+- [ ] Knob with a playlist open: turn = the ring walks the songs by number (starts on the playing song), push = plays it, Back = Now playing with the ring on that playlist's row; Back again = tab level (turn switches tabs, push = play/pause).
+- [ ] Sign out (Settings → Spotify account) and open a playlist: "Sign in to Spotify to see this" and the Sign in button, no crash. Offline (hotspot off): one line, no crash; it loads when the connection is back.
+- [ ] YT Music playing: Now playing and Up next work as before; playlists still open (they are Spotify's).
+- [ ] Moving (passenger): the songs still scroll and play by touch, nothing opens Spotify full screen, the playlist opens with a plain crossfade.
+
 **Car card and Car page** (engine running)
 - [ ] Outside temperature matches the cluster.
 - [ ] Range shows (engine on), average speed in the fuel slot.
@@ -141,7 +154,7 @@ Goal: install, first boot, everything works while parked.
 - [ ] A fast spin lands on the right tab without flashing the pages in between.
 - [ ] Slide up/down = previous/next tab too.
 - [ ] Slide right/left = next/previous song on every page (not during a call).
-- [ ] Push on Home and Media = play/pause.
+- [ ] Push on Home and Media = play/pause (Media with a playlist open: the push plays the focused song instead).
 - [ ] Push on Phone, Car, Apps or Settings = the focus ring appears; turn moves it, push opens, Back hides it (turn switches tabs again).
 - [ ] Star = Home.
 

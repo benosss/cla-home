@@ -99,6 +99,7 @@ internal fun IdleMusicCard(m: HomeModel, a: HomeActions, picks: MusicPicks?, mem
                 moving = m.moving,
                 playBadge = true,
                 modifier = Modifier.fillMaxWidth().weight(1f),
+                onOpenPlaylist = a.openPlaylist,
             )
         }
     }

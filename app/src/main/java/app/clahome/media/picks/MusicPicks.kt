@@ -1,6 +1,7 @@
 package app.clahome.media.picks
 
 import androidx.compose.ui.graphics.ImageBitmap
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /** The three lists under the music card's chip switcher (docs/ROUND3.md section 5). */
@@ -41,4 +42,28 @@ interface MusicPicks {
 
     /** A cover downscaled to [sizePx], loaded off the main thread; null when unavailable. */
     suspend fun cover(url: String, sizePx: Int): ImageBitmap?
+
+    // ---- The Media page's playlist and album view ----
+
+    /**
+     * The playlist or album [uri] (spotify:playlist: / spotify:album:) with its songs, loaded on first use and kept in
+     * memory; asking again for one that failed tries again. Returns at once.
+     */
+    fun collection(uri: String): StateFlow<CollectionState> = UNAVAILABLE
+
+    /**
+     * Plays [contextUri] on the car, from [trackUri] (null = from the top), the way [play] plays a cover (the Web API on
+     * the unit's device, else Spotify's media session, else parked only a deep link). [shuffle] true/false sets
+     * Spotify's shuffle too; null leaves it.
+     */
+    fun playInContext(contextUri: String, trackUri: String?, shuffle: Boolean? = null) {}
+
+    /** What the car's Spotify plays from (`GET /me/player`), refreshed on Spotify track changes and by [refreshPlaying]. */
+    val playing: StateFlow<PlayingContext?> get() = NOTHING_PLAYING
+
+    /** Asks Spotify what plays now (the Media page opened); rate-limited inside. */
+    fun refreshPlaying() {}
 }
+
+private val UNAVAILABLE: StateFlow<CollectionState> = MutableStateFlow(CollectionState.Unavailable(CollectionState.Reason.ERROR))
+private val NOTHING_PLAYING: StateFlow<PlayingContext?> = MutableStateFlow(null)

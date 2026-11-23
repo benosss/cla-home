@@ -3,6 +3,7 @@ package app.clahome.media.picks
 import app.clahome.media.spotify.ApiResult
 import app.clahome.media.spotify.DeviceMatch
 import app.clahome.media.spotify.DeviceMatcher
+import app.clahome.media.spotify.PlayOffset
 import app.clahome.media.spotify.PlayRequest
 import app.clahome.media.spotify.Pkce
 import app.clahome.media.spotify.SpotifyLibraryApi
@@ -91,11 +92,28 @@ internal class PlayOnCar(
 
     suspend fun play(pick: Pick): PlayRoute {
         val request = requestFor(pick) ?: return PlayRoute.IGNORED
-        val uri = pick.key
+        return play(request, pick.key)
+    }
+
+    /**
+     * Plays a song of a playlist or album in that context (the Media page): [trackUri] null = from the top. The quiet
+     * fallback can't start a context at a song, so it plays the song itself (or the context, from the top).
+     */
+    suspend fun playInContext(contextUri: String, trackUri: String?, shuffle: Boolean?): PlayRoute {
+        val request = requestForContext(contextUri, trackUri) ?: return PlayRoute.IGNORED
+        return play(request, trackUri ?: contextUri, shuffle)
+    }
+
+    /**
+     * Plays [request]; [fallbackUri] is what Spotify's media session (or, parked, the deep link) gets when the Web API
+     * can't. [shuffle] non-null sets Spotify's shuffle on the unit right after a Web API play.
+     */
+    private suspend fun play(request: PlayRequest, fallbackUri: String, shuffle: Boolean? = null): PlayRoute {
+        val uri = fallbackUri
         val sent = AtomicBoolean(false)
         // On the caller's dispatcher (io): the matcher reads preferences.
         val dispatcher = currentCoroutineContext()[ContinuationInterceptor] ?: EmptyCoroutineContext
-        val web = scope.async(dispatcher) { viaWebApi(request, sent) }
+        val web = scope.async(dispatcher) { viaWebApi(request, sent, shuffle) }
         val outcome = withTimeoutOrNull(deadlineMs) { web.await() }
         if (outcome == null) web.cancel()
         return when (outcome) {
@@ -106,8 +124,8 @@ internal class PlayOnCar(
         }
     }
 
-    private suspend fun viaWebApi(request: PlayRequest, sent: AtomicBoolean): Web = try {
-        attempt(request, sent)
+    private suspend fun viaWebApi(request: PlayRequest, sent: AtomicBoolean, shuffle: Boolean?): Web = try {
+        attempt(request, sent, shuffle)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
@@ -115,7 +133,7 @@ internal class PlayOnCar(
         Web.UNAVAILABLE
     }
 
-    private suspend fun attempt(request: PlayRequest, sent: AtomicBoolean): Web {
+    private suspend fun attempt(request: PlayRequest, sent: AtomicBoolean, shuffle: Boolean?): Web {
         if (!car.isConfigured) return Web.UNAVAILABLE
         val scopes = api.grantedScopes()
         if (scopes !is ApiResult.Ok || Pkce.SCOPE_MODIFY_PLAYBACK !in scopes.value || Pkce.SCOPE_READ_PLAYBACK !in scopes.value) {
@@ -127,6 +145,8 @@ internal class PlayOnCar(
         return when (api.play(deviceId, request)) {
             is ApiResult.Ok -> {
                 car.remember(match)
+                // Best effort: the music already plays whatever this answers.
+                if (shuffle != null) api.shuffle(deviceId, shuffle)
                 Web.PLAYED
             }
             // The request may have reached Spotify before the connection dropped: starting it again would restart it.
@@ -176,6 +196,13 @@ internal class PlayOnCar(
             Pick.Kind.TRACK -> if (pick.key.startsWith("spotify:track:")) PlayRequest(uris = listOf(pick.key)) else null
             Pick.Kind.PLAYLIST -> if (pick.key.startsWith("spotify:playlist:")) PlayRequest(contextUri = pick.key) else null
             Pick.Kind.QUEUE_ITEM -> null
+        }
+
+        /** The play body for a song of a playlist or album: the context, starting at [trackUri] when given. */
+        fun requestForContext(contextUri: String, trackUri: String?): PlayRequest? {
+            if (CollectionMapping.parse(contextUri) == null) return null
+            val offset = trackUri?.takeIf { it.startsWith("spotify:track:") || it.startsWith("spotify:episode:") }?.let { PlayOffset(uri = it) }
+            return PlayRequest(contextUri = contextUri.trim(), offset = offset)
         }
     }
 }

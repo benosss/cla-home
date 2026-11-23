@@ -2,6 +2,7 @@ package app.clahome.media.picks
 
 import app.clahome.media.spotify.ApiResult
 import app.clahome.media.spotify.MatchKind
+import app.clahome.media.spotify.PlayOffset
 import app.clahome.media.spotify.PlayRequest
 import app.clahome.media.spotify.SpotifyDevice
 import app.clahome.media.spotify.SpotifyLibraryApi
@@ -200,6 +201,52 @@ class PlayOnCarTest {
     fun aDeepLinkWithNoSpotifyAppIsReportedAsFailed() = runTest {
         val api = FakeLibraryApi(scopes = ApiResult.SignedOut)
         assertEquals(PlayRoute.FAILED, play(api, linkWorks = false).route)
+    }
+
+    // ---- The Media page: a song in its playlist or album ----
+
+    private suspend fun TestScope.playIn(api: SpotifyLibraryApi, account: FakeAccount, track: String?, shuffle: Boolean?, parked: Boolean = true): Pair<PlayRoute, List<String>> {
+        val links = mutableListOf<String>()
+        val route = PlayOnCar(api, account, backgroundScope, deepLink = { links += it; true }, parked = { parked }, sleep = {})
+            .playInContext("spotify:playlist:p1", track, shuffle)
+        return route to links
+    }
+
+    @Test
+    fun aSongPlaysInItsPlaylistWithAnOffset() = runTest {
+        val api = FakeLibraryApi()
+        assertEquals(PlayRoute.WEB_API, playIn(api, FakeAccount(), "spotify:track:s2", shuffle = null).first)
+        assertEquals(listOf("unit" to PlayRequest(contextUri = "spotify:playlist:p1", offset = PlayOffset(uri = "spotify:track:s2"))), api.plays)
+        assertTrue("shuffle left as it was", api.shuffles.isEmpty())
+    }
+
+    @Test
+    fun playAndShuffleSetSpotifysShuffleAfterThePlay() = runTest {
+        val api = FakeLibraryApi()
+        playIn(api, FakeAccount(), null, shuffle = false)
+        assertEquals(PlayRequest(contextUri = "spotify:playlist:p1"), api.plays.single().second)
+        assertEquals(listOf("unit" to false), api.shuffles)
+        playIn(api, FakeAccount(), "spotify:track:s7", shuffle = true)
+        assertEquals("unit" to true, api.shuffles.last())
+    }
+
+    @Test
+    fun withoutTheWebApiTheSongItselfGoesToSpotifysSessionAndNeverAScreenWhileMoving() = runTest {
+        val account = FakeAccount().apply { backgroundResult = true }
+        val signedOut = FakeLibraryApi(scopes = ApiResult.SignedOut)
+        assertEquals(PlayRoute.MEDIA_SESSION, playIn(signedOut, account, "spotify:track:s2", null, parked = false).first)
+        assertEquals(listOf("spotify:track:s2"), account.backgroundPlays)
+        // Nothing quiet left: dropped while moving (the deep link would cover the map), the deep link parked.
+        val noSession = FakeAccount()
+        val moving = playIn(signedOut, noSession, "spotify:track:s2", null, parked = false)
+        assertEquals(PlayRoute.DROPPED to emptyList<String>(), moving)
+        assertEquals(PlayRoute.DEEP_LINK to listOf("spotify:playlist:p1"), playIn(signedOut, noSession, null, null, parked = true))
+    }
+
+    @Test
+    fun onlyPlaylistsAndAlbumsAreContexts() {
+        assertEquals(null, PlayOnCar.requestForContext("spotify:artist:r1", null))
+        assertEquals(PlayRequest(contextUri = "spotify:album:a1"), PlayOnCar.requestForContext("spotify:album:a1", "https://open.example.test/t"))
     }
 
     /** [inner] with slow devices() and play() calls (virtual time). */

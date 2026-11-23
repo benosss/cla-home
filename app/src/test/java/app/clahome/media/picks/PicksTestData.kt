@@ -4,7 +4,11 @@ import app.clahome.core.MediaRepository
 import app.clahome.core.MediaState
 import app.clahome.core.Packages
 import app.clahome.core.QueueItem
+import app.clahome.media.spotify.AlbumDetail
 import app.clahome.media.spotify.ApiResult
+import app.clahome.media.spotify.PlayerState
+import app.clahome.media.spotify.PlaylistDetail
+import app.clahome.media.spotify.PlaylistTrackPage
 import app.clahome.media.spotify.DeviceMatch
 import app.clahome.media.spotify.DeviceMatcher
 import app.clahome.media.spotify.Pkce
@@ -63,6 +67,38 @@ internal object PicksTestData {
 
     fun playlists(): PlaylistsResponse = json.decodeFromString(PlaylistsResponse.serializer(), PLAYLISTS_JSON)
 
+    /** One playlist song as the fields filter returns it (track [n] of a fictional list). */
+    fun song(n: Int, title: String = "Song $n", artist: String = "Tidewater", ms: Long = 200_000L) =
+        """{"track":{"uri":"spotify:track:s$n","name":"$title","duration_ms":$ms,"is_local":false,
+            "artists":[{"name":"$artist"}],"album":{"uri":"spotify:album:a$n","images":${images("s$n")}}}}"""
+
+    fun page(from: Int, until: Int, total: Int, next: Boolean) =
+        """{"total":$total,"next":${if (next) NEXT_URL else "null"},"items":[${(from until until).joinToString(",") { song(it) }}]}"""
+
+    private const val NEXT_URL = "\"https://api.example.test/next\""
+
+    /** A playlist of [total] songs whose first page holds [first]. */
+    fun playlistDetail(name: String = "Night Drive", total: Int = 3, first: Int = total) =
+        """{"uri":"spotify:playlist:p1","name":"$name","images":${images("p1")},"tracks":${page(0, first, total, first < total)}}"""
+
+    fun detail(body: String): PlaylistDetail = json.decodeFromString(PlaylistDetail.serializer(), body)
+
+    fun trackPage(body: String): PlaylistTrackPage = json.decodeFromString(PlaylistTrackPage.serializer(), body)
+
+    val ALBUM_JSON = """{"uri":"spotify:album:a1","name":"Low Tide Radio","images":${images("a1")},
+        "artists":[{"name":"Tidewater"}],"total_tracks":2,
+        "tracks":{"total":2,"next":null,"items":[
+          {"uri":"spotify:track:x1","name":"Ocean Static","duration_ms":243000,"artists":[{"name":"Tidewater"}]},
+          {"uri":"spotify:track:x2","name":"Harbour Lights","duration_ms":301000,"artists":[{"name":"Tidewater"}]}]}}"""
+
+    fun album(): AlbumDetail = json.decodeFromString(AlbumDetail.serializer(), ALBUM_JSON)
+
+    val PLAYER_JSON = """{"is_playing":true,"progress_ms":1000,"device":{"id":"unit","name":"CLA Home","type":"Tablet"},
+        "context":{"type":"playlist","uri":"spotify:playlist:p1"},
+        "item":{"uri":"spotify:track:s2","name":"Ocean Static","duration_ms":200000,"artists":[{"name":"Tidewater"}]}}"""
+
+    fun player(): PlayerState = json.decodeFromString(PlayerState.serializer(), PLAYER_JSON)
+
     val ALL_SCOPES: Set<String> = Pkce.scopeSet(Pkce.SCOPES)
     val LEGACY: Set<String> = Pkce.scopeSet(Pkce.LEGACY_SCOPES)
 
@@ -91,6 +127,11 @@ internal class FakeLibraryApi(
     playlists: List<ApiResult<PlaylistsResponse>> = listOf(ApiResult.Ok(PicksTestData.playlists())),
     devices: List<ApiResult<List<SpotifyDevice>>> = listOf(ApiResult.Ok(listOf(PicksTestData.phone, PicksTestData.unit))),
     var playResult: ApiResult<Unit> = ApiResult.Ok(Unit),
+    var playlistResult: ApiResult<PlaylistDetail> = ApiResult.Ok(PicksTestData.detail(PicksTestData.playlistDetail())),
+    /** Pages after the first, by offset. */
+    val pages: MutableMap<Int, ApiResult<PlaylistTrackPage>> = mutableMapOf(),
+    var albumResult: ApiResult<AlbumDetail> = ApiResult.Ok(PicksTestData.album()),
+    var playback: ApiResult<PlayerState?> = ApiResult.Ok(null),
 ) : SpotifyLibraryApi {
     private val recent = ArrayDeque(recent)
     private val playlists = ArrayDeque(playlists)
@@ -99,6 +140,10 @@ internal class FakeLibraryApi(
     var playlistCalls = 0
     var deviceCalls = 0
     val plays = mutableListOf<Pair<String, PlayRequest>>()
+    val shuffles = mutableListOf<Pair<String, Boolean>>()
+    var playlistCallsById = mutableListOf<String>()
+    val pageOffsets = mutableListOf<Int>()
+    var playbackCalls = 0
 
     private fun <T> ArrayDeque<T>.next(): T = if (size > 1) removeFirst() else first()
 
@@ -128,6 +173,28 @@ internal class FakeLibraryApi(
         plays += deviceId to request
         return playResult
     }
+
+    override suspend fun shuffle(deviceId: String, on: Boolean): ApiResult<Unit> {
+        shuffles += deviceId to on
+        return ApiResult.Ok(Unit)
+    }
+
+    override suspend fun currentPlayback(): ApiResult<PlayerState?> {
+        playbackCalls++
+        return playback
+    }
+
+    override suspend fun playlist(id: String): ApiResult<PlaylistDetail> {
+        playlistCallsById += id
+        return playlistResult
+    }
+
+    override suspend fun playlistTracks(id: String, offset: Int, limit: Int): ApiResult<PlaylistTrackPage> {
+        pageOffsets += offset
+        return pages[offset] ?: ApiResult.Http(500)
+    }
+
+    override suspend fun album(id: String): ApiResult<AlbumDetail> = albumResult
 }
 
 internal class FakeMedia(initial: MediaState? = null) : MediaRepository {

@@ -134,6 +134,10 @@ object Icons {
     val Shield = icon("shield") { path("M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z") }
     val Gear = icon("gear") { circle(12f, 12f, 3f); circle(12f, 12f, 8f) }
     val Back = icon("back") { path("m15 18-6-6 6-6") }
+    val ChevronRight = icon("chevron-right") { path("m9 18 6-6-6-6") }
+
+    /** The Media page's Library: books on a shelf, the last one leaning. */
+    val Library = icon("library") { path("M5 4v16"); path("M10 4v16"); path("m15 5 4 15") }
     val TurnLeft = icon("turn-left") { path("M9 14 4 9l5-5"); path("M20 20v-7a4 4 0 0 0-4-4H4") }
     val TurnRight = icon("turn-right") { path("m15 14 5-5-5-5"); path("M4 20v-7a4 4 0 0 1 4-4h12") }
     val SlightLeft = icon("slight-left") { path("M7 17V7h10"); path("M17 17 7 7") }

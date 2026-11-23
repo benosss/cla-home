@@ -8,10 +8,14 @@ import android.graphics.Path
 import android.graphics.Shader
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import app.clahome.media.picks.CollectionState
 import app.clahome.media.picks.MusicPicks
 import app.clahome.media.picks.Pick
 import app.clahome.media.picks.PickList
 import app.clahome.media.picks.PickTab
+import app.clahome.media.picks.PlayingContext
+import app.clahome.media.picks.Song
+import app.clahome.media.picks.SongCollection
 import kotlinx.coroutines.flow.MutableStateFlow
 
 /**
@@ -46,9 +50,31 @@ internal class FakeMusicPicks : MusicPicks {
         signIns++
     }
 
+    /** The opened playlists: Drive Home is ready (the mock-up's songs); anything else stays loading unless a test sets it. */
+    val collections = mutableMapOf<String, MutableStateFlow<CollectionState>>()
+
+    /** Every playInContext: (context, song or null, shuffle). */
+    val contextPlays = mutableListOf<Triple<String, String?, Boolean?>>()
+    val playingContext = MutableStateFlow<PlayingContext?>(null)
+    var playingRefreshes = 0
+
+    override fun collection(uri: String) = collections.getOrPut(uri) {
+        MutableStateFlow(if (uri == DRIVE_HOME.uri) CollectionState.Ready(DRIVE_HOME) else CollectionState.Loading)
+    }
+
+    override fun playInContext(contextUri: String, trackUri: String?, shuffle: Boolean?) {
+        contextPlays += Triple(contextUri, trackUri, shuffle)
+    }
+
+    override val playing get() = playingContext
+
+    override fun refreshPlaying() {
+        playingRefreshes++
+    }
+
     override suspend fun cover(url: String, sizePx: Int): ImageBitmap? {
         coverSizes[url] = sizePx
-        val art = ART[url] ?: return null
+        val art = artFor(url) ?: return null
         return drawCover(art, sizePx)
     }
 
@@ -87,6 +113,34 @@ internal class FakeMusicPicks : MusicPicks {
             playlist("focushour", "Focus Hour", 15),
         )
 
+        /** The mock-up's playlist songs (docs/mocks/media-v4/a.html), then more of the same fictional bands. */
+        private val SONGS = listOf(
+            "Coastline" to "Harbour Kings", "Paper Moons" to "Velvet Static", "Slow Burn" to "Amber Fields",
+            "Harbour Lights" to "Tidewater", "Northbound" to "Tidewater", "Salt Air" to "Coastline Club",
+            "Low Tide" to "Tidewater", "Night Bus" to "Lumen Collective", "Glass Coast" to "Velvet Static",
+            "Last Ferry" to "Harbour Kings", "Pier Lights" to "Velvet Static", "Long Road" to "Amber Fields",
+            "Sea Glass" to "Tidewater", "Midnight Run" to "Lumen Collective", "Copper Sky" to "Velvet Static",
+        )
+        private val LENGTHS = listOf(222, 245, 198, 301, 236, 207, 284, 189, 252, 231, 214, 268, 193, 247, 226)
+
+        fun song(i: Int): Song {
+            val (title, artist) = SONGS[i % SONGS.size]
+            val name = if (i < SONGS.size) title else "$title ${i / SONGS.size + 1}"
+            return Song("spotify:track:s$i", name, artist, LENGTHS[i % LENGTHS.size] * 1000L, "fake://song${i % SONGS.size}")
+        }
+
+        /** Drive Home (the Playlists chip's first cover), 38 songs: Slow Burn is the third. */
+        val DRIVE_HOME = SongCollection(
+            uri = "spotify:playlist:drivehome",
+            kind = SongCollection.Kind.PLAYLIST,
+            title = "Drive Home",
+            artUrl = "fake://drivehome",
+            artists = "Velvet Static, Tidewater and more",
+            total = 38,
+            songs = List(38) { song(it) },
+            complete = true,
+        )
+
         /** Titles that test the wrap rule: words over two lines, an ellipsized rest, and one word too long to fit. */
         val LONG_TITLES = listOf(
             track("harbourlights", "Somewhere Between the Harbour Lights", "Lumen Coast"),
@@ -115,6 +169,17 @@ internal class FakeMusicPicks : MusicPicks {
             "fake://tide" to Art(0xFF22D3EE.toInt(), 0xFF4338CA.toInt(), 0),
             "fake://wavesbreak" to Art(0xFFF59E0B.toInt(), 0xFF7C2D12.toInt(), 3),
         )
+
+        private val SONG_ART = listOf(
+            0xFF7B3FE4 to 0xFFE0459B, 0xFF0EA5E9 to 0xFF1E3A8A, 0xFFF59E3A to 0xFFC2410C, 0xFF10B981 to 0xFF065F46,
+            0xFFF43F5E to 0xFF7C2D12, 0xFFA855F7 to 0xFF312E81, 0xFF14B8A6 to 0xFF134E4A, 0xFFEAB308 to 0xFF78350F,
+            0xFF3B82F6 to 0xFF1E1B4B, 0xFFEC4899 to 0xFF831843,
+        )
+
+        private fun artFor(url: String): Art? = ART[url] ?: url.removePrefix("fake://song").toIntOrNull()?.let { i ->
+            val (a, b) = SONG_ART[i % SONG_ART.size]
+            Art(a.toInt(), b.toInt(), -1)
+        }
 
         private fun List<Pair<Long, Long>>.ints() = map { it.first.toInt() to it.second.toInt() }
 
@@ -154,6 +219,7 @@ internal class FakeMusicPicks : MusicPicks {
                     },
                     p.apply { color = 0x52000000 },
                 )
+                -1 -> Unit // a plain gradient (the mock-up's song art)
                 else -> c.drawPath(
                     Path().apply { moveTo(18 * u, 86 * u); lineTo(50 * u, 24 * u); lineTo(82 * u, 86 * u); close() },
                     p.apply { color = 0x47FFFFFF },

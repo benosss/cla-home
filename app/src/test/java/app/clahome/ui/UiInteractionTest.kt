@@ -214,7 +214,7 @@ class UiInteractionTest {
         show(Page.HOME)
         knob(UiAction.FocusNext)
         assertEquals(Page.MEDIA, page())
-        compose.onNodeWithText("Car radio").assertExists() // the Media page is really on screen
+        compose.onNodeWithContentDescription("Car radio").assertExists() // the Media page is really on screen
         // Slide down/up are tab steps too; anticlockwise goes back up the rail and stops at Home (no wrap-around).
         knob(UiAction.ScrollDown)
         assertEquals(Page.CAR, page())
@@ -354,14 +354,14 @@ class UiInteractionTest {
     fun fullScreenAppsLockWhileMoving() {
         fake.drivingState.value = DrivingState(speedKmh = 40, moving = true)
         show(Page.MEDIA)
-        compose.onNodeWithText("YT Music").performClick()
-        compose.onNodeWithText("Car radio").performClick()
+        compose.onNodeWithContentDescription("YT Music", substring = true).performClick()
+        compose.onNodeWithContentDescription("Car radio").performClick()
         compose.waitForIdle()
         assertFalse(fake.mediaCommands.any { it.startsWith("open:") })
         assertEquals(listOf(StockMenu.ORIGINAL), fake.stockCommands) // the car's own screen is fine
         compose.runOnIdle { fake.drivingState.value = DrivingState() }
         compose.waitForIdle()
-        compose.onNodeWithText("YT Music").performClick()
+        compose.onNodeWithContentDescription("YT Music").performClick()
         compose.waitForIdle()
         assertEquals(listOf("open:${Packages.YT_MUSIC}"), fake.mediaCommands)
     }

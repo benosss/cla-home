@@ -107,7 +107,7 @@ internal class MusicPicksImpl(
     private val started = AtomicBoolean(false)
 
     /** Taps play one after another; a newer tap makes an older one that hasn't started yet moot. */
-    private val playing = Mutex()
+    private val playLock = Mutex()
     private val playGeneration = AtomicLong(0)
 
     @Volatile
@@ -118,6 +118,22 @@ internal class MusicPicksImpl(
     private val retryCounts = HashMap<PickTab, Int>()
 
     override fun list(tab: PickTab): StateFlow<PickList> = readOnly.getValue(tab)
+
+    /** Opened playlists and albums, least recently used first; at most [COLLECTIONS_KEPT]. Guarded by itself. */
+    private val collections = object : LinkedHashMap<String, MutableStateFlow<CollectionState>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MutableStateFlow<CollectionState>>?) = size > COLLECTIONS_KEPT
+    }
+    private val loadingCollections = HashSet<String>()
+
+    /** When each collection last failed (asking again within [COLLECTION_RETRY_MS] doesn't hit the network). */
+    private val collectionFailedAt = HashMap<String, Long>()
+
+    private val playingNow = MutableStateFlow<PlayingContext?>(null)
+    override val playing: StateFlow<PlayingContext?> = playingNow.asStateFlow()
+    private val playingLock = Mutex()
+
+    @Volatile
+    private var playingAskedAtMs = Long.MIN_VALUE / 2
 
     /** Restores the cached lists and starts the triggers. Idempotent; called from MediaModule.start, off the main thread. */
     fun start() {
@@ -146,9 +162,21 @@ internal class MusicPicksImpl(
         scope.launch {
             var wasOnline = true
             online.distinctUntilChanged().collect { isOnline ->
-                if (isOnline && !wasOnline) WEB_TABS.forEach { tab -> launch(io) { refreshNow(tab, Trigger.ONLINE) } }
+                if (isOnline && !wasOnline) {
+                    WEB_TABS.forEach { tab -> launch(io) { refreshNow(tab, Trigger.ONLINE) } }
+                    // Playlists that couldn't load offline try again.
+                    retryUnavailableCollections()
+                }
                 wasOnline = isOnline
             }
+        }
+        scope.launch {
+            // Each Spotify song change asks what it plays from (the Media page's "From ..." chip and playing row).
+            media.state.map { s -> s?.takeIf { it.appPackage == Packages.SPOTIFY }?.let { TrackKey(it.appPackage, it.title, it.artist) } }
+                .distinctUntilChanged()
+                .collect { track ->
+                    if (track == null) playingNow.value = null else launch(io) { askPlaying(force = true) }
+                }
         }
         scope.launch {
             var wasSignedIn = false
@@ -179,7 +207,7 @@ internal class MusicPicksImpl(
             Pick.Kind.TRACK, Pick.Kind.PLAYLIST -> {
                 val generation = playGeneration.incrementAndGet()
                 scope.launch(io) {
-                    playing.withLock {
+                    playLock.withLock {
                         if (generation != playGeneration.get()) return@withLock
                         val route = try {
                             player.play(pick)
@@ -197,6 +225,192 @@ internal class MusicPicksImpl(
     }
 
     override fun signIn() = account.openSignIn()
+
+    override fun collection(uri: String): StateFlow<CollectionState> {
+        val (flow, load) = synchronized(collections) {
+            val existing = collections[uri]
+            val flow = existing ?: MutableStateFlow<CollectionState>(CollectionState.Loading).also { collections[uri] = it }
+            val failedAt = collectionFailedAt[uri]
+            val failed = flow.value.let { it is CollectionState.Unavailable || it == CollectionState.NeedsSignIn }
+            val retry = failed && (failedAt == null || clock.nowMs() - failedAt >= COLLECTION_RETRY_MS)
+            flow to ((existing == null || retry) && loadingCollections.add(uri))
+        }
+        if (load) scope.launch(io) { loadCollection(uri, flow) }
+        return flow.asStateFlow()
+    }
+
+    override fun playInContext(contextUri: String, trackUri: String?, shuffle: Boolean?) {
+        val generation = playGeneration.incrementAndGet()
+        scope.launch(io) {
+            playLock.withLock {
+                if (generation != playGeneration.get()) return@withLock
+                val route = try {
+                    player.playInContext(contextUri, trackUri, shuffle)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    log("Play in context failed: ${e.javaClass.simpleName}")
+                    PlayRoute.FAILED
+                }
+                log("Play in context on car: ${route.name.lowercase()}")
+            }
+            if (playingNow.value?.contextUri != contextUri) {
+                // The new context's chip and playing row, without waiting for Spotify's next song change.
+                delay(PLAYING_SETTLE_MS)
+                askPlaying(force = true)
+            }
+        }
+    }
+
+    override fun refreshPlaying() {
+        if (media.state.value?.appPackage != Packages.SPOTIFY) return
+        scope.launch(io) { askPlaying(force = false) }
+    }
+
+    /**
+     * Asks Spotify what plays now. The Web API can report the previous song for a moment after a change: when its song
+     * isn't the one the car shows, it asks once more a little later.
+     */
+    private suspend fun askPlaying(force: Boolean) {
+        if (!account.isConfigured) return
+        if (!force && clock.nowMs() - playingAskedAtMs < PLAYING_MIN_INTERVAL_MS) return
+        if (!playingLock.tryLock()) return
+        try {
+            for (attempt in 0..1) {
+                if (attempt > 0) delay(PLAYING_SETTLE_MS)
+                playingAskedAtMs = clock.nowMs()
+                val scopes = api.grantedScopes()
+                if (scopes !is ApiResult.Ok || Pkce.SCOPE_READ_PLAYBACK !in scopes.value) return
+                val result = api.currentPlayback()
+                if (result !is ApiResult.Ok) return
+                val context = CollectionMapping.playing(result.value)
+                val shown = media.state.value?.title
+                if (context == null || shown == null || context.trackTitle.equals(shown, ignoreCase = true)) {
+                    playingNow.value = context
+                    return
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log("Playing context unavailable: ${e.javaClass.simpleName}")
+        } finally {
+            playingLock.unlock()
+        }
+    }
+
+    private suspend fun loadCollection(uri: String, flow: MutableStateFlow<CollectionState>) {
+        try {
+            val parsed = CollectionMapping.parse(uri)
+            if (parsed == null || !account.isConfigured) {
+                flow.value = CollectionState.Unavailable(CollectionState.Reason.NOT_FOUND)
+                return
+            }
+            val (kind, id) = parsed
+            when (val scopes = api.grantedScopes()) {
+                is ApiResult.Ok -> if (kind == SongCollection.Kind.PLAYLIST && Pkce.SCOPE_PLAYLISTS_PRIVATE !in scopes.value) {
+                    return collectionNeedsSignIn(uri, flow)
+                }
+                ApiResult.SignedOut -> return collectionNeedsSignIn(uri, flow)
+                else -> return collectionFailed(uri, flow, CollectionState.Reason.OFFLINE)
+            }
+            val result = if (kind == SongCollection.Kind.PLAYLIST) loadPlaylist(uri, id, flow) else loadAlbum(uri, id, flow)
+            when (result) {
+                is ApiResult.Ok -> synchronized(collections) { collectionFailedAt.remove(uri) }
+                ApiResult.SignedOut -> collectionNeedsSignIn(uri, flow)
+                is ApiResult.Http -> when (result.code) {
+                    401, 403 -> collectionNeedsSignIn(uri, flow)
+                    404 -> collectionFailed(uri, flow, CollectionState.Reason.NOT_FOUND)
+                    else -> collectionFailed(uri, flow, CollectionState.Reason.ERROR)
+                }
+                is ApiResult.Network -> collectionFailed(uri, flow, CollectionState.Reason.OFFLINE)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log("Collection failed: ${e.javaClass.simpleName}")
+            collectionFailed(uri, flow, CollectionState.Reason.ERROR)
+        } finally {
+            synchronized(collections) { loadingCollections.remove(uri) }
+        }
+    }
+
+    /**
+     * The first page shows at once; the rest follow page by page, up to [CollectionMapping.MAX_SONGS]. A later page
+     * that fails leaves what has loaded.
+     */
+    private suspend fun loadPlaylist(uri: String, id: String, flow: MutableStateFlow<CollectionState>): ApiResult<Unit> {
+        val detail = when (val r = api.playlist(id)) {
+            is ApiResult.Ok -> r.value
+            is ApiResult.Http -> return r
+            is ApiResult.Network -> return r
+            ApiResult.SignedOut -> return ApiResult.SignedOut
+        }
+        val first = detail.page
+        val more = ArrayList<Song>()
+        // No page in the object (a response that names it differently): the songs are asked for on their own.
+        var total = first?.total
+        var offset = first?.items?.size ?: 0
+        var next = first == null || first.next != null
+        fun current(complete: Boolean): CollectionState {
+            val c = CollectionMapping.playlist(uri, detail, more, complete)
+            return CollectionState.Ready(total?.let { c.copy(total = it) } ?: c)
+        }
+        flow.value = current(complete = !next)
+        while (next && offset < CollectionMapping.MAX_SONGS) {
+            val page = (api.playlistTracks(id, offset, PLAYLIST_PAGE) as? ApiResult.Ok)?.value ?: break
+            val items = page.items.orEmpty()
+            if (total == null) total = page.total
+            more += CollectionMapping.songsOf(page)
+            offset += items.size
+            next = page.next != null && items.isNotEmpty()
+            flow.value = current(complete = !next || offset >= CollectionMapping.MAX_SONGS)
+        }
+        flow.value = current(complete = true)
+        return ApiResult.Ok(Unit)
+    }
+
+    private suspend fun loadAlbum(uri: String, id: String, flow: MutableStateFlow<CollectionState>): ApiResult<Unit> {
+        val detail = when (val r = api.album(id)) {
+            is ApiResult.Ok -> r.value
+            is ApiResult.Http -> return r
+            is ApiResult.Network -> return r
+            ApiResult.SignedOut -> return ApiResult.SignedOut
+        }
+        val art = PicksMapping.bestImage(detail.images, CollectionMapping.ROW_ART_PX)
+        val more = ArrayList<Song>()
+        var offset = detail.tracks?.items?.size ?: 0
+        var next = detail.tracks?.next != null
+        flow.value = CollectionState.Ready(CollectionMapping.album(uri, detail, more, complete = !next))
+        while (next && offset < CollectionMapping.MAX_SONGS) {
+            val page = (api.albumTracks(id, offset, ALBUM_PAGE) as? ApiResult.Ok)?.value ?: break
+            val items = page.items.orEmpty()
+            more += CollectionMapping.songsOf(page, art)
+            offset += items.size
+            next = page.next != null && items.isNotEmpty()
+        }
+        flow.value = CollectionState.Ready(CollectionMapping.album(uri, detail, more, complete = true))
+        return ApiResult.Ok(Unit)
+    }
+
+    private fun collectionNeedsSignIn(uri: String, flow: MutableStateFlow<CollectionState>) {
+        synchronized(collections) { collectionFailedAt[uri] = clock.nowMs() }
+        flow.value = CollectionState.NeedsSignIn
+    }
+
+    /** A failure keeps a list that has loaded before (still right, just not refreshed). */
+    private fun collectionFailed(uri: String, flow: MutableStateFlow<CollectionState>, reason: CollectionState.Reason) {
+        synchronized(collections) { collectionFailedAt[uri] = clock.nowMs() }
+        if (flow.value !is CollectionState.Ready) flow.value = CollectionState.Unavailable(reason)
+        log("Collection unavailable: ${reason.name.lowercase()}")
+    }
+
+    private fun retryUnavailableCollections() {
+        val uris = synchronized(collections) {
+            collections.filterValues { it.value is CollectionState.Unavailable }.keys.toList().onEach { collectionFailedAt.remove(it) }
+        }
+        uris.forEach { collection(it) }
+    }
 
     override suspend fun cover(url: String, sizePx: Int): ImageBitmap? {
         if (url.startsWith(PicksMapping.QUEUE_ART_SCHEME)) return PicksMapping.queueArt(queue, url)
@@ -359,6 +573,11 @@ internal class MusicPicksImpl(
             lists.getValue(it).value = PickList.NeedsSignIn
         }
         synchronized(saved) { saved.clear() }
+        synchronized(collections) {
+            collections.clear()
+            collectionFailedAt.clear()
+        }
+        playingNow.value = null
         runCatching { store.clear() }
         runCatching { covers.clear() }
         log("Signed out: cached lists and covers cleared")
@@ -394,6 +613,22 @@ internal class MusicPicksImpl(
 
     companion object {
         private const val TAG = "MusicPicks"
+
+        /** Opened playlists and albums kept in memory. */
+        const val COLLECTIONS_KEPT = 8
+
+        /** A playlist that failed is asked for again (on opening it again) at most this often. */
+        const val COLLECTION_RETRY_MS = 10_000L
+
+        /** Songs asked for per page: the Web API maximum for playlists (100) and for albums (50). */
+        const val PLAYLIST_PAGE = 100
+        const val ALBUM_PAGE = 50
+
+        /** "What plays now" at most this often when the Media page asks (a song change always asks). */
+        const val PLAYING_MIN_INTERVAL_MS = 5_000L
+
+        /** How long the Web API may lag behind a song change or a play. */
+        const val PLAYING_SETTLE_MS = 2_500L
 
         /** Track changes refresh the playlists at most this often (they rarely change while driving). */
         const val PLAYLISTS_BACKGROUND_INTERVAL_MS = 10 * 60_000L
@@ -503,6 +738,12 @@ private class LazyLibraryApi(private val create: () -> SpotifyLibraryApi) : Spot
     override suspend fun playlists(limit: Int) = api.playlists(limit)
     override suspend fun devices() = api.devices()
     override suspend fun play(deviceId: String, request: PlayRequest) = api.play(deviceId, request)
+    override suspend fun shuffle(deviceId: String, on: Boolean) = api.shuffle(deviceId, on)
+    override suspend fun currentPlayback() = api.currentPlayback()
+    override suspend fun playlist(id: String) = api.playlist(id)
+    override suspend fun playlistTracks(id: String, offset: Int, limit: Int) = api.playlistTracks(id, offset, limit)
+    override suspend fun album(id: String) = api.album(id)
+    override suspend fun albumTracks(id: String, offset: Int, limit: Int) = api.albumTracks(id, offset, limit)
 }
 
 /** No Spotify in this graph (a test or a build without the handoff): every list asks for sign-in. */

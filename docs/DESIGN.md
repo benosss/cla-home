@@ -87,18 +87,25 @@ Order left→right: info column 400 (x 24) · music card 560 (x 448) · Waze pan
 
 ## Media page (rail: Media active)
 
-Sources card 360 · Now-playing card 840 · Up-next card (rest, up to x 1760) · rail.
-- **Sources:**
-  - Rows 88+ tall, icon tile 60 (metal when active), label 24/600, subtitle 20 sub.
-  - Sources: Spotify, YT Music, Car radio (opens the original Audio 20 screen via `changeMenu main_original`), Bluetooth (opens stock BT music via `media_bluetoothmusic`).
-- **Now playing:**
-  - Art 300×300 radius 24 · title 52/700 · artist 26 sub · album 20 sub · heart 80×80.
-  - Visualiser 64 bars, 84 tall · progress 4 px with 16 px thumb (seekable only when parked) · times 22 px.
-  - Transport: shuffle 30, prev 42, play 96, next 42, repeat 30, gap 64.
-  - Same song-coloured card tint as Home.
-- **Up next:**
-  - Next-turn chip at the top while navigating: 88 tall, turn icon 40, distance 36/700, street 22. Source: Waze notification, if available.
-  - Then "Up next" 22 sub and max 4 queue rows (64 px thumb, title 22/600, artist 20 sub), from the session queue if exposed.
+v4, owner-approved 2026-11-23: mock-ups at the exact screen size in `docs/mocks/media-v4/` (`b.html` now playing, `a.html` a playlist open). Sizes are px. Code: `ui/pages/MediaPage.kt` (sources, Now playing, side card, knob) and `ui/pages/MediaPlaylist.kt` (playlist card, compact player).
+
+Source bar 112 · then either the player card 864 and the side card (to x 1760), or the playlist card 1104 and the compact player 472 · rail.
+- **Source bar** (x 24, 112 wide, icons only, 80 px tiles from 32 px down, 20 apart): Spotify, YT Music, car radio (the original Audio 20 screen via `changeMenu main_original`), Bluetooth (stock BT music via `media_bluetoothmusic`), a divider (48 × 1, white 12 %), Library (the side card's Playlists). The active source sits on a white-13 % tile in its brand colour (Spotify #1ED760, YT Music #FF0033, Bluetooth blue) with a 10 px dot while it plays; the tile glides to a new source (snappy). Spotify and YT Music lock while moving unless already playing (dimmed, small lock). Each tile carries its name for accessibility.
+- **Now playing** (nothing opened; x 160, 864 wide, the song-tinted card):
+  - Art 280 (radius 24) at 40/40; beside it, centred on the art's height: title 60/700 (line 68), artist 30 #B9B9C0, album 22 sub ("Continued from iPhone" takes the album line after a handoff). No source label: the source bar says it. No heart (the mock-up has none).
+  - "From <playlist>" chip under them when Spotify plays from a playlist or album (the `GET /me/player` context, for the same song): 52 tall, radius 26, white 8 %, 36 px cover, 20 px text, chevron. A tap opens that playlist.
+  - Visualiser at y 352: 56 bars of 8, 52 tall; the bars up to the playback position solid in the song colour (the glow colour), the rest at 35 %.
+  - Progress at y 432: 6 px track (white 14 %), seekable when parked on an 80 px strip; times 22 px at y 452 (none for the phone's Bluetooth audio).
+  - Transport at y 520, 112 px in from each side: shuffle, previous, play/pause 112, next, repeat (80 px tiles).
+- **Side card** (x 1048 to 1760): the next-turn chip at the top while navigating (88 tall; the block below moves down), the Home music card's chips (Up next, Recent, Playlists, same sliding pill), then full rows: 84 tall, art 64 radius 12, title 26/600, subtitle 20 sub, a chevron on playlists. An Up next row skips to the song, a Recent row plays it, a playlist row opens it here. The list scrolls (iOS physics) and fades out over its last 90 px.
+- **Playlist open** (`a.html`):
+  - Card x 160, 1104 wide. Header at 32/32: cover 192 (radius 20), then the kicker PLAYLIST or ALBUM (18/600, letter spacing 2, sub), title 52/700 (line 60), meta "artists · N songs · 2 h 51 min" (22 sub; the length once every page is in), the Play pill (64 tall, #1ED760, dark 24/700) and a 64 px round shuffle button. "‹ Now playing" chip at the top right (56 tall, white 10 %).
+  - Songs from y 252 in two columns of 524 (16 apart, 20 in from the card), column-major in blocks of five rows: 1-5 left, 6-10 right, 11-15 left and 16-20 right below them, and so on; both scroll together (iOS fling and rubber band) and fade out at the bottom. Rows 76 tall, 4 apart: number (22, #7D7D86) or, on the playing song, a green three-bar equaliser following the music; art 56 radius 10; title 26/600, artist 20 sub; length 22 sub. The playing row is tinted green 10 % with its title green.
+  - Opens at the top, or one row above the playing song when that song is further down than the first screen. Signed out: the existing "Sign in to Spotify to see this" prompt (locked while moving); offline or not found: one line.
+  - Compact player, x 1288, 472 wide: next-turn chip, art 152 with title 34/700 and artist 22, visualiser (30 bars of 9, 48 tall), 6 px progress and 20 px times, transport (72 px tiles, play 96), "Up next" and the next song (art 56; a tap skips to it).
+- **Behaviour** (owner, 2026-11-23): only a Playlists cover on the Home music card opens the Media page, with that playlist open (scrolled to the playing song if it is in it); nothing plays until a song or Play is tapped there. Up next and Recent covers still play at once, staying on Home. A song row plays within its playlist or album (Web API `context_uri` + `offset`, through PlayOnCar: never Spotify full screen while moving); Play = from the top with shuffle off; shuffle = shuffle on, from a random song. "‹ Now playing", the Music rail tab and the knob's Back return to Now playing; the "From" chip reopens it. The playlist view is Spotify only; YT Music and Bluetooth keep Now playing as before, and the side card's Up next is the session queue.
+- **Knob:** at tab level as everywhere: turn and slide switch the tab, push plays/pauses. With a playlist open the page keeps the knob: a turn walks the songs by number (the ring appears on the playing song, else the first), a push plays the focused song (after a touch the first push only shows the ring), Back closes the playlist with the ring on its row in the side card (turn walks the rows, push opens or plays one); Back again leaves the page level, a third goes Home.
+- **Motion:** a Home playlist cover flies into the header (gentle shared element, like the artwork) while the header text and buttons rise 24 px and fade in; the first rows on screen rise 24 px and fade in 30 ms apart (four at most). Back to Now playing fades on the exit token. Source highlight and chips: snappy glide; the playing row's tint, title and equaliser crossfade (smooth). Moving: crossfades only (no flight, no travel, no stagger).
 
 ## Car page (rail: Car active)
 

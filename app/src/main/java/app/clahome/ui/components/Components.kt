@@ -255,15 +255,56 @@ internal fun barFraction(levels: FloatArray, i: Int, bars: Int, energy: Float): 
 /** DESIGN: visualiser energy scales with speed, `0.45 + 0.55·min(1, v/100)`. */
 internal fun visualizerEnergy(speedKmh: Int): Float = MediaMotion.visualizerEnergy(speedKmh.toFloat())
 
-/** 4 px progress track; [fraction] is read at draw time (in its own layer). Optional seek thumb. */
+/**
+ * The Media page's visualiser: [bars] bars whose height follows [levels] (like [VisualizerBars]); the part already
+ * played ([played], 0..1) is solid in [color], the rest at 35 %. Everything is read while drawing, in its own layer:
+ * a frame of levels or a progress tick redraws the bars and recomposes nothing.
+ */
 @Composable
-fun ProgressBar(fraction: () -> Float, color: Color, thumb: Int = 0, modifier: Modifier = Modifier) {
+fun ProgressVisualizer(
+    levels: State<FloatArray>,
+    bars: Int,
+    barWidth: Int,
+    maxHeight: Int,
+    energy: State<Float>,
+    color: State<Color>,
+    played: () -> Float,
+    modifier: Modifier = Modifier,
+    dim: Float = 1f,
+) {
     Box(
-        modifier.fillMaxWidth().height(maxOf(4, thumb).px).graphicsLayer().drawBehind {
-            val track = 4f
+        modifier.fillMaxWidth().height(maxHeight.px).graphicsLayer().drawBehind {
+            val l = levels.value
+            if (l.isEmpty()) return@drawBehind
+            val maxH = size.height
+            val bw = barWidth.toFloat()
+            val gap = if (bars > 1) (size.width - bars * bw) / (bars - 1) else 0f
+            val radius = CornerRadius(bw / 2)
+            val c = color.value
+            val e = energy.value
+            val playedX = size.width * played().coerceIn(0f, 1f)
+            for (i in 0 until bars) {
+                val x = i * (bw + gap)
+                val h = maxH * barFraction(l, i, bars, e)
+                val alpha = if (x + bw / 2 <= playedX) 1f else UNPLAYED_ALPHA
+                drawRoundRect(c, topLeft = Offset(x, maxH - h), size = Size(bw, h), cornerRadius = radius, alpha = alpha * dim)
+            }
+        },
+    )
+}
+
+/** The not-yet-played bars of [ProgressVisualizer]. */
+internal const val UNPLAYED_ALPHA = 0.35f
+
+/** [track] px progress track (4 by default); [fraction] is read at draw time (in its own layer). Optional seek thumb. */
+@Composable
+fun ProgressBar(fraction: () -> Float, color: Color, thumb: Int = 0, modifier: Modifier = Modifier, track: Int = 4, trackColor: Color = Color(0x29FFFFFF)) {
+    Box(
+        modifier.fillMaxWidth().height(maxOf(track, thumb).px).graphicsLayer().drawBehind {
+            val track = track.toFloat()
             val y = (size.height - track) / 2
             val f = fraction().coerceIn(0f, 1f)
-            drawRoundRect(Color(0x29FFFFFF), Offset(0f, y), Size(size.width, track), CornerRadius(track / 2))
+            drawRoundRect(trackColor, Offset(0f, y), Size(size.width, track), CornerRadius(track / 2))
             drawRoundRect(color, Offset(0f, y), Size(size.width * f, track), CornerRadius(track / 2))
             if (thumb > 0) drawCircle(color, radius = thumb.toFloat() / 2, center = Offset(size.width * f, size.height / 2))
         },

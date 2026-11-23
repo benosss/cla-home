@@ -17,6 +17,8 @@ import app.clahome.core.MediaState
 import app.clahome.core.Packages
 import app.clahome.core.WeatherState
 import app.clahome.media.picks.MusicPicks
+import app.clahome.media.picks.Pick
+import androidx.compose.ui.graphics.ImageBitmap
 import app.clahome.ui.CarStatus
 import app.clahome.ui.carStatus
 import app.clahome.ui.theme.Tokens
@@ -47,6 +49,8 @@ internal class HomeActions(
     val playPause: () -> Unit,
     val next: () -> Unit,
     val openApp: (String) -> Unit,
+    /** A Playlists cover: opens that playlist on the Media page (the cover's loaded art seeds its header). */
+    val openPlaylist: ((Pick, ImageBitmap?) -> Unit)? = null,
 )
 
 /**

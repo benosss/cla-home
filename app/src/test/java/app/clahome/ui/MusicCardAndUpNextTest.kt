@@ -1,5 +1,9 @@
 package app.clahome.ui
 
+import app.clahome.media.picks.PickList
+import app.clahome.media.picks.PickTab
+import app.clahome.media.picks.PicksMapping
+
 import android.provider.Settings
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertCountEquals
@@ -158,15 +162,16 @@ class MusicCardAndUpNextTest {
 
     @Test
     fun tappingAnUpNextRowPlaysIt() {
+        // The side card's Up next is the picks' list (the session queue): a tap skips to the song there.
         show(Page.MEDIA)
-        compose.onNodeWithText("Northbound").performClick()
+        compose.onNodeWithContentDescription("Play Coastline").performClick()
         compose.waitForIdle()
-        assertEquals(listOf("skipTo:12"), fake.mediaCommands)
+        assertEquals(listOf(FakeMusicPicks.UP_NEXT[1]), fake.picks.played)
     }
 
     @Test
     fun onMediaTheKnobSwitchesTabsAndUpNextIsTouchOnly() {
-        // Owner decision 2026-11-21 (F4): Media has no page level (push = play/pause, AppGraph's), so a turn is a tab
+        // Owner decision 2026-11-21 (F4): Media's Now playing stays at tab level (push = play/pause), so a turn is a tab
         // step and never reaches the queue.
         show(Page.MEDIA)
         fake.uiActions.tryEmit(UiAction.FocusNext)
@@ -176,18 +181,18 @@ class MusicCardAndUpNextTest {
     }
 
     @Test
-    fun entriesWithoutAQueueIdCannotBeTapped() {
-        fake.mediaState.value = fake.mediaState.value!!.copy(queue = listOf(QueueItem("No id", "Artist")))
-        show(Page.MEDIA)
-        compose.onNodeWithText("No id").performClick()
-        compose.waitForIdle()
-        assertTrue(fake.mediaCommands.isEmpty())
+    fun entriesWithoutAQueueIdAreNotOffered() {
+        // The side card lists the picks' Up next, which keeps only entries the session can skip to.
+        assertTrue(PicksMapping.upNext(listOf(QueueItem("No id", "Artist"))).isEmpty())
     }
 
     @Test
     fun theEndOfTheQueueSaysSo() {
         fake.mediaState.value = fake.mediaState.value!!.copy(queue = emptyList(), queueShared = true)
+        fake.picks.lists.getValue(PickTab.UP_NEXT).value = PickList.Empty
         show(Page.MEDIA)
+        compose.onNodeWithText("Up next").performClick()
+        compose.waitForIdle()
         compose.onNodeWithText("Nothing after this song").assertExists()
         capture("media_queue_end")
     }

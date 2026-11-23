@@ -39,6 +39,8 @@ import app.clahome.core.SharedRoute
 import app.clahome.core.UiAction
 import app.clahome.core.WarningKind
 import app.clahome.media.ArtColors
+import app.clahome.media.picks.PlayingContext
+import androidx.compose.ui.test.onNodeWithContentDescription
 import app.clahome.ui.theme.LocalAnimate
 import app.clahome.ui.theme.LocalWallClock
 import com.github.takahirom.roborazzi.captureRoboImage
@@ -187,10 +189,54 @@ class ScreenshotTest {
     // ---- Pages ----
 
     @Test
-    fun media() {
-        fake.turn.value = turn
+    fun mediaNowPlaying() {
+        // Mock-up b.html: no source label, "From Drive Home", the side card on Playlists.
         fake.mediaState.value = fake.mediaState.value!!.copy(shuffle = false, repeat = RepeatMode.OFF, liked = true)
-        shoot("media", Page.MEDIA)
+        fake.picks.playingContext.value = PlayingContext(FakeMusicPicks.DRIVE_HOME.uri, null, "Ocean Static")
+        render(Page.MEDIA)
+        compose.onNodeWithText("Playlists").performClick()
+        capture("media_now_playing")
+    }
+
+    @Test
+    fun mediaNowPlayingWithATurn() {
+        fake.turn.value = turn
+        shoot("media_turn", Page.MEDIA)
+    }
+
+    /** Mock-up a.html: Slow Burn playing from Drive Home, opened from its Home cover. */
+    private fun shootPlaylist(name: String) {
+        fake.turn.value = turn
+        fake.mediaState.value = fake.mediaState.value!!.copy(
+            title = "Slow Burn",
+            artist = "Amber Fields",
+            album = "Low Tide Radio",
+            art = emberArt(),
+            colors = ArtColors.fromSwatches(0xFFF59E3A.toInt(), 0xFFC2410C.toInt()),
+            shuffle = false,
+            repeat = RepeatMode.OFF,
+        )
+        fake.picks.playingContext.value = PlayingContext(FakeMusicPicks.DRIVE_HOME.uri, "spotify:track:s2", "Slow Burn")
+        render(Page.HOME)
+        compose.onNodeWithText("Playlists").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Open playlist Drive Home").performClick()
+        compose.waitForIdle()
+        capture(name)
+    }
+
+    @Test fun mediaPlaylist() = shootPlaylist("media_playlist")
+
+    @Test
+    fun mediaPlaylistMoving() {
+        fake.drivingState.value = DrivingState(speedKmh = 64, moving = true)
+        shootPlaylist("media_playlist_moving")
+    }
+
+    @Test
+    fun mediaPlaylistNight() {
+        fake.drivingState.value = DrivingState(night = true)
+        shootPlaylist("media_playlist_night")
     }
 
     @Test
@@ -421,7 +467,7 @@ class ScreenshotTest {
 
     @Test
     fun activeCallOnTheMediaPage() {
-        // The compact banner has no knob buttons, and Media has no page level (push = play/pause): no ring.
+        // The compact banner has no knob buttons, and Now playing is at tab level (push = play/pause): no ring.
         fake.overlays.post(OverlayEvent.Call(CallState.Active("Alex Morgan", "+44 7700 900123", sinceMs = fake.now - 95_000)))
         shoot("overlay_call_active", Page.MEDIA)
     }
@@ -486,6 +532,14 @@ class ScreenshotTest {
             pm.addResolveInfoForIntent(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), info)
         }
     }
+
+    /** A stand-in album cover: an amber gradient (the mock-up's Slow Burn). */
+    private fun emberArt() = Bitmap.createBitmap(300, 300, Bitmap.Config.ARGB_8888).also { bmp ->
+        val p = Paint().apply {
+            shader = android.graphics.LinearGradient(0f, 0f, 120f, 300f, intArrayOf(0xFFF59E3A.toInt(), 0xFFC2410C.toInt()), null, Shader.TileMode.CLAMP)
+        }
+        Canvas(bmp).drawRect(0f, 0f, 300f, 300f, p)
+    }.asImageBitmap()
 
     /** A stand-in album cover: deep teal water with a pale sun. */
     private fun oceanArt() = Bitmap.createBitmap(600, 600, Bitmap.Config.ARGB_8888).also { bmp ->

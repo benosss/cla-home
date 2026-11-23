@@ -44,6 +44,26 @@ interface SpotifyLibraryApi {
 
     /** `PUT /me/player/play?device_id=[deviceId]`: transfers to that device if needed and plays [request] there. */
     suspend fun play(deviceId: String, request: PlayRequest): ApiResult<Unit>
+
+    // ---- The Media page's playlist and album view (docs/CONTRACTS.md "Spotify Web API") ----
+
+    /** `PUT /me/player/shuffle?state=[on]&device_id=[deviceId]`. */
+    suspend fun shuffle(deviceId: String, on: Boolean): ApiResult<Unit> = ApiResult.SignedOut
+
+    /** `GET /me/player`: what plays now and the context it was started from (null value = nothing anywhere). */
+    suspend fun currentPlayback(): ApiResult<PlayerState?> = ApiResult.SignedOut
+
+    /** `GET /playlists/{id}` (fields-filtered): its name, art and first page of songs. Private ones need playlist-read-private. */
+    suspend fun playlist(id: String): ApiResult<PlaylistDetail> = ApiResult.SignedOut
+
+    /** `GET /playlists/{id}/tracks?offset=&limit=` (fields-filtered), [limit] at most 100. */
+    suspend fun playlistTracks(id: String, offset: Int, limit: Int): ApiResult<PlaylistTrackPage> = ApiResult.SignedOut
+
+    /** `GET /albums/{id}`: the album, its art and its first page of songs. No scope needed. */
+    suspend fun album(id: String): ApiResult<AlbumDetail> = ApiResult.SignedOut
+
+    /** `GET /albums/{id}/tracks?offset=&limit=`, [limit] at most 50. */
+    suspend fun albumTracks(id: String, offset: Int, limit: Int): ApiResult<AlbumTrackPage> = ApiResult.SignedOut
 }
 
 /**
@@ -110,6 +130,60 @@ class OkHttpSpotifyApi(
         val payload = json.encodeToString(PlayRequest.serializer(), request)
         return authorized(Request.Builder().url(url).put(payload.toRequestBody(JSON)).build()) { _, _ -> }
     }
+
+    override suspend fun shuffle(deviceId: String, on: Boolean): ApiResult<Unit> {
+        val url = apiBase.resolve("me/player/shuffle")!!.newBuilder()
+            .addQueryParameter("state", on.toString())
+            .addQueryParameter("device_id", deviceId)
+            .build()
+        return authorized(Request.Builder().url(url).put(ByteArray(0).toRequestBody(null)).build()) { _, _ -> }
+    }
+
+    override suspend fun currentPlayback(): ApiResult<PlayerState?> = player()
+
+    override suspend fun playlist(id: String): ApiResult<PlaylistDetail> {
+        val url = apiBase.resolve("playlists/" + segment(id))!!.newBuilder()
+            .addQueryParameter("fields", PLAYLIST_FIELDS)
+            .addQueryParameter("additional_types", "track")
+            .build()
+        return authorized(Request.Builder().url(url).get().build()) { body, _ ->
+            json.decodeFromString(PlaylistDetail.serializer(), body)
+        }
+    }
+
+    override suspend fun playlistTracks(id: String, offset: Int, limit: Int): ApiResult<PlaylistTrackPage> {
+        fun page(endpoint: String, fields: String?) = apiBase.resolve("playlists/" + segment(id) + "/" + endpoint)!!.newBuilder()
+            .addQueryParameter("offset", offset.coerceAtLeast(0).toString())
+            .addQueryParameter("limit", limit.coerceIn(1, MAX_PLAYLIST_PAGE).toString())
+            .apply { if (fields != null) addQueryParameter("fields", fields) }
+            .addQueryParameter("additional_types", "track")
+            .build()
+        val parse = { body: String, _: Int -> json.decodeFromString(PlaylistTrackPage.serializer(), body) }
+        val result = authorized(Request.Builder().url(page("tracks", PAGE_FIELDS)).get().build(), parse)
+        // Spotify renamed the endpoint to /items: when /tracks is gone, ask the new one (unfiltered, its field names differ).
+        if (result is ApiResult.Http && (result.code == 404 || result.code == 410)) {
+            return authorized(Request.Builder().url(page("items", null)).get().build(), parse)
+        }
+        return result
+    }
+
+    override suspend fun album(id: String): ApiResult<AlbumDetail> =
+        authorized(Request.Builder().url(apiBase.resolve("albums/" + segment(id))!!).get().build()) { body, _ ->
+            json.decodeFromString(AlbumDetail.serializer(), body)
+        }
+
+    override suspend fun albumTracks(id: String, offset: Int, limit: Int): ApiResult<AlbumTrackPage> {
+        val url = apiBase.resolve("albums/" + segment(id) + "/tracks")!!.newBuilder()
+            .addQueryParameter("offset", offset.coerceAtLeast(0).toString())
+            .addQueryParameter("limit", limit.coerceIn(1, MAX_PAGE).toString())
+            .build()
+        return authorized(Request.Builder().url(url).get().build()) { body, _ ->
+            json.decodeFromString(AlbumTrackPage.serializer(), body)
+        }
+    }
+
+    /** A Spotify id as one path segment: base-62 only, so nothing in it can change the path. */
+    private fun segment(id: String): String = id.filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }
 
     /** Exchanges the authorization code from the clahome://callback redirect and stores the tokens. */
     suspend fun exchangeCode(code: String, verifier: String): ApiResult<Unit> = token(
@@ -235,6 +309,16 @@ class OkHttpSpotifyApi(
         private val JSON = "application/json".toMediaType()
         private const val EXPIRY_MARGIN_MS = 60_000L
         private const val MAX_PAGE = 50
+        private const val MAX_PLAYLIST_PAGE = 100
+
+        /** One song as the Media page's rows need it: nothing else is downloaded. */
+        private const val SONG_FIELDS = "uri,name,duration_ms,is_local,artists(name),album(uri,images)"
+
+        /** A page of playlist songs, filtered to [SONG_FIELDS]. */
+        const val PAGE_FIELDS = "total,next,items(track($SONG_FIELDS))"
+
+        /** The playlist's name, art and first page of songs. */
+        const val PLAYLIST_FIELDS = "uri,name,images,tracks($PAGE_FIELDS)"
 
         /** One connection pool for the Web API and the music card's cover downloads. */
         val sharedClient: OkHttpClient by lazy { defaultClient() }
