@@ -110,6 +110,13 @@ data class RecentlyPlayedResponse(val items: List<PlayHistoryItem?> = emptyList(
 @Serializable
 data class SpotifyTrackCount(val total: Int? = null)
 
+/** `GET /v1/search?type=track`: only the tracks page is read. */
+@Serializable
+data class SearchResponse(val tracks: SearchTracks? = null)
+
+@Serializable
+data class SearchTracks(val items: List<SpotifyTrack?>? = null)
+
 /** A simplified playlist from `GET /v1/me/playlists`. Spotify sometimes puts null entries in the list. */
 @Serializable
 data class SpotifyPlaylist(

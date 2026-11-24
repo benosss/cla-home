@@ -40,6 +40,12 @@ interface SpotifyLibraryApi {
     /** `GET /me/playlists?limit=[limit]`: the owner's own and followed playlists. */
     suspend fun playlists(limit: Int): ApiResult<PlaylistsResponse>
 
+    /**
+     * `GET /search?type=track&limit=1`: the best match for a song known only by [title] and [artist] (the phone's
+     * Bluetooth audio, whose module sends no art), for its album cover. No scope needed.
+     */
+    suspend fun searchTrack(title: String, artist: String?): ApiResult<SpotifyTrack?> = ApiResult.SignedOut
+
     suspend fun devices(): ApiResult<List<SpotifyDevice>>
 
     /** `PUT /me/player/play?device_id=[deviceId]`: transfers to that device if needed and plays [request] there. */
@@ -116,6 +122,21 @@ class OkHttpSpotifyApi(
         }
     }
 
+    override suspend fun searchTrack(title: String, artist: String?): ApiResult<SpotifyTrack?> {
+        val q = buildString {
+            append("track:").append(title.trim())
+            artist?.trim()?.takeIf { it.isNotEmpty() }?.let { append(" artist:").append(it) }
+        }
+        val url = apiBase.resolve("search")!!.newBuilder()
+            .addQueryParameter("q", q)
+            .addQueryParameter("type", "track")
+            .addQueryParameter("limit", "1")
+            .build()
+        return authorized(Request.Builder().url(url).get().build()) { body, _ ->
+            json.decodeFromString(SearchResponse.serializer(), body).tracks?.items?.firstOrNull { it != null }
+        }
+    }
+
     override suspend fun playlists(limit: Int): ApiResult<PlaylistsResponse> {
         val url = apiBase.resolve("me/playlists")!!.newBuilder()
             .addQueryParameter("limit", limit.coerceIn(1, MAX_PAGE).toString())
@@ -160,9 +181,16 @@ class OkHttpSpotifyApi(
             .build()
         val parse = { body: String, _: Int -> json.decodeFromString(PlaylistTrackPage.serializer(), body) }
         val result = authorized(Request.Builder().url(page("tracks", PAGE_FIELDS)).get().build(), parse)
-        // Spotify renamed the endpoint to /items: when /tracks is gone, ask the new one (unfiltered, its field names differ).
-        if (result is ApiResult.Http && (result.code == 404 || result.code == 410)) {
+        // Spotify renamed the endpoint to /items: when /tracks is gone or refused, ask the new one (unfiltered, its field
+        // names differ). Car test 2026-11-24: /tracks answered 403 for the owner's own playlist.
+        if (result is ApiResult.Http && (result.code == 403 || result.code == 404 || result.code == 410)) {
             return authorized(Request.Builder().url(page("items", null)).get().build(), parse)
+        }
+        // /tracks answered but its entries came back without songs (the filter names fields the response renamed):
+        // the same page from /items, unfiltered.
+        if (result is ApiResult.Ok && !result.value.items.isNullOrEmpty() && result.value.items!!.none { it?.song != null }) {
+            val again = authorized(Request.Builder().url(page("items", null)).get().build(), parse)
+            if (again is ApiResult.Ok) return again
         }
         return result
     }

@@ -202,7 +202,8 @@ class MusicCardTest {
         chip("Recent").assertIsSelected()
         chip("Up next").assertIsNotSelected()
         cover("Glass House").assertExists()
-        covers().assertCountEquals(4)
+        // The whole list is there, scrolling sideways (owner 2026-11-24), four on screen at first.
+        covers().assertCountEquals(6)
     }
 
     @Test

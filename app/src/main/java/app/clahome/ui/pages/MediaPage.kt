@@ -213,8 +213,9 @@ internal val MINI_W = Tokens.CONTENT_RIGHT - MINI_X // 472
 /**
  * The Media page. [picks] supplies the side card's lists and the playlists (null: no picks wired, Up next only).
  *
- * Knob (REQUIREMENTS F4, consistent with the other pages): at tab level a turn or slide switches the rail tab and a
- * push plays/pauses, as before. With a playlist open the page holds the knob: a turn walks the songs by number (the
+ * Knob (REQUIREMENTS F4, consistent with the other pages): at tab level a turn or slide switches the rail tab; a push
+ * enters the page (owner 2026-11-24, like Phone, Car, Apps and Settings): the ring shows on the side card's first row,
+ * a turn walks the rows and a push plays or opens one, knob Back returns to tab level. With a playlist open the page holds the knob: a turn walks the songs by number (the
  * ring appears on the playing song, else the first), a push plays the focused song (with no ring yet it only shows
  * it), Back returns to Now playing with the ring on that playlist's row of the side card (turn walks the rows, push
  * opens or plays one), and Back again leaves the page level.

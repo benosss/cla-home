@@ -43,6 +43,12 @@ interface MusicPicks {
     /** A cover downscaled to [sizePx], loaded off the main thread; null when unavailable. */
     suspend fun cover(url: String, sizePx: Int): ImageBitmap?
 
+    /**
+     * The album cover of a song known only by [title] and [artist] (the phone's Bluetooth audio), looked up on Spotify
+     * when signed in; null when signed out, offline or not found.
+     */
+    suspend fun artFor(title: String, artist: String?, sizePx: Int): ImageBitmap? = null
+
     // ---- The Media page's playlist and album view ----
 
     /**

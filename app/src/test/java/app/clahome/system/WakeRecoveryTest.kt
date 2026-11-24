@@ -97,6 +97,8 @@ class WakeRecoveryTest {
         // An old request (before this wake's window) no longer counts; an unreadable stack counts as the stock one.
         assertEquals(WakeDecision.BROUGHT_HOME to 1, decide { ownerAskedAtMs = now - WakeRecovery.OWNER_INTENT_MS - 1 })
         assertEquals(WakeDecision.BROUGHT_HOME to 1, decide { top = null })
+        // Waze full screen at the wake (it was full screen at the ACC off): Home first, the panel takes Waze back.
+        assertEquals(WakeDecision.BROUGHT_HOME to 1, decide { top = Packages.WAZE })
     }
 
     @Test

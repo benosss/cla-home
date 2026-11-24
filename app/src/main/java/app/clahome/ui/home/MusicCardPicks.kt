@@ -5,6 +5,10 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -97,7 +101,7 @@ internal class MusicCardMemory {
     /** The chip the owner tapped this session; null = not picked yet, so the card picks ([shownTab]). */
     var picked: PickTab? by mutableStateOf(null)
 
-    /** Decoded covers by "url@size": at most [COVER_MEMORY] small bitmaps (136 px: about 74 KB each). Main thread. */
+    /** Decoded covers by "url@size": at most [COVER_MEMORY] small bitmaps (136 px: about 74 KB each, under 5 MB). Main thread. */
     internal val covers = LruCache<String, ImageBitmap>(COVER_MEMORY)
 
     /** Laid-out cover titles by "width|title" ([layoutTitle]), so a chip swap or a list refresh measures nothing it has seen. */
@@ -110,7 +114,8 @@ internal class MusicCardMemory {
     }
 }
 
-private const val COVER_MEMORY = 16
+// Every cover of a scrolling list is on the card at once (up to 20 in Up next): room for all of them, so none reloads.
+private const val COVER_MEMORY = 64
 private const val TITLE_MEMORY = 64
 
 private val TABS_PLAYING = listOf(PickTab.UP_NEXT, PickTab.RECENT, PickTab.PLAYLISTS)
@@ -329,19 +334,15 @@ private fun PickListContent(
             is PickList.Ready -> if (state.items.isEmpty()) {
                 EmptyLine(tab)
             } else {
-                val items = state.items.take(columns * rows)
-                CoverGrid(columns, rows, coverSize) { index ->
-                    val pick = items.getOrNull(index)
-                    // Keyed by the pick, so a cover's loaded art and fade never carry over to the next list's item.
-                    // A playlist cover opens it on the Media page (owner, 2026-11-23: nothing plays until a song or Play is
-                    // tapped there); Up next and Recent covers play at once, staying on Home.
-                    val open = onOpenPlaylist?.takeIf { pick?.kind == Pick.Kind.PLAYLIST }
-                    if (pick != null) {
-                        key(pick.key) {
-                            PickCover(pick, coverSize, picks, memory, titles, night, playBadge, flies = open != null) { art ->
-                                if (open != null) open(pick, art) else picks.play(pick)
-                            }
-                        }
+                // The whole list, scrolling sideways (owner 2026-11-24: "so we can see more"); the first screenful is
+                // the same [columns] x [rows] as before.
+                ScrollingCovers(state.items, columns, rows, coverSize) { pick ->
+                    // Items are keyed by the pick, so a cover's loaded art and fade never carry over to the next list's
+                    // item. A playlist cover opens it on the Media page (owner, 2026-11-23: nothing plays until a song or
+                    // Play is tapped there); Up next and Recent covers play at once, staying on Home.
+                    val open = onOpenPlaylist?.takeIf { pick.kind == Pick.Kind.PLAYLIST }
+                    PickCover(pick, coverSize, picks, memory, titles, night, playBadge, flies = open != null) { art ->
+                        if (open != null) open(pick, art) else picks.play(pick)
                     }
                 }
             }
@@ -380,6 +381,47 @@ private fun CoverGrid(columns: Int, rows: Int, slotWidth: Int, cell: @Composable
 }
 
 private const val COVER_ROW_GAP = 12
+
+/**
+ * The order a sideways-scrolling grid of [rows] rows needs (it fills column by column) so that each screenful of
+ * [columns] x [rows] still reads row by row, newest first, as the fixed grid did; the next screenful follows to the
+ * right. One row: the list as it is.
+ */
+internal fun <T> pagedForColumns(items: List<T>, columns: Int, rows: Int): List<T> {
+    if (rows <= 1 || columns <= 0) return items
+    val page = columns * rows
+    val out = ArrayList<T>(items.size)
+    for (start in items.indices step page) {
+        for (c in 0 until columns) for (r in 0 until rows) items.getOrNull(start + r * columns + c)?.let(out::add)
+    }
+    return out
+}
+
+/**
+ * The whole list, scrolling sideways: [columns] covers of [slotWidth] px fill the width as [CoverGrid]'s slots do
+ * (the same gap, to the pixel's rounding), and the rest follow off the right edge ([pagedForColumns] for two or more
+ * [rows]).
+ */
+@Composable
+private fun ScrollingCovers(items: List<Pick>, columns: Int, rows: Int, slotWidth: Int, cell: @Composable (Pick) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val slot = slotWidth.px
+        val gap = if (columns > 1) ((maxWidth - slot * columns) / (columns - 1)).coerceAtLeast(0.dp) else 0.dp
+        // Not lazy: a list is at most a few dozen covers, and every one composed keeps the cover flight and taps simple.
+        val stacks = remember(items, columns, rows) { pagedForColumns(items, columns, rows).chunked(rows.coerceAtLeast(1)) }
+        Row(
+            Modifier.fillMaxSize().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(gap),
+            verticalAlignment = Alignment.Top,
+        ) {
+            for (stack in stacks) {
+                Column(Modifier.width(slot), verticalArrangement = Arrangement.spacedBy(COVER_ROW_GAP.px, Alignment.Top)) {
+                    for (pick in stack) key(pick.key) { cell(pick) }
+                }
+            }
+        }
+    }
+}
 
 /**
  * One cover: the art (a gradient placeholder until it has loaded), its title in up to 2 lines wrapped at word

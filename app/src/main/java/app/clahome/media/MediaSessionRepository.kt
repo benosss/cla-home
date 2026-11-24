@@ -91,8 +91,32 @@ internal class MediaSessionRepository(private val graph: AppServices) : MediaRep
     private var target = MediaSourceKind.NONE
 
     override val state: StateFlow<MediaState?> by lazy {
-        combine(session, bt.state, graph.spotify.status) { s, b, handoff -> compose(s, b, handoff) }
+        combine(session, bt.state, graph.spotify.status, btArt) { s, b, handoff, _ -> compose(s, b, handoff) }
             .stateIn(scope, SharingStarted.Eagerly, null)
+    }
+
+    /** The phone's Bluetooth song's cover, looked up on Spotify ([MusicPicks.artFor]), by "title|artist". */
+    private class BtArt(val key: String, val art: ImageBitmap, val colors: MediaColors)
+
+    private val btArt = MutableStateFlow<BtArt?>(null)
+
+    @Volatile
+    private var btArtAsked: String? = null
+
+    /** The Bluetooth card with its cover once found; asks for it once per song (the module sends title and artist only). */
+    private fun withBtArt(media: MediaState, b: BtAudioState): MediaState {
+        val title = b.title?.trim()?.takeIf { it.isNotEmpty() } ?: return media
+        val key = title.lowercase() + "|" + b.artist?.trim()?.lowercase().orEmpty()
+        btArt.value?.takeIf { it.key == key }?.let { return media.copy(art = it.art, colors = it.colors) }
+        if (btArtAsked == key) return media
+        btArtAsked = key
+        val picks = graph.musicPicks ?: return media
+        scope.launch(graph.env.dispatchers.io) {
+            val art = runCatching { picks.artFor(title, b.artist, MAX_ART_PX) }.getOrNull() ?: return@launch
+            val colors = runCatching { ArtColors.fromBitmap(art.asAndroidBitmap()) }.getOrDefault(MediaColors.Neutral)
+            if (btArtAsked == key) btArt.value = BtArt(key, art, colors)
+        }
+        return media
     }
 
     // Main thread only.
@@ -283,7 +307,7 @@ internal class MediaSessionRepository(private val graph: AppServices) : MediaRep
         val now = graph.env.clock.nowMs()
         val media = when (kind) {
             MediaSourceKind.SESSION -> s?.media
-            MediaSourceKind.BLUETOOTH -> bluetoothMedia(b, now)
+            MediaSourceKind.BLUETOOTH -> withBtArt(bluetoothMedia(b, now), b)
             MediaSourceKind.NONE -> null
         }
         if (handoff is HandoffStatus.Transferred) notice.onTransferred(handoff.atMs)
@@ -622,8 +646,10 @@ internal class MediaSessionRepository(private val graph: AppServices) : MediaRep
         const val MAX_ART_PX = 512
         /** Up next covers on the Home music card are 116 px squares (docs: round 3 spec section 5). */
         const val QUEUE_ART_PX = 116
-        const val QUEUE_ART_CACHE = 16
-        const val MAX_QUEUE = 4
+        /** Room for every Up next cover twice over (MAX_QUEUE 20): a smaller cache evicted and re-decoded them in a loop. */
+        const val QUEUE_ART_CACHE = 48
+        /** Up next on the music card scrolls sideways (owner 2026-11-24): a long run of it, not just a screenful. */
+        const val MAX_QUEUE = 20
         /** Art kind lines per process: a handful of apps x places x kinds; the cap only guards against a runaway app. */
         const val MAX_ART_KIND_LOGS = 64
         val ART_URI_KEYS = listOf(

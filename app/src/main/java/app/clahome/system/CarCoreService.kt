@@ -27,6 +27,7 @@ import app.clahome.core.HandoffReason
 import app.clahome.system.diag.DiagnosticsCollector
 import app.clahome.system.diag.DiagnosticsDump
 import app.clahome.ui.overlay.OutsideOverlayWindow
+import app.clahome.ui.overlay.StartupCoverWindow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,6 +61,7 @@ class CarCoreService : LifecycleService() {
     /** Android interactive state; the stock MCU backlight-off (`main_close_screen`) doesn't change it. */
     private val screenOn = MutableStateFlow(true)
     private var overlayWindow: OutsideOverlayWindow? = null
+    private var coverWindow: StartupCoverWindow? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -77,8 +79,15 @@ class CarCoreService : LifecycleService() {
         ParkedOnlyGuard(graph).start(lifecycleScope)
         // After a standby/wake cycle the stock launcher is left in front: bring Home back once (spec round 3, §10).
         WakeRecoveryRunner(graph).start(lifecycleScope)
+        // The stock launcher remembers CLA Home, not the music app, so it opens nothing at the next wake.
+        StockMediaClaim(graph).start(lifecycleScope)
+        // Waze's keyboard watch (WazeKeyboardWatch) is off: car test 2026-11-24, full screen failed with the keyboard up
+        // and the watch retried every few seconds, so the panel flickered. Back once the switch itself is fixed.
         // Safety alerts and the volume pill over Waze / CarPlay full screen (G1, B8).
         overlayWindow = OutsideOverlayWindow(this, graph).also { it.start(lifecycleScope) }
+        // The switch-on cover over every app until Home, Waze and the music are back (design 4a).
+        val cover = StartupCoverRunner(graph).also { it.start(lifecycleScope) }
+        coverWindow = StartupCoverWindow(this, graph, cover.state, cover::skip).also { it.start(lifecycleScope) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -88,6 +97,7 @@ class CarCoreService : LifecycleService() {
 
     override fun onDestroy() {
         overlayWindow?.stop()
+        coverWindow?.stop()
         networkCallback?.let { cb -> runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) } }
         receiver?.let { runCatching { unregisterReceiver(it) } }
         super.onDestroy()

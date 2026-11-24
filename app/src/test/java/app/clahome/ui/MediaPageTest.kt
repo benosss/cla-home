@@ -165,9 +165,10 @@ class MediaPageTest {
         // Back twice leaves the page level; a third Back goes Home, as on every page.
         knob(UiAction.Back, UiAction.Back)
         assertEquals(Page.MEDIA, page())
+        // At tab level a push enters the page again (owner 2026-11-24), never toggling the music.
         knob(UiAction.Activate)
-        assertEquals("tab level: the push plays/pauses", listOf("playPause"), fake.mediaCommands)
-        knob(UiAction.Back)
+        assertTrue("tab level: the push enters the page", fake.mediaCommands.isEmpty())
+        knob(UiAction.Back, UiAction.Back)
         assertEquals(Page.HOME, page())
     }
 

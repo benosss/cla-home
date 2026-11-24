@@ -232,8 +232,8 @@ class CarCardTest {
         val manual = Climate(leftC = 20f, rightC = 22f, fan = 2, auto = false, ac = true, recirc = false, defrost = false)
         // The driver's side is the right (RHD).
         assertEquals(ClimateReadout("Manual", "22°"), climateReadout(manual))
-        assertEquals(ClimateReadout("Climate", "Off"), climateReadout(manual.copy(on = false)))
-        assertEquals(ClimateReadout("Climate", "—"), climateReadout(null))
+        assertEquals(ClimateReadout("A/C", "Off"), climateReadout(manual.copy(on = false)))
+        assertEquals(ClimateReadout("A/C", "—"), climateReadout(null))
     }
 
     @Test

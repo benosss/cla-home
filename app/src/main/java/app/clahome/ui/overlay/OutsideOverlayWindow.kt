@@ -188,7 +188,7 @@ internal class OutsideOverlayWindow(private val context: Context, private val gr
     }
 
     /** Lifecycle and saved-state owner for a ComposeView that lives in a window outside any activity. */
-    private class OverlayOwner : SavedStateRegistryOwner {
+    internal class OverlayOwner : SavedStateRegistryOwner {
         private val registry = LifecycleRegistry(this)
         private val controller = SavedStateRegistryController.create(this).also { it.performRestore(null) }
 

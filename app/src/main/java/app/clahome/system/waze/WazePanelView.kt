@@ -51,6 +51,7 @@ internal class WazePanelView(context: Context, private val host: WazeHostImpl) :
     private var shown: WazeStrategy? = null
     private var activityView: View? = null
     private var surfaceView: SurfaceView? = null
+    private var darkFilter: WazeDarkFilter? = null
     private var cover: View? = null
     private var wazeStarted = false
     private var readyAttempts = 0
@@ -482,6 +483,14 @@ internal class WazePanelView(context: Context, private val host: WazeHostImpl) :
         addView(cover, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         surfaceView = Hidden.surfaceView(av)?.also { it.holder.addCallback(surfaceCallback) }
         if (surfaceView == null) host.warn("Panel surface not accessible; using the visibility fallback")
+        // Added after ActivityView's callback and ours, so it takes the display over last.
+        darkFilter = surfaceView?.let { sv ->
+            WazeDarkFilter(
+                av, sv,
+                level = { WazeDarkMath.Level.parse(Hidden.systemProperty(DARK_PROP)) },
+                log = host::log, warn = host::warn,
+            ).also { it.attach() }
+        }
         readyAttempts = 0
         wazeStarted = false
         verifying = false
@@ -549,6 +558,8 @@ internal class WazePanelView(context: Context, private val host: WazeHostImpl) :
         verifying = false
         timers.values.forEach(::removeCallbacks)
         machine.reset()
+        darkFilter?.detach()
+        darkFilter = null
         activityView?.let { av ->
             surfaceView?.holder?.removeCallback(surfaceCallback)
             // Android 9 moves the tasks of a removed ActivityView display to the main display, full screen. Resize
@@ -601,6 +612,9 @@ internal class WazePanelView(context: Context, private val host: WazeHostImpl) :
 
     private companion object {
         val CARD_COLOR = Color.rgb(17, 17, 21)
+
+        /** Dark-map strength, read each time the panel's surface appears: off | medium (default) | strong. */
+        const val DARK_PROP = "debug.clahome.wazedark"
         const val READY_RETRY_MS = 150L
         const val MAX_READY_ATTEMPTS = 40 // ~6 s
         const val RELAUNCH_MIN_INTERVAL_MS = 30_000L
