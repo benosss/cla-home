@@ -18,6 +18,7 @@ import app.clahome.core.ConnectDevice
 import app.clahome.core.HandoffReason
 import app.clahome.core.HandoffStatus
 import app.clahome.core.Packages
+import app.clahome.core.SpotifyAccount
 import app.clahome.core.SpotifyHandoff
 import app.clahome.media.SpotifyAuthActivity
 import kotlinx.coroutines.CancellationException
@@ -25,8 +26,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
@@ -41,6 +46,10 @@ import kotlinx.coroutines.withTimeoutOrNull
  *
  * Triggers: [app.clahome.system.CarCoreService] fires BOOT/NETWORK_UP (first validated network), IPHONE_USB
  * (Apple vendor 0x05AC) and IPHONE_BLUETOOTH; [HandoffTriggers] adds CAR_WAKE and SCREEN_ON.
+ *
+ * Several accounts ([SpotifyAccountManager], owner request 2026-11-24): the phone connected over Bluetooth picks the
+ * account; [api] always talks as the account in use, and every run first lines the account up with the phone. The
+ * car's Connect device id (remembered or pinned) is kept per account: Spotify gives each account its own ids.
  */
 internal class SpotifyHandoffImpl(private val graph: AppServices) : SpotifyHandoff {
 
@@ -54,9 +63,21 @@ internal class SpotifyHandoffImpl(private val graph: AppServices) : SpotifyHando
     private val _signedIn = MutableStateFlow(false)
     override val isSignedIn: StateFlow<Boolean> = _signedIn.asStateFlow()
 
-    private val store: TokenStore by lazy { EncryptedTokenStore.create(context) }
-    val api: OkHttpSpotifyApi by lazy { OkHttpSpotifyApi(clientId, store, graph.env.dispatchers.io) }
+    /** Created on first use: reading the account list touches preferences (off the main thread). */
+    private val manager: SpotifyAccountManager by lazy { SpotifyAccountManager.create(context, clientId, graph.env.dispatchers.io) }
+
+    /** The account in use, whichever it is at the time of each call. */
+    val api: SpotifyClient = ActiveAccountApi { manager.client() }
     private val prefs by lazy { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+
+    private val _accounts = MutableStateFlow<List<SpotifyAccount>>(emptyList())
+    override val accounts: StateFlow<List<SpotifyAccount>> = _accounts.asStateFlow()
+
+    /** The id of the account in use (null: the single sign-in from before, or none), for the music card's caches. */
+    val activeAccount: StateFlow<String?> = _accounts
+        .map { list -> list.firstOrNull { it.isActive }?.id }
+        .distinctUntilChanged()
+        .stateIn(graph.env.scope, SharingStarted.Eagerly, null)
 
     private val scheduler = HandoffScheduler()
     private val running = Mutex()
@@ -70,15 +91,46 @@ internal class SpotifyHandoffImpl(private val graph: AppServices) : SpotifyHando
     /** Reads the stored sign-in state (Keystore work) off the main thread and starts the extra triggers. */
     fun start() {
         if (!isConfigured) return
-        graph.env.scope.launch(graph.env.dispatchers.io) { refreshSignedIn() }
+        graph.env.scope.launch(graph.env.dispatchers.io) {
+            refreshSignedIn()
+            // The connected phone picks the account: at once on a change, not only when a handoff runs.
+            graph.calls.connectedPhone.collect { phone -> syncAccount(phone) }
+        }
         HandoffTriggers(graph, ::trigger).start()
     }
 
+    /** Lines the account up with the connected [phone]; true when it switched. */
+    private suspend fun syncAccount(phone: String? = graph.calls.connectedPhone.value): Boolean {
+        if (!unlocked()) return false // the account list is in credential-encrypted storage
+        val switched = try {
+            manager.onPhone(phone)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Account switch failed: ${e.javaClass.simpleName}")
+            false
+        }
+        publishAccounts()
+        if (switched) {
+            // Never the name or the phone (I4): which account is the owner's business.
+            Log.i(TAG, "Spotify account switched for the connected phone")
+            refreshSignedIn()
+        }
+        return switched
+    }
+
+    private fun publishAccounts() {
+        val state = manager.state.value
+        val active = state.active?.id
+        _accounts.value = state.accounts.map { SpotifyAccount(it.id, it.name, it.phones, isActive = it.id == active) }
+    }
+
+    private fun unlocked(): Boolean = context.getSystemService(UserManager::class.java)?.isUserUnlocked != false
+
     private fun refreshSignedIn() {
-        val unlocked = context.getSystemService(UserManager::class.java)?.isUserUnlocked != false
-        if (!unlocked) return
+        if (!unlocked()) return
         val signedIn = try {
-            store.load() != null
+            manager.activeTokens() != null
         } catch (e: TokenStoreUnavailable) {
             // The Keystore isn't ready yet: keep what we had, ask again on the next trigger.
             Log.w(TAG, "Token store not ready")
@@ -97,6 +149,7 @@ internal class SpotifyHandoffImpl(private val graph: AppServices) : SpotifyHando
         if (!isConfigured) return
         graph.env.scope.launch(graph.env.dispatchers.io) {
             if (reason != HandoffReason.MANUAL && inStandby()) return@launch
+            syncAccount()
             if (!_signedIn.value) refreshSignedIn()
             if (!_signedIn.value) return@launch
             if (!running.tryLock()) return@launch
@@ -161,9 +214,12 @@ internal class SpotifyHandoffImpl(private val graph: AppServices) : SpotifyHando
     private fun matcher() = DeviceMatcher(
         localNames = localDeviceNames(),
         nameHint = prefs.getString(KEY_DEVICE_HINT, null),
-        pinnedId = prefs.getString(KEY_PINNED_ID, null),
-        rememberedId = prefs.getString(KEY_DEVICE_ID, null),
+        pinnedId = prefs.getString(accountKey(KEY_PINNED_ID), null),
+        rememberedId = prefs.getString(accountKey(KEY_DEVICE_ID), null),
     )
+
+    /** [base] for the account in use (Connect device ids differ per account). */
+    private fun accountKey(base: String): String = SpotifyHandoffPrefs.key(base, manager.activeId)
 
     /**
      * The names Spotify on this unit may use for its Connect device: the system device name (what Spotify
@@ -190,14 +246,15 @@ internal class SpotifyHandoffImpl(private val graph: AppServices) : SpotifyHando
         val id = match.device.id ?: return
         when (match.kind) {
             MatchKind.PINNED, MatchKind.REMEMBERED -> Unit
-            MatchKind.NAME, MatchKind.HINT -> prefs.edit().putString(KEY_DEVICE_ID, id).apply()
+            MatchKind.NAME, MatchKind.HINT -> prefs.edit().putString(accountKey(KEY_DEVICE_ID), id).apply()
             MatchKind.APPEARED, MatchKind.ANDROID_NAME -> {
+                val key = accountKey(KEY_DEVICE_ID) // the account the match was made for
                 confirmJob?.cancel()
                 confirmJob = graph.env.scope.launch {
                     val confirmed = withTimeoutOrNull(CONFIRM_TIMEOUT_MS) {
                         graph.media.state.first { it?.appPackage == Packages.SPOTIFY && it.isPlaying }
                     }
-                    if (confirmed != null) prefs.edit().putString(KEY_DEVICE_ID, id).apply()
+                    if (confirmed != null) prefs.edit().putString(key, id).apply()
                 }
             }
         }
@@ -240,13 +297,20 @@ internal class SpotifyHandoffImpl(private val graph: AppServices) : SpotifyHando
 
     override fun signInIntent(context: Context): Intent = Intent(context, SpotifyAuthActivity::class.java)
 
+    /** Signs out of the account in use only; the phone's next account (if any) takes over. */
     override fun signOut() {
         retryJob?.cancel()
         graph.env.scope.launch(graph.env.dispatchers.io) {
-            runCatching { store.clear() }
-            prefs.edit().remove(KEY_DEVICE_ID).apply()
+            val id = manager.signOutActive(graph.calls.connectedPhone.value)
+            prefs.edit()
+                .remove(SpotifyHandoffPrefs.key(KEY_DEVICE_ID, id))
+                .remove(SpotifyHandoffPrefs.key(KEY_PINNED_ID, id))
+                .apply()
+            publishAccounts()
             _signedIn.value = false
             _status.value = if (isConfigured) HandoffStatus.SignedOut else HandoffStatus.NotConfigured
+            refreshSignedIn()
+            if (_signedIn.value) _status.value = HandoffStatus.Idle
         }
         // The Spotify web session (cookies, storage) goes too, so the next sign-in starts clean.
         graph.env.scope.launch(graph.env.dispatchers.main) { SignInWebData.clear() }
@@ -254,12 +318,24 @@ internal class SpotifyHandoffImpl(private val graph: AppServices) : SpotifyHando
 
     /** Called by SpotifyAuthActivity with the code from the clahome://callback redirect. */
     suspend fun completeSignIn(code: String, verifier: String): Boolean {
-        val ok = api.exchangeCode(code, verifier) is ApiResult.Ok
+        val ok = withContext(graph.env.dispatchers.io) { manager.signIn(code, verifier, graph.calls.connectedPhone.value) }
         if (ok) {
-            _signedIn.value = true
+            publishAccounts()
+            refreshSignedIn()
             _status.value = HandoffStatus.Idle
         }
         return ok
+    }
+
+    override fun linkPhone(accountId: String, phone: String) {
+        graph.env.scope.launch(graph.env.dispatchers.io) {
+            val switched = manager.link(accountId, phone)
+            publishAccounts()
+            if (switched) {
+                refreshSignedIn()
+                trigger(HandoffReason.MANUAL)
+            }
+        }
     }
 
     override suspend fun connectDevices(): List<ConnectDevice> = withContext(graph.env.dispatchers.io) {
@@ -274,9 +350,10 @@ internal class SpotifyHandoffImpl(private val graph: AppServices) : SpotifyHando
 
     override fun pinDevice(deviceId: String?) {
         graph.env.scope.launch(graph.env.dispatchers.io) {
+            val pinned = accountKey(KEY_PINNED_ID)
             prefs.edit().apply {
-                if (deviceId.isNullOrBlank()) remove(KEY_PINNED_ID) else putString(KEY_PINNED_ID, deviceId)
-                remove(KEY_DEVICE_ID) // re-learn under the new rule
+                if (deviceId.isNullOrBlank()) remove(pinned) else putString(pinned, deviceId)
+                remove(accountKey(KEY_DEVICE_ID)) // re-learn under the new rule
             }.apply()
         }
     }
@@ -285,12 +362,32 @@ internal class SpotifyHandoffImpl(private val graph: AppServices) : SpotifyHando
         /** How long an automatic trigger waits for the standby flag after a process start. */
         const val STANDBY_RESTORE_WAIT_MS = 5_000L
         const val TAG = "SpotifyHandoff"
-        const val PREFS = "spotify_handoff"
+        const val PREFS = SpotifyHandoffPrefs.FILE
         const val KEY_DEVICE_HINT = "device_name_hint"
-        const val KEY_DEVICE_ID = "device_id"
-        const val KEY_PINNED_ID = "pinned_device_id"
+        const val KEY_DEVICE_ID = SpotifyHandoffPrefs.KEY_DEVICE_ID
+        const val KEY_PINNED_ID = SpotifyHandoffPrefs.KEY_PINNED_ID
         const val BROWSER_HOLD_MS = 30_000L
         const val APP_START_GRACE_MS = 3_000L
         const val CONFIRM_TIMEOUT_MS = 20_000L
+    }
+}
+
+/** The handoff's preferences: the car's Connect device id per account (`<key>.<account id>`; no suffix before accounts). */
+internal object SpotifyHandoffPrefs {
+    const val FILE = "spotify_handoff"
+    const val KEY_DEVICE_ID = "device_id"
+    const val KEY_PINNED_ID = "pinned_device_id"
+
+    fun key(base: String, accountId: String?): String = accountId?.let { "$base.$it" } ?: base
+
+    /** The single sign-in from before became account [id]: its remembered and pinned device go with it. */
+    fun moveToAccount(context: Context, id: String) {
+        val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+        val edit = prefs.edit()
+        for (base in listOf(KEY_DEVICE_ID, KEY_PINNED_ID)) {
+            prefs.getString(base, null)?.let { edit.putString(key(base, id), it) }
+            edit.remove(base)
+        }
+        edit.apply()
     }
 }

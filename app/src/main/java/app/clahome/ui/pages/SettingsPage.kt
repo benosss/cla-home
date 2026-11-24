@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,6 +52,7 @@ import app.clahome.core.ConnectDevice
 import app.clahome.core.DataUsage
 import app.clahome.core.HandoffReason
 import app.clahome.core.HandoffStatus
+import app.clahome.core.SpotifyAccount
 import app.clahome.core.NextTurn
 import app.clahome.core.RelayState
 import app.clahome.core.RelayStatus
@@ -611,6 +613,10 @@ internal class SpotifyAccountModel(
     val nextTurn: NextTurn? = null,
     /** The account's Spotify Connect devices for the "this car" picker; null while loading (or not asked for). */
     val devices: List<ConnectDevice>? = null,
+    /** Every signed-in account; the connected phone picks the one in use. */
+    val accounts: List<SpotifyAccount> = emptyList(),
+    /** The phone connected over Bluetooth (its name), if any. */
+    val phone: String? = null,
 )
 
 internal class SpotifyAccountActions(
@@ -620,7 +626,33 @@ internal class SpotifyAccountActions(
     /** Pins this car's Connect device; null = automatic matching. */
     val pinDevice: (String?) -> Unit = {},
     val refreshDevices: () -> Unit = {},
+    /** Links the connected phone to an account ("Use for <phone>"). */
+    val linkPhone: (accountId: String, phone: String) -> Unit = { _, _ -> },
 )
+
+/** At most this many account rows (two or three people is the use; A12 caps lists at 6). */
+internal const val MAX_ACCOUNT_ROWS = 4
+
+/**
+ * What an account row says under the name: its phones, and "other phones" for the first account (the default for a
+ * phone linked to none).
+ */
+internal fun accountDetail(a: SpotifyAccount, isDefault: Boolean): String {
+    val phones = a.phones.joinToString(", ")
+    return when {
+        isDefault && phones.isEmpty() -> "Every phone"
+        isDefault -> "$phones · other phones"
+        phones.isEmpty() -> "No phone yet: connect theirs, then Use for"
+        else -> phones
+    }
+}
+
+/**
+ * True when [phone] is connected but not linked to [a], so the row offers "Use for <phone>". "Phone" is the car
+ * area's placeholder until the real name arrives: never offered.
+ */
+internal fun offersLink(a: SpotifyAccount, phone: String?): Boolean =
+    !phone.isNullOrBlank() && phone.trim() != "Phone" && a.phones.none { it.trim().equals(phone.trim(), ignoreCase = true) }
 
 /** At most this many rows in the device picker, "Automatic" included (A12: lists are capped at 6 rows). */
 internal const val MAX_DEVICE_ROWS = 6
@@ -695,6 +727,40 @@ private fun ConnectPicker(m: SpotifyAccountModel, rows: List<ConnectDevice?>, fo
     }
 }
 
+/** One signed-in account: a check on the one in use, its phones, and "Use for <phone>" when [phone] is offered. */
+@Composable
+private fun AccountRow(acc: SpotifyAccount, isDefault: Boolean, phone: String?, focused: Boolean, onLink: () -> Unit) {
+    val ink = LocalInk.current
+    Row(Modifier.fillMaxWidth().height(84.px), verticalAlignment = Alignment.CenterVertically) {
+        PinCheck(acc.isActive, ink.primary)
+        Spacer(Modifier.width(12.px))
+        Column(Modifier.weight(1f)) {
+            BasicText(acc.name, style = text(26, FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            BasicText(
+                (if (acc.isActive) "In use · " else "") + accountDetail(acc, isDefault),
+                style = sub(20),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (phone != null) {
+            Spacer(Modifier.width(16.px))
+            Box(
+                Modifier
+                    .tap(onClick = onLink)
+                    .focusRing(focused, 24)
+                    .height(64.px)
+                    .widthIn(max = 380.px)
+                    .background(Tokens.Button, RoundedCornerShape(20.px))
+                    .padding(horizontal = 24.px),
+                contentAlignment = Alignment.Center,
+            ) {
+                BasicText("Use for $phone", style = text(22, FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
 /** Spotify sign-in for the handoff (D4). Sign-in needs the keyboard, so it is only offered when parked (A12). */
 @Composable
 internal fun SpotifyAccountPage(m: SpotifyAccountModel, a: SpotifyAccountActions) {
@@ -702,17 +768,24 @@ internal fun SpotifyAccountPage(m: SpotifyAccountModel, a: SpotifyAccountActions
     val buttons = buildList {
         if (m.configured && !m.signedIn) add(Triple("Sign in", !m.moving, a.signIn))
         if (m.signedIn) add(Triple("Continue from phone now", true, a.handoffNow))
+        if (m.signedIn) add(Triple("Add account", !m.moving, a.signIn))
         if (m.signedIn) add(Triple("Sign out", true, a.signOut))
     }
+    // Linking a phone is a setting: parked only, like the device picker (A12).
+    val accountRows = m.accounts.take(MAX_ACCOUNT_ROWS)
+    val links = if (m.moving) emptyList() else accountRows.filter { offersLink(it, m.phone) }
     // The device picker is for when parked (A12) and needs the account.
     val picker = m.configured && m.signedIn
     val rows = if (picker && !m.moving) m.devices?.let(::deviceRows).orEmpty() else emptyList()
     val refreshSlot = if (picker && !m.moving) 1 else 0
-    BindKnobFocus(buttons.size + refreshSlot + rows.size) { i ->
+    // Knob order: the buttons, the "Use for" pills, then the picker (Refresh, rows).
+    val beforePicker = buttons.size + links.size
+    BindKnobFocus(beforePicker + refreshSlot + rows.size) { i ->
         when {
             i < buttons.size -> buttons[i].takeIf { it.second }?.third?.invoke()
-            i < buttons.size + refreshSlot -> a.refreshDevices()
-            else -> a.pinDevice(rows[i - buttons.size - refreshSlot]?.id)
+            i < beforePicker -> m.phone?.let { phone -> a.linkPhone(links[i - buttons.size].id, phone) }
+            i < beforePicker + refreshSlot -> a.refreshDevices()
+            else -> a.pinDevice(rows[i - beforePicker - refreshSlot]?.id)
         }
     }
     // In a Box: the page root gets tight full-screen constraints, which would override the card's size.
@@ -721,7 +794,7 @@ internal fun SpotifyAccountPage(m: SpotifyAccountModel, a: SpotifyAccountActions
             ConnectPicker(
                 m,
                 rows,
-                focusedAt = { focus.isFocused(buttons.size + it) },
+                focusedAt = { focus.isFocused(beforePicker + it) },
                 a,
                 Modifier.offset(PICKER_X.px, Tokens.PAD.px).size(PICKER_W.px, Tokens.USABLE_H.px),
             )
@@ -731,16 +804,26 @@ internal fun SpotifyAccountPage(m: SpotifyAccountModel, a: SpotifyAccountActions
                 Row(Modifier.fillMaxWidth().height(88.px), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Spotify, 56, Tokens.SpotifyGreen)
                     Spacer(Modifier.width(20.px))
-                    BasicText("Spotify account", style = text(34, FontWeight.SemiBold), modifier = Modifier.weight(1f))
+                    BasicText(if (m.accounts.size > 1) "Spotify accounts" else "Spotify account", style = text(34, FontWeight.SemiBold), modifier = Modifier.weight(1f))
                     NextTurnChipEnd(m.nextTurn, maxWidth = 420)
                 }
                 Spacer(Modifier.height(20.px))
                 val status = when {
                     !m.configured -> "Spotify isn't set up in this build (no client id)."
                     !m.signedIn -> "Sign in once so music you play on your iPhone moves to the car when you get in."
+                    m.accounts.size > 1 -> "The connected phone picks the account. Handoff: ${handoffText(m.status)}"
                     else -> "Signed in. Handoff: ${handoffText(m.status)}"
                 }
-                BasicText(status, style = text(26), maxLines = 3)
+                BasicText(status, style = text(26), maxLines = if (accountRows.isEmpty()) 3 else 2)
+                if (accountRows.isNotEmpty()) {
+                    Spacer(Modifier.height(16.px))
+                    accountRows.forEachIndexed { i, acc ->
+                        val link = links.indexOf(acc).takeIf { it >= 0 }
+                        AccountRow(acc, isDefault = i == 0, phone = m.phone.takeIf { link != null }, focused = link != null && focus.isFocused(buttons.size + link)) {
+                            m.phone?.let { a.linkPhone(acc.id, it) }
+                        }
+                    }
+                }
                 if (m.moving && m.configured && !m.signedIn) {
                     Spacer(Modifier.height(12.px))
                     BasicText("Sign in when parked (it needs the keyboard).", style = sub(22))

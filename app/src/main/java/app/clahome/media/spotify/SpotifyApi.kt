@@ -72,6 +72,31 @@ interface SpotifyLibraryApi {
     suspend fun albumTracks(id: String, offset: Int, limit: Int): ApiResult<AlbumTrackPage> = ApiResult.SignedOut
 }
 
+/** Both slices, as one signed-in account's client ([OkHttpSpotifyApi]) or the one in use ([ActiveAccountApi]). */
+interface SpotifyClient : SpotifyApi, SpotifyLibraryApi
+
+/**
+ * The client of whichever account is in use, looked up per call ([current]), so a Bluetooth phone change switches every
+ * caller (the handoff, the music card, the Media page) at once. Each account keeps its own client and token store, so
+ * a token refresh that is in flight while the account changes still writes to the account it belongs to.
+ */
+class ActiveAccountApi(private val current: () -> SpotifyClient) : SpotifyClient {
+    override suspend fun player() = current().player()
+    override suspend fun devices() = current().devices()
+    override suspend fun transfer(deviceId: String) = current().transfer(deviceId)
+    override suspend fun grantedScopes() = current().grantedScopes()
+    override suspend fun recentlyPlayed(limit: Int) = current().recentlyPlayed(limit)
+    override suspend fun playlists(limit: Int) = current().playlists(limit)
+    override suspend fun searchTrack(title: String, artist: String?) = current().searchTrack(title, artist)
+    override suspend fun play(deviceId: String, request: PlayRequest) = current().play(deviceId, request)
+    override suspend fun shuffle(deviceId: String, on: Boolean) = current().shuffle(deviceId, on)
+    override suspend fun currentPlayback() = current().currentPlayback()
+    override suspend fun playlist(id: String) = current().playlist(id)
+    override suspend fun playlistTracks(id: String, offset: Int, limit: Int) = current().playlistTracks(id, offset, limit)
+    override suspend fun album(id: String) = current().album(id)
+    override suspend fun albumTracks(id: String, offset: Int, limit: Int) = current().albumTracks(id, offset, limit)
+}
+
 /**
  * OkHttp client for the Web API and the accounts token endpoint. HTTPS only (the manifest disables cleartext),
  * the platform trust store, no interceptors, nothing logged: tokens, the client id and response bodies never
@@ -86,7 +111,7 @@ class OkHttpSpotifyApi(
     private val apiBase: HttpUrl = "https://api.spotify.com/v1/".toHttpUrl(),
     private val tokenUrl: HttpUrl = Pkce.TOKEN_URL.toHttpUrl(),
     private val http: OkHttpClient = sharedClient,
-) : SpotifyApi, SpotifyLibraryApi {
+) : SpotifyClient {
 
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false; coerceInputValues = true }
     private val refreshLock = Mutex()
@@ -212,6 +237,9 @@ class OkHttpSpotifyApi(
 
     /** A Spotify id as one path segment: base-62 only, so nothing in it can change the path. */
     private fun segment(id: String): String = id.filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }
+
+    /** `GET /me`: the account these tokens belong to (its user id and display name). */
+    suspend fun me(): ApiResult<SpotifyUser> = authorized(get("me")) { body, _ -> json.decodeFromString(SpotifyUser.serializer(), body) }
 
     /** Exchanges the authorization code from the clahome://callback redirect and stores the tokens. */
     suspend fun exchangeCode(code: String, verifier: String): ApiResult<Unit> = token(

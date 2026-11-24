@@ -27,6 +27,10 @@ data class PlayerState(
 @Serializable
 data class PlayContext(val uri: String? = null, val type: String? = null)
 
+/** `GET /v1/me`: who a token belongs to. Needs no scope for these two fields. */
+@Serializable
+data class SpotifyUser(val id: String, @SerialName("display_name") val displayName: String? = null)
+
 @Serializable
 internal data class DevicesResponse(val devices: List<SpotifyDevice> = emptyList())
 

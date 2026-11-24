@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -48,9 +49,17 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /** The Spotify account as the picks see it: configured at build time, signed in, and the sign-in screen. */
+private val NO_ACCOUNT: StateFlow<String?> = MutableStateFlow(null)
+
 internal interface PicksAccount {
     val isConfigured: Boolean
     val isSignedIn: StateFlow<Boolean>
+
+    /**
+     * The Spotify account in use (null: the single sign-in from before accounts, or none). It changes when another
+     * phone connects over Bluetooth: the lists then belong to someone else and are fetched again.
+     */
+    val accountId: StateFlow<String?> get() = NO_ACCOUNT
 
     /** Opens the existing sign-in flow (SpotifyAuthActivity, which asks for [Pkce.SCOPES]). */
     fun openSignIn()
@@ -135,6 +144,9 @@ internal class MusicPicksImpl(
     @Volatile
     private var playingAskedAtMs = Long.MIN_VALUE / 2
 
+    /** Bumped when the Spotify account changes: a fetch begun for the previous account is dropped. */
+    private val accountGeneration = AtomicLong(0)
+
     /** Restores the cached lists and starts the triggers. Idempotent; called from MediaModule.start, off the main thread. */
     fun start() {
         if (!started.compareAndSet(false, true)) return
@@ -177,6 +189,13 @@ internal class MusicPicksImpl(
                 .collect { track ->
                     if (track == null) playingNow.value = null else launch(io) { askPlaying(force = true) }
                 }
+        }
+        scope.launch {
+            var previous = account.accountId.value
+            account.accountId.collect { id ->
+                if (id != previous && previous != null) launch(io) { onAccountChanged() }
+                previous = id
+            }
         }
         scope.launch {
             var wasSignedIn = false
@@ -491,13 +510,14 @@ internal class MusicPicksImpl(
         }
         val lock = fetching.getValue(tab)
         if (!lock.tryLock()) return
+        var accountMoved = false
         try {
             when (val scopes = api.grantedScopes()) {
                 is ApiResult.Ok -> if (!scopes.value.containsAll(requiredScopes(tab))) return needsSignIn(tab, "scope missing", wipe = true)
                 ApiResult.SignedOut -> return needsSignIn(tab, "signed out", wipe = true)
                 else -> return failedForNow(tab) // the Keystore isn't ready yet (just after boot): try again shortly
             }
-            val becameLoadable = flow.value == PickList.NeedsSignIn || trigger == Trigger.SIGN_IN
+            val becameLoadable = flow.value == PickList.NeedsSignIn || trigger == Trigger.SIGN_IN || trigger == Trigger.ACCOUNT
             // A retry, or the network coming back, may run sooner than the minute for a list that has no fresh copy.
             val catchingUp = (trigger == Trigger.RETRY || trigger == Trigger.ONLINE) && !flow.value.isFresh()
             val interval = if (tab == PickTab.PLAYLISTS && trigger == Trigger.TRACK) PLAYLISTS_BACKGROUND_INTERVAL_MS else RefreshGate.MIN_INTERVAL_MS
@@ -506,7 +526,13 @@ internal class MusicPicksImpl(
                 return
             }
             if (flow.value == PickList.NeedsSignIn) flow.value = PickList.Loading
-            apply(tab, fetch(tab))
+            val generation = accountGeneration.get()
+            val result = fetch(tab)
+            if (generation != accountGeneration.get()) {
+                accountMoved = true // the account changed meanwhile: this list is the previous account's
+                return
+            }
+            apply(tab, result)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -514,6 +540,8 @@ internal class MusicPicksImpl(
             markStale(tab, keepLoading = false)
         } finally {
             lock.unlock()
+            // The new account's own fetch found this one running and skipped: fetch for it now.
+            if (accountMoved) scope.launch(io) { refreshNow(tab, Trigger.ACCOUNT) }
         }
     }
 
@@ -610,6 +638,28 @@ internal class MusicPicksImpl(
         if (wipe) persist(tab, emptyList())
     }
 
+    /**
+     * Another phone connected and brought its own Spotify account: the lists, the opened playlists and what plays
+     * belong to the previous one. Drop them (memory and disk) and fetch the new account's at once.
+     */
+    private suspend fun onAccountChanged() {
+        accountGeneration.incrementAndGet()
+        WEB_TABS.forEach {
+            cancelRetry(it)
+            lists.getValue(it).value = PickList.Loading
+        }
+        synchronized(saved) { saved.clear() }
+        synchronized(collections) {
+            collections.clear()
+            collectionFailedAt.clear()
+        }
+        playingNow.value = null
+        runCatching { store.clear() }
+        log("Spotify account changed: lists cleared, fetching again")
+        coroutineScope { WEB_TABS.forEach { tab -> launch { refreshNow(tab, Trigger.ACCOUNT) } } }
+        if (media.state.value?.appPackage == Packages.SPOTIFY) askPlaying(force = true)
+    }
+
     private fun onSignedOut() {
         WEB_TABS.forEach {
             cancelRetry(it)
@@ -645,7 +695,7 @@ internal class MusicPicksImpl(
 
     private data class TrackKey(val app: String, val title: String, val artist: String?)
 
-    private enum class Trigger { START, CHIP, TRACK, VISIBLE, SIGN_IN, RETRY, ONLINE }
+    private enum class Trigger { START, CHIP, TRACK, VISIBLE, SIGN_IN, RETRY, ONLINE, ACCOUNT }
 
     private val PickTab.label: String
         get() = when (this) {
@@ -741,6 +791,7 @@ private class HandoffBackedSpotify(
 
     override val isConfigured: Boolean get() = handoff?.isConfigured == true
     override val isSignedIn: StateFlow<Boolean> get() = graph.spotify.isSignedIn
+    override val accountId: StateFlow<String?> get() = handoff?.activeAccount ?: super.accountId
 
     override fun openSignIn() {
         graph.env.scope.launch(main) {

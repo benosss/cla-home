@@ -4,6 +4,7 @@ import app.clahome.core.Packages
 import app.clahome.core.QueueItem
 import app.clahome.media.spotify.ApiResult
 import app.clahome.media.spotify.PlayRequest
+import app.clahome.media.spotify.RecentlyPlayedResponse
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -93,6 +94,30 @@ class MusicPicksImplTest {
         assertEquals(setOf(PickTab.RECENT, PickTab.PLAYLISTS), r.store.lists.keys)
         assertEquals(1, r.api.recentCalls)
         assertEquals(1, r.api.playlistCalls)
+    }
+
+    @Test
+    fun anotherPhonesAccountDropsTheListsAndFetchesItsOwnAtOnce() = runTest {
+        val r = rig()
+        r.picks.start()
+        runCurrent()
+        assertEquals(1, r.api.recentCalls)
+        // Her phone connects: her account has played nothing yet.
+        r.api.scriptRecent(ApiResult.Ok(RecentlyPlayedResponse(emptyList())))
+        r.account.accountFlow.value = "partner"
+        runCurrent()
+        assertEquals("fetched again at once, inside the minute", 2, r.api.recentCalls)
+        assertEquals(2, r.api.playlistCalls)
+        assertEquals(PickList.Empty, r.shows(PickTab.RECENT))
+        assertEquals("his Recent is gone from the cache", null, r.store.lists[PickTab.RECENT])
+        // The account going from none to known (the old sign-in moved over) is the same account: nothing refetches.
+        val fresh = rig()
+        fresh.account.accountFlow.value = null
+        fresh.picks.start()
+        runCurrent()
+        fresh.account.accountFlow.value = "owner"
+        runCurrent()
+        assertEquals(1, fresh.api.recentCalls)
     }
 
     @Test

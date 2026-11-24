@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -184,6 +185,20 @@ data class ConnectDevice(
     val isPinned: Boolean,
 )
 
+/**
+ * A Spotify account CLA Home is signed in to. Several can be: the phone connected over Bluetooth picks the one in use
+ * ([isActive]): the one [phones] lists, else the first account (owner request 2026-11-24).
+ */
+@Immutable
+data class SpotifyAccount(
+    val id: String,
+    /** Spotify's display name (the user id when there is none). */
+    val name: String,
+    /** Phone names (as the car's Bluetooth reports them) that use this account. */
+    val phones: List<String>,
+    val isActive: Boolean,
+)
+
 sealed interface HandoffStatus {
     data object Idle : HandoffStatus
 
@@ -217,10 +232,17 @@ interface SpotifyHandoff {
     /** Safe to call repeatedly; implementations de-duplicate and back off. */
     fun trigger(reason: HandoffReason)
 
-    /** Intent for the sign-in screen (SpotifyAuthActivity). */
+    /** Intent for the sign-in screen (SpotifyAuthActivity). A sign-in as another account adds that account. */
     fun signInIntent(context: Context): Intent
 
+    /** Signs out of the account in use (the others stay). */
     fun signOut()
+
+    /** Every signed-in account, the first being the default for phones linked to none. */
+    val accounts: StateFlow<List<SpotifyAccount>> get() = NO_ACCOUNTS
+
+    /** Links [phone] (the connected one) to account [accountId]: that phone uses it from now on, starting now. */
+    fun linkPhone(accountId: String, phone: String) {}
 
     /**
      * The account's Spotify Connect devices right now, for the "this car" picker. Empty when signed out,
@@ -231,3 +253,5 @@ interface SpotifyHandoff {
     /** Pins this unit's Connect device ([ConnectDevice.id]); null goes back to automatic matching. */
     fun pinDevice(deviceId: String?) {}
 }
+
+private val NO_ACCOUNTS: StateFlow<List<SpotifyAccount>> = MutableStateFlow(emptyList())

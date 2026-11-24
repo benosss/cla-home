@@ -468,10 +468,14 @@ private fun PageContent(graph: AppServices, page: Page, now: State<Long>, drivin
         Page.SPOTIFY_SIGN_IN -> {
             val signedIn by graph.spotify.isSignedIn.collectAsStateWithLifecycle()
             val status by graph.spotify.status.collectAsStateWithLifecycle()
+            val accounts by graph.spotify.accounts.collectAsStateWithLifecycle()
+            val phone by graph.calls.connectedPhone.collectAsStateWithLifecycle()
             // The Connect device list, fetched when the page opens (signed in, parked) and on Refresh.
             var refreshes by remember { mutableIntStateOf(0) }
             var devices by remember { mutableStateOf<List<ConnectDevice>?>(null) }
-            LaunchedEffect(signedIn, moving, refreshes) {
+            // Another account in use has its own devices (and ids): fetch again.
+            val activeAccount = accounts.firstOrNull { it.isActive }?.id
+            LaunchedEffect(signedIn, moving, refreshes, activeAccount) {
                 if (!signedIn || moving) return@LaunchedEffect
                 devices = null
                 // A failure must never take Home down: show the empty list (the page says how to retry).
@@ -485,7 +489,7 @@ private fun PageContent(graph: AppServices, page: Page, now: State<Long>, drivin
                 }
             }
             SpotifyAccountPage(
-                SpotifyAccountModel(graph.spotify.isConfigured, signedIn, status, moving, turn, devices),
+                SpotifyAccountModel(graph.spotify.isConfigured, signedIn, status, moving, turn, devices, accounts, phone),
                 SpotifyAccountActions(
                     signIn = { if (!moving) startSafely(context, graph.spotify.signInIntent(context)) },
                     signOut = graph.spotify::signOut,
@@ -497,6 +501,7 @@ private fun PageContent(graph: AppServices, page: Page, now: State<Long>, drivin
                         }
                     },
                     refreshDevices = { if (!moving) refreshes++ },
+                    linkPhone = { id, p -> if (!moving) graph.spotify.linkPhone(id, p) },
                 ),
             )
         }

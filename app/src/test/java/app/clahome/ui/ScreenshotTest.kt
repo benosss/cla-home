@@ -442,6 +442,16 @@ class ScreenshotTest {
 
     @Test fun spotifyAccount() = shoot("spotify_account", Page.SPOTIFY_SIGN_IN)
 
+    /** Two people's accounts: hers is linked to her phone, and his phone (connected) can be linked to hers. */
+    @Test
+    fun spotifyAccountsPickedByThePhone() {
+        (fake.spotify.accounts as kotlinx.coroutines.flow.MutableStateFlow<List<app.clahome.core.SpotifyAccount>>).value = listOf(
+            app.clahome.core.SpotifyAccount("owner", "Bhavish", listOf("iPhone"), isActive = true),
+            app.clahome.core.SpotifyAccount("partner", "Priya", listOf("Priya's iPhone"), isActive = false),
+        )
+        shoot("spotify_accounts", Page.SPOTIFY_SIGN_IN)
+    }
+
     @Test
     fun spotifyAccountSignedOutMoving() {
         (fake.spotify.isSignedIn as kotlinx.coroutines.flow.MutableStateFlow<Boolean>).value = false
