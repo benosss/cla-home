@@ -60,6 +60,7 @@ class CarCoreService : LifecycleService() {
     /** Android interactive state; the stock MCU backlight-off (`main_close_screen`) doesn't change it. */
     private val screenOn = MutableStateFlow(true)
     private var overlayWindow: OutsideOverlayWindow? = null
+    private var callBar: app.clahome.ui.overlay.CallBarWindow? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -79,6 +80,8 @@ class CarCoreService : LifecycleService() {
         WakeRecoveryRunner(graph).start(lifecycleScope)
         // Safety alerts and the volume pill over Waze / CarPlay full screen (G1, B8).
         overlayWindow = OutsideOverlayWindow(this, graph).also { it.start(lifecycleScope) }
+        // Our call bar over the stock call window (owner request 2026-11-24).
+        callBar = app.clahome.ui.overlay.CallBarWindow(this, graph).also { it.start(lifecycleScope) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -88,6 +91,7 @@ class CarCoreService : LifecycleService() {
 
     override fun onDestroy() {
         overlayWindow?.stop()
+        callBar?.stop()
         networkCallback?.let { cb -> runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) } }
         receiver?.let { runCatching { unregisterReceiver(it) } }
         super.onDestroy()

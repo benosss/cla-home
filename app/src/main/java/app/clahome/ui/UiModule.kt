@@ -22,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
@@ -94,6 +95,7 @@ import app.clahome.ui.motion.NoOverscrollGlow
 import app.clahome.ui.motion.ProvideMotion
 import app.clahome.ui.motion.ProvideVisibilityScope
 import app.clahome.ui.motion.SharedElementsLayout
+import app.clahome.ui.overlay.CallBarState
 import app.clahome.ui.overlay.OverlayActions
 import app.clahome.ui.overlay.OverlayButton
 import app.clahome.ui.overlay.OverlayLayer
@@ -176,6 +178,8 @@ object UiModule {
         }
 
         BindOverlayFocus(overlayFocus, overlay, overlayActions)
+        PublishCallBarFocus(overlayFocus, overlay)
+        val callBar by CallBarState.shown.collectAsStateWithLifecycle()
         KnobActions(graph, focus, overlayFocus, overlay, tabs)
         ClearKnobFocusWhenIdle(focus)
         VisualizerLease(graph, on = media != null && (page == Page.HOME || page == Page.MEDIA))
@@ -212,7 +216,7 @@ object UiModule {
                         Pages(page, focus, Modifier.settleLayer(resume, CONTENT_ORIGIN).bootSettleRegions(boot, onHome = page == Page.HOME)) { p ->
                             PageContent(graph, p, now, drivingState, ui)
                         }
-                        OverlayLayer(overlay, now, overlayActions, overlayFocus, route, wazeOnScreen = page == Page.HOME)
+                        OverlayLayer(overlay, now, overlayActions, overlayFocus, route, wazeOnScreen = page == Page.HOME, callBar = callBar)
                     }
                 }
             }
@@ -655,6 +659,19 @@ private fun BindOverlayFocus(focus: KnobFocus, overlay: OverlayEvent?, a: Overla
                 null -> Unit
             }
         }
+    }
+}
+
+/** The knob's place on the call's buttons, for our call bar's ring (the bar draws the call while it is up). */
+@Composable
+private fun PublishCallBarFocus(focus: KnobFocus, overlay: OverlayEvent?) {
+    val isCall = overlay is OverlayEvent.Call
+    LaunchedEffect(focus, isCall) {
+        if (!isCall) {
+            CallBarState.focus.value = -1
+            return@LaunchedEffect
+        }
+        snapshotFlow { focus.index }.collect { CallBarState.focus.value = it }
     }
 }
 
