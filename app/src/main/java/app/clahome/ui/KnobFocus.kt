@@ -170,7 +170,7 @@ internal fun knobEntersPage(page: Page): Boolean = !knobPressPlaysMusic(page)
  * a strip of the screen; knob Back dismisses it; docs/REVIEW.md #20).
  */
 internal fun overlayTakesKnob(overlay: OverlayEvent?, page: Page): Boolean =
-    overlayButtons(overlay).isNotEmpty() && !(overlay is OverlayEvent.Warning && knobPressPlaysMusic(page))
+    overlayButtons(overlay).isNotEmpty() && !(overlay is OverlayEvent.Warning && (page == Page.HOME || page == Page.MEDIA))
 
 /** A fast knob spin: detents closer together than this are coalesced into one tab change ([KnobTabs]). */
 internal const val TAB_SPIN_COALESCE_MS = 200L

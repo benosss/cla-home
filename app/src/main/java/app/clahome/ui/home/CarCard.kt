@@ -155,13 +155,18 @@ internal fun openLocation(parts: List<CarPart>): String? {
     }
 }
 
-/** The climate corner: the mode over the driver's (right, RHD) set point, or "Off" (B7); "—" before any report. */
+/**
+ * The climate corner: the mode over the driver's (right, RHD) set point, or "Off" (B7); "—" before any report. Labelled
+ * "A/C" when there is no mode to show (owner 2026-11-24; the Car page's row keeps "Climate").
+ */
 @Immutable
 internal data class ClimateReadout(val mode: String, val value: String)
 
+internal const val CLIMATE_LABEL = "A/C"
+
 internal fun climateReadout(c: Climate?): ClimateReadout = when {
-    c == null -> ClimateReadout("Climate", "—")
-    !c.on -> ClimateReadout("Climate", "Off")
+    c == null -> ClimateReadout(CLIMATE_LABEL, "—")
+    !c.on -> ClimateReadout(CLIMATE_LABEL, "Off")
     else -> ClimateReadout(if (c.auto) "Auto" else "Manual", Format.temp(c.rightC) ?: "—")
 }
 

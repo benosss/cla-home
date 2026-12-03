@@ -30,3 +30,6 @@ deploy/captures/
 
 # parallel agent worktrees
 .worktrees/
+
+# local Claude Code state (agent worktrees, settings)
+.claude/

@@ -104,6 +104,13 @@ internal object Hidden {
         null
     }
 
+    private val systemPropertiesGet: Method? by lazy {
+        runCatching { Class.forName("android.os.SystemProperties").getMethod("get", String::class.java) }.getOrNull()
+    }
+
+    /** `android.os.SystemProperties.get`: "" if unset, null if it can't be read. `debug.*` ones adb can set. */
+    fun systemProperty(name: String): String? = runCatching { systemPropertiesGet?.invoke(null, name) as? String }.getOrNull()
+
     private val activityManager: Any? by lazy {
         runCatching { android.app.ActivityManager::class.java.getMethod("getService").invoke(null) }.getOrNull()
     }

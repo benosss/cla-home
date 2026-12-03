@@ -139,7 +139,9 @@ internal class WakeRecovery(private val clock: Clock, private val screen: WakeSc
         // Unreadable counts as the stock launcher: right after a wake every other app has just been force-stopped.
         // During a restore the app in front is the one the stock launcher reopened, except CarPlay (the phone's choice).
         val top = screen.topPackage()
-        if (top != null && top != Packages.STOCK_LAUNCHER && (!restoring || top == Packages.ZLINK)) {
+        // Waze full screen at a wake is Android putting our embedded Waze back where it was at the ACC off (car test
+        // 2026-11-24: the cover waited 20 s and lifted onto it): Home comes first, and the panel takes Waze back.
+        if (top != null && top != Packages.STOCK_LAUNCHER && top != Packages.WAZE && (!restoring || top == Packages.ZLINK)) {
             return WakeDecision.OTHER_APP_IN_FRONT
         }
         val asked = screen.ownerStockRequestAtMs()
@@ -258,9 +260,17 @@ internal class AndroidWakeScreen(private val graph: AppServices) : WakeScreen {
 
     override fun musicPlaying(): Boolean = graph.media.state.value?.isPlaying == true
 
-    /** The card's play: the session's transport, or the play/pause key to the last media-button receiver. */
+    /**
+     * The card's play: the session's transport, or the play/pause key to the last media-button receiver. Since
+     * [StockMediaClaim] the stock launcher no longer reopens the music app at the wake, so the app it had force-stopped
+     * at the ACC off is first started in the background ([MediaAppStarter]): a stopped app gets no media key.
+     */
     override fun resumeMusic() {
         graph.env.scope.launch {
+            val claimed = MediaAppStarter.lastClaimed(context)
+            if (claimed != null && graph.media.state.value?.appPackage != claimed && MediaAppStarter.ensureRunning(graph, claimed)) {
+                delay(MediaAppStarter.START_GRACE_MS)
+            }
             withContext(graph.env.dispatchers.main) {
                 if (graph.media.state.value?.isPlaying != true) graph.media.playPause()
             }

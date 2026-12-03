@@ -22,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
@@ -94,6 +95,7 @@ import app.clahome.ui.motion.NoOverscrollGlow
 import app.clahome.ui.motion.ProvideMotion
 import app.clahome.ui.motion.ProvideVisibilityScope
 import app.clahome.ui.motion.SharedElementsLayout
+import app.clahome.ui.overlay.CallBarState
 import app.clahome.ui.overlay.OverlayActions
 import app.clahome.ui.overlay.OverlayButton
 import app.clahome.ui.overlay.OverlayLayer
@@ -176,6 +178,8 @@ object UiModule {
         }
 
         BindOverlayFocus(overlayFocus, overlay, overlayActions)
+        PublishCallBarFocus(overlayFocus, overlay)
+        val callBar by CallBarState.shown.collectAsStateWithLifecycle()
         KnobActions(graph, focus, overlayFocus, overlay, tabs)
         ClearKnobFocusWhenIdle(focus)
         VisualizerLease(graph, on = media != null && (page == Page.HOME || page == Page.MEDIA))
@@ -212,7 +216,7 @@ object UiModule {
                         Pages(page, focus, Modifier.settleLayer(resume, CONTENT_ORIGIN).bootSettleRegions(boot, onHome = page == Page.HOME)) { p ->
                             PageContent(graph, p, now, drivingState, ui)
                         }
-                        OverlayLayer(overlay, now, overlayActions, overlayFocus, route, wazeOnScreen = page == Page.HOME)
+                        OverlayLayer(overlay, now, overlayActions, overlayFocus, route, wazeOnScreen = page == Page.HOME, callBar = callBar)
                     }
                 }
             }
@@ -468,10 +472,14 @@ private fun PageContent(graph: AppServices, page: Page, now: State<Long>, drivin
         Page.SPOTIFY_SIGN_IN -> {
             val signedIn by graph.spotify.isSignedIn.collectAsStateWithLifecycle()
             val status by graph.spotify.status.collectAsStateWithLifecycle()
+            val accounts by graph.spotify.accounts.collectAsStateWithLifecycle()
+            val phone by graph.calls.connectedPhone.collectAsStateWithLifecycle()
             // The Connect device list, fetched when the page opens (signed in, parked) and on Refresh.
             var refreshes by remember { mutableIntStateOf(0) }
             var devices by remember { mutableStateOf<List<ConnectDevice>?>(null) }
-            LaunchedEffect(signedIn, moving, refreshes) {
+            // Another account in use has its own devices (and ids): fetch again.
+            val activeAccount = accounts.firstOrNull { it.isActive }?.id
+            LaunchedEffect(signedIn, moving, refreshes, activeAccount) {
                 if (!signedIn || moving) return@LaunchedEffect
                 devices = null
                 // A failure must never take Home down: show the empty list (the page says how to retry).
@@ -485,7 +493,7 @@ private fun PageContent(graph: AppServices, page: Page, now: State<Long>, drivin
                 }
             }
             SpotifyAccountPage(
-                SpotifyAccountModel(graph.spotify.isConfigured, signedIn, status, moving, turn, devices),
+                SpotifyAccountModel(graph.spotify.isConfigured, signedIn, status, moving, turn, devices, accounts, phone),
                 SpotifyAccountActions(
                     signIn = { if (!moving) startSafely(context, graph.spotify.signInIntent(context)) },
                     signOut = graph.spotify::signOut,
@@ -497,6 +505,7 @@ private fun PageContent(graph: AppServices, page: Page, now: State<Long>, drivin
                         }
                     },
                     refreshDevices = { if (!moving) refreshes++ },
+                    linkPhone = { id, p -> if (!moving) graph.spotify.linkPhone(id, p) },
                 ),
             )
         }
@@ -655,6 +664,19 @@ private fun BindOverlayFocus(focus: KnobFocus, overlay: OverlayEvent?, a: Overla
                 null -> Unit
             }
         }
+    }
+}
+
+/** The knob's place on the call's buttons, for our call bar's ring (the bar draws the call while it is up). */
+@Composable
+private fun PublishCallBarFocus(focus: KnobFocus, overlay: OverlayEvent?) {
+    val isCall = overlay is OverlayEvent.Call
+    LaunchedEffect(focus, isCall) {
+        if (!isCall) {
+            CallBarState.focus.value = -1
+            return@LaunchedEffect
+        }
+        snapshotFlow { focus.index }.collect { CallBarState.focus.value = it }
     }
 }
 

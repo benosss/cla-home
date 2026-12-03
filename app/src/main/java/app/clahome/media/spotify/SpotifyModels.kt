@@ -27,6 +27,10 @@ data class PlayerState(
 @Serializable
 data class PlayContext(val uri: String? = null, val type: String? = null)
 
+/** `GET /v1/me`: who a token belongs to. Needs no scope for these two fields. */
+@Serializable
+data class SpotifyUser(val id: String, @SerialName("display_name") val displayName: String? = null)
+
 @Serializable
 internal data class DevicesResponse(val devices: List<SpotifyDevice> = emptyList())
 
@@ -109,6 +113,13 @@ data class RecentlyPlayedResponse(val items: List<PlayHistoryItem?> = emptyList(
 
 @Serializable
 data class SpotifyTrackCount(val total: Int? = null)
+
+/** `GET /v1/search?type=track`: only the tracks page is read. */
+@Serializable
+data class SearchResponse(val tracks: SearchTracks? = null)
+
+@Serializable
+data class SearchTracks(val items: List<SpotifyTrack?>? = null)
 
 /** A simplified playlist from `GET /v1/me/playlists`. Spotify sometimes puts null entries in the list. */
 @Serializable

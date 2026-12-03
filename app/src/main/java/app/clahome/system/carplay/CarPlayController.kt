@@ -36,19 +36,23 @@ internal enum class RehideTrigger(val label: String) {
     /** MCU standby (ACC off), live or rebuilt after the force-stop that follows it. */
     STANDBY("standby"),
 
-    /** ACC on: a ZLink left visible at standby because a session was connected, and that session is gone now. */
+    /** ACC on: the safety net for a hide at standby that failed or never ran. */
     WAKE("wake"),
 
-    /** The session ended while the car is in standby. */
-    DISCONNECT("disconnect in standby"),
+    /** A session ended: in standby, or one the driver didn't start from the tile. */
+    DISCONNECT("session ended"),
 }
 
-/** Everything the rules look at. [hidden] null = not read yet or unreadable. */
+/**
+ * Everything the rules look at. [hidden] null = not read yet or unreadable. [userSession]: the driver tapped the
+ * CarPlay tile in this drive (until standby, or the tap failed).
+ */
 internal data class CarPlayModel(
     val installed: Boolean = true,
     val hidden: Boolean? = null,
     val connected: Boolean = false,
     val standby: Boolean = false,
+    val userSession: Boolean = false,
     val phase: OpenPhase = OpenPhase.IDLE,
     val failure: CarPlayFailure? = null,
 )
@@ -72,15 +76,20 @@ internal object CarPlayRules {
     fun isStarting(m: CarPlayModel) = m.phase == OpenPhase.UNHIDING || m.phase == OpenPhase.LAUNCHING
 
     /**
-     * ZLink is hidden again only when it is on the unit, not known to be hidden already, no tap is starting it and no
-     * CarPlay session is connected (hiding would take CarPlay away from a driver using it). At boot, standby and wake
-     * that is enough; a session ending re-hides it only while the car is in standby.
+     * CarPlay is there only in a drive in which the driver tapped its tile (owner, 2026-11-21, and again 2026-11-25:
+     * "only when I manually press on CarPlay in the apps, otherwise only our home screen"). ZLink is hidden again when
+     * it is on the unit, not known to be hidden already and no tap is starting it:
+     * - at standby always, even with a session connected: switching the car off ends the drive, and a ZLink left
+     *   visible for a connected session put CarPlay back on screen by itself at the next start;
+     * - at boot, at wake and when a session ends, unless the driver started CarPlay in this drive (a wireless hiccup
+     *   mid-drive keeps it). A session ending in standby always hides it.
      */
     fun shouldRehide(trigger: RehideTrigger, m: CarPlayModel): Boolean {
-        if (!m.installed || m.hidden == true || m.connected || isStarting(m)) return false
+        if (!m.installed || m.hidden == true || isStarting(m)) return false
         return when (trigger) {
-            RehideTrigger.BOOT, RehideTrigger.STANDBY, RehideTrigger.WAKE -> true
-            RehideTrigger.DISCONNECT -> m.standby
+            RehideTrigger.STANDBY -> true
+            RehideTrigger.BOOT, RehideTrigger.WAKE -> !m.userSession
+            RehideTrigger.DISCONNECT -> m.standby || !m.userSession
         }
     }
 
@@ -108,10 +117,10 @@ internal object CarPlayRules {
  *
  * - A tap: unhide ZLink, wait (at most [CarPlayRules.RESOLVE_TIMEOUT_MS]) until its launcher activity resolves, then
  *   open it through [launch] (SystemControls.openCarPlay, which records the tap so the open isn't sent back).
- * - Re-hidden at boot, at standby (live, or after the force-stop that follows ACC off), at wake, and when a session
- *   ends in standby: never while a session is CONNECTED ([CarPlayRules.shouldRehide]).
+ * - Re-hidden at standby (live, or after the force-stop that follows ACC off) even with a session connected, and at
+ *   boot, at wake and when a session ends unless the driver tapped the tile in this drive ([CarPlayRules.shouldRehide]).
  * - The session status comes from ZLink's broadcast, which any app can send (untrusted). The worst a spoofed status
- *   does is hide ZLink (its default state) or keep it visible until the next standby or boot.
+ *   does is hide ZLink (its default state) or mark the tile CONNECTED.
  *
  * Every device change is reversible (`pm unhide com.zjinnova.zlink`); deploy/rollback.sh restores the state the
  * install backup recorded.
@@ -189,7 +198,7 @@ internal class CarPlayController(
                 // A tap still starting is dropped: the car is switching off.
                 synchronized(this) { openJob }?.cancelAndJoin()
                 userSession = false
-                update { copy(standby = true, phase = OpenPhase.IDLE, failure = null) }
+                update { copy(standby = true, userSession = false, phase = OpenPhase.IDLE, failure = null) }
                 rehide(RehideTrigger.STANDBY)
             }
             StockEvent.Wake -> {
@@ -242,7 +251,7 @@ internal class CarPlayController(
             Log.w(TAG, "CarPlay tapped but ZLink isn't installed")
             return
         }
-        update { copy(installed = true, phase = OpenPhase.UNHIDING, failure = null) }
+        update { copy(installed = true, userSession = true, phase = OpenPhase.UNHIDING, failure = null) }
         val hidden = zlink.isHidden() ?: !zlink.isLaunchable()
         if (hidden) {
             if (!zlink.setHidden(false)) return fail(CarPlayFailure.NOT_ALLOWED)
@@ -261,7 +270,7 @@ internal class CarPlayController(
 
     private suspend fun fail(reason: CarPlayFailure) {
         userSession = false
-        update { copy(phase = OpenPhase.FAILED, failure = reason) }
+        update { copy(userSession = false, phase = OpenPhase.FAILED, failure = reason) }
         Log.w(TAG, "CarPlay didn't start: $reason")
         synchronized(this) {
             clearJob?.cancel()

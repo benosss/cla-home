@@ -113,10 +113,11 @@ data class InputContext(
 )
 
 /**
- * Pages where the knob push plays/pauses the music (REQUIREMENTS F4, owner decision 2026-11-21). On every other page
- * the push enters the page (the knob focus ring appears) and then opens the focused item.
+ * Pages where the knob push plays/pauses the music (REQUIREMENTS F4, owner decision 2026-11-21: Home only since the
+ * owner's decision 2026-11-24, "click on the knob and then rotate moves inside the media page"). On every other page,
+ * Media included, the push enters the page (the knob focus ring appears) and then opens the focused item.
  */
-fun knobPressPlaysMusic(page: Page): Boolean = page == Page.HOME || page == Page.MEDIA
+fun knobPressPlaysMusic(page: Page): Boolean = page == Page.HOME
 
 /**
  * Turns [InputEvent]s into [UiAction]s: knob turn and slide up/down = rail tab or focus (the UI's knob level), slide

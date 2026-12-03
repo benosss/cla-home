@@ -55,6 +55,7 @@ import app.clahome.core.NextTurnSource
 import app.clahome.core.OverlayQueue
 import app.clahome.core.Samples
 import app.clahome.core.SourceHealth
+import app.clahome.core.SpotifyAccount
 import app.clahome.core.SpotifyHandoff
 import app.clahome.core.StockEvent
 import app.clahome.core.StockEventSource
@@ -206,7 +207,12 @@ internal class FakeServices(context: Context) : AppServices {
         override fun pinDevice(deviceId: String?) {
             pinnedDevices += deviceId
         }
+        override val accounts = MutableStateFlow<List<SpotifyAccount>>(emptyList())
+        override fun linkPhone(accountId: String, phone: String) {
+            linkedPhones += accountId to phone
+        }
     }
+    val linkedPhones = mutableListOf<Pair<String, String>>()
     override val connectivity = object : ConnectivityProvider {
         override val state = MutableStateFlow(Samples.connectivity)
     }

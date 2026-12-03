@@ -220,7 +220,9 @@ class CarPlayControllerTest {
     // ---- sessions and re-hiding --------------------------------------------------------------------------------
 
     @Test
-    fun standbyHidesZlinkAgainUnlessASessionIsConnected() = runTest {
+    fun standbyHidesZlinkEvenWithASessionConnected() = runTest {
+        // Owner, 2026-11-25: CarPlay only when tapped, else our Home. A ZLink left visible for a connected session came
+        // back by itself at the next start.
         val c = controller()
         c.open()
         settle()
@@ -230,12 +232,12 @@ class CarPlayControllerTest {
         assertEquals(CarPlayPhase.CONNECTED, c.phase)
         assertEquals(true, store.connected) // survives the force-stop after ACC off
         emit(StockEvent.Standby)
-        assertEquals("connected: left alone", false, zlink.hidden)
+        assertEquals("the car is off: the drive's CarPlay is over", true, zlink.hidden)
         assertFalse(c.isUserSession())
 
-        // The phone leaves while the car is off: now it goes.
         emit(StockEvent.Zlink("DISCONNECT", "carplay_wired"))
         assertEquals(true, zlink.hidden)
+        assertEquals(listOf(false, true), zlink.setHiddenCalls)
         assertEquals(false, store.connected)
         assertEquals(CarPlayPhase.READY, c.phase)
     }
@@ -263,22 +265,48 @@ class CarPlayControllerTest {
     }
 
     @Test
-    fun wakeKeepsAConnectedSessionAndIsTheSafetyNetForAMissedHide() = runTest {
+    fun theNextDriveStartsOnHomeEvenIfThePhoneStayedConnected() = runTest {
+        val c = controller()
+        c.open()
+        settle()
+        emit(StockEvent.Zlink("CONNECTED", "carplay_wireless"))
+        emit(StockEvent.Standby)
+        emit(StockEvent.Wake) // the iPhone is still linked: CarPlay stays away until the tile is tapped
+        assertEquals(true, zlink.hidden)
+        emit(StockEvent.Zlink("DISCONNECT", "carplay_wireless"))
+        emit(StockEvent.Zlink("CONNECTED", "carplay_wireless")) // it reconnects by itself while driving
+        assertEquals(true, zlink.hidden)
+        assertFalse(c.isUserSession())
+
+        // A tap in this drive brings it back.
+        c.open()
+        settle()
+        assertEquals(false, zlink.hidden)
+        assertEquals(2, launches)
+    }
+
+    @Test
+    fun wakeIsTheSafetyNetForAMissedHide() = runTest {
         val c = controller()
         c.open()
         settle()
         emit(StockEvent.Zlink("CONNECTED", "carplay_wired"))
-        emit(StockEvent.Standby)
-        emit(StockEvent.Wake) // still connected: the driver carries on with CarPlay
-        assertEquals(false, zlink.hidden)
-        emit(StockEvent.Zlink("DISCONNECT", "carplay_wired")) // driving: stays
-        assertEquals(false, zlink.hidden)
-
-        zlink.allowed = false // the hide at standby fails this time
+        zlink.allowed = false // the hide at standby fails
         emit(StockEvent.Standby)
         assertEquals(false, zlink.hidden)
         zlink.allowed = true
         emit(StockEvent.Wake)
+        assertEquals("connected, but not tapped in this drive", true, zlink.hidden)
+        assertEquals(CarPlayPhase.CONNECTED, c.phase)
+    }
+
+    @Test
+    fun aSessionNobodyTappedForIsHiddenWhenItEnds() = runTest {
+        zlink.hidden = false // e.g. a hide that failed
+        val c = controller()
+        settle()
+        emit(StockEvent.Zlink("CONNECTED", "carplay_wireless"))
+        emit(StockEvent.Zlink("DISCONNECT", "carplay_wireless"))
         assertEquals(true, zlink.hidden)
         assertEquals(CarPlayPhase.READY, c.phase)
     }
@@ -327,14 +355,13 @@ class CarPlayControllerTest {
     }
 
     @Test
-    fun aRestartInStandbyKeepsAConnectedSession() = runTest {
+    fun aRestartInStandbyHidesZlinkEvenWithASessionConnected() = runTest {
         zlink.hidden = false
         store = FakeStore(bootId = BOOT, connected = true)
         events.status.value = StockStatus(standby = true, restored = true)
-        val c = controller()
+        controller()
         settle()
-        assertEquals(false, zlink.hidden)
-        assertEquals(CarPlayPhase.CONNECTED, c.phase)
+        assertEquals(true, zlink.hidden)
     }
 
     @Test
@@ -353,17 +380,22 @@ class CarPlayControllerTest {
     @Test
     fun rehideRules() {
         val visible = CarPlayModel(hidden = false)
-        for (t in RehideTrigger.entries.filter { it != RehideTrigger.DISCONNECT }) {
+        for (t in RehideTrigger.entries) {
             assertTrue(t.name, CarPlayRules.shouldRehide(t, visible))
             assertTrue("unknown state counts as visible", CarPlayRules.shouldRehide(t, visible.copy(hidden = null)))
-            assertFalse("connected", CarPlayRules.shouldRehide(t, visible.copy(connected = true)))
+            assertTrue("a session nobody tapped for", CarPlayRules.shouldRehide(t, visible.copy(connected = true)))
             assertFalse("already hidden", CarPlayRules.shouldRehide(t, visible.copy(hidden = true)))
             assertFalse("not installed", CarPlayRules.shouldRehide(t, visible.copy(installed = false)))
             assertFalse("a tap is starting it", CarPlayRules.shouldRehide(t, visible.copy(phase = OpenPhase.UNHIDING)))
             assertFalse("a tap is starting it", CarPlayRules.shouldRehide(t, visible.copy(phase = OpenPhase.LAUNCHING)))
         }
-        assertFalse(CarPlayRules.shouldRehide(RehideTrigger.DISCONNECT, visible))
-        assertTrue(CarPlayRules.shouldRehide(RehideTrigger.DISCONNECT, visible.copy(standby = true)))
+        // Tapped in this drive: only switching the car off (or the session ending while it is off) hides it.
+        val tapped = visible.copy(userSession = true, connected = true, phase = OpenPhase.OPEN)
+        assertTrue(CarPlayRules.shouldRehide(RehideTrigger.STANDBY, tapped))
+        assertFalse(CarPlayRules.shouldRehide(RehideTrigger.BOOT, tapped))
+        assertFalse(CarPlayRules.shouldRehide(RehideTrigger.WAKE, tapped))
+        assertFalse("a wireless hiccup mid-drive", CarPlayRules.shouldRehide(RehideTrigger.DISCONNECT, tapped))
+        assertTrue(CarPlayRules.shouldRehide(RehideTrigger.DISCONNECT, tapped.copy(standby = true)))
     }
 
     @Test

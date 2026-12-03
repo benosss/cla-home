@@ -111,32 +111,45 @@ class EncryptedTokenStore(private val blobs: BlobStore, private val cipher: Secr
     }
 
     companion object {
-        /** The production store: Keystore AES-GCM key, blob in the private `spotify_tokens` preferences. */
-        fun create(context: Context): EncryptedTokenStore =
-            EncryptedTokenStore(PrefsBlobStore(context.applicationContext), KeystoreCipher())
+        /**
+         * The production store: Keystore AES-GCM key, blob in the private `spotify_tokens` preferences. [accountId]
+         * null is the single sign-in from before several accounts (key `blob`); an account's own blob is `blob.<id>`.
+         */
+        fun create(context: Context, accountId: String? = null): EncryptedTokenStore =
+            EncryptedTokenStore(PrefsBlobStore(context.applicationContext, accountId?.let { "$KEY_BLOB.$it" } ?: KEY_BLOB), KeystoreCipher())
+
+        private const val KEY_BLOB = "blob"
     }
 }
 
-/** The encrypted blob in a private SharedPreferences file (opened lazily, off the main thread). */
-private class PrefsBlobStore(private val context: Context) : BlobStore {
+/** Tokens in memory only: a sign-in's code exchange, before the account it belongs to is known. */
+class MemoryTokenStore : TokenStore {
+    @Volatile private var tokens: SpotifyTokens? = null
+    override fun load(): SpotifyTokens? = tokens
+    override fun save(tokens: SpotifyTokens) { this.tokens = tokens }
+    override fun clear() { tokens = null }
+}
+
+/** One encrypted blob ([key]) in a private SharedPreferences file (opened lazily, off the main thread). */
+private class PrefsBlobStore(private val context: Context, private val key: String) : BlobStore {
     private val prefs: SharedPreferences by lazy { context.getSharedPreferences(FILE, Context.MODE_PRIVATE) }
 
-    override fun get(): String? = prefs.getString(KEY_BLOB, null)
+    override fun get(): String? = prefs.getString(key, null)
 
     // commit(): the tokens must be on disk before we report a successful sign-in or refresh (off the main thread).
     @SuppressLint("ApplySharedPref")
     override fun put(value: String) {
-        prefs.edit().putString(KEY_BLOB, value).commit()
+        prefs.edit().putString(key, value).commit()
     }
 
+    // Only this blob: the file holds every account's.
     @SuppressLint("ApplySharedPref")
     override fun remove() {
-        prefs.edit().clear().commit()
+        prefs.edit().remove(key).commit()
     }
 
     private companion object {
         const val FILE = "spotify_tokens"
-        const val KEY_BLOB = "blob"
     }
 }
 

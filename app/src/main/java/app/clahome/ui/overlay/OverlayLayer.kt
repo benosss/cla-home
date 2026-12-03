@@ -188,6 +188,7 @@ internal fun OverlayLayer(
     focus: KnobFocus,
     route: SharedRoute? = null,
     wazeOnScreen: Boolean = true,
+    callBar: Boolean = false,
 ) {
     val bannerX = OverlayGeometry.bannerX(wazeOnScreen)
     val motion = LocalMotion.current
@@ -215,7 +216,8 @@ internal fun OverlayLayer(
             val handsOverTo = if (current.value?.key == e.key) null else successorState.value
             Box(Modifier.fillMaxSize()) {
                 when (e) {
-                    is OverlayEvent.Call -> CallOverlay(e.call, nowMs, a, focus, callDimRight(wazeOnScreen), transition, arrivedOver, handsOverTo)
+                    // While our call bar is up (CallBar.kt) it is the call UI, drawn in its own window above the stock one.
+                    is OverlayEvent.Call -> if (!callBar) CallOverlay(e.call, nowMs, a, focus, callDimRight(wazeOnScreen), transition, arrivedOver, handsOverTo)
                     is OverlayEvent.SafetyAlert ->
                         SafetyBanner(e, bannerX, pillLayer(transition, arrivedOver, handsOverTo, "safety", alert = true))
                     is OverlayEvent.Warning ->

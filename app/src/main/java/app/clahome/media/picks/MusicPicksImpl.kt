@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -48,9 +49,17 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /** The Spotify account as the picks see it: configured at build time, signed in, and the sign-in screen. */
+private val NO_ACCOUNT: StateFlow<String?> = MutableStateFlow(null)
+
 internal interface PicksAccount {
     val isConfigured: Boolean
     val isSignedIn: StateFlow<Boolean>
+
+    /**
+     * The Spotify account in use (null: the single sign-in from before accounts, or none). It changes when another
+     * phone connects over Bluetooth: the lists then belong to someone else and are fetched again.
+     */
+    val accountId: StateFlow<String?> get() = NO_ACCOUNT
 
     /** Opens the existing sign-in flow (SpotifyAuthActivity, which asks for [Pkce.SCOPES]). */
     fun openSignIn()
@@ -135,6 +144,9 @@ internal class MusicPicksImpl(
     @Volatile
     private var playingAskedAtMs = Long.MIN_VALUE / 2
 
+    /** Bumped when the Spotify account changes: a fetch begun for the previous account is dropped. */
+    private val accountGeneration = AtomicLong(0)
+
     /** Restores the cached lists and starts the triggers. Idempotent; called from MediaModule.start, off the main thread. */
     fun start() {
         if (!started.compareAndSet(false, true)) return
@@ -177,6 +189,13 @@ internal class MusicPicksImpl(
                 .collect { track ->
                     if (track == null) playingNow.value = null else launch(io) { askPlaying(force = true) }
                 }
+        }
+        scope.launch {
+            var previous = account.accountId.value
+            account.accountId.collect { id ->
+                if (id != previous && previous != null) launch(io) { onAccountChanged() }
+                previous = id
+            }
         }
         scope.launch {
             var wasSignedIn = false
@@ -309,12 +328,15 @@ internal class MusicPicksImpl(
             val (kind, id) = parsed
             when (val scopes = api.grantedScopes()) {
                 is ApiResult.Ok -> if (kind == SongCollection.Kind.PLAYLIST && Pkce.SCOPE_PLAYLISTS_PRIVATE !in scopes.value) {
+                    log("Playlist needs sign-in again (no playlist scope)")
                     return collectionNeedsSignIn(uri, flow)
                 }
                 ApiResult.SignedOut -> return collectionNeedsSignIn(uri, flow)
                 else -> return collectionFailed(uri, flow, CollectionState.Reason.OFFLINE)
             }
+            log("Loading a ${kind.name.lowercase()}")
             val result = if (kind == SongCollection.Kind.PLAYLIST) loadPlaylist(uri, id, flow) else loadAlbum(uri, id, flow)
+            if (result !is ApiResult.Ok) log("Collection not loaded: ${result.javaClass.simpleName}${(result as? ApiResult.Http)?.code?.let { " $it" } ?: ""}")
             when (result) {
                 is ApiResult.Ok -> synchronized(collections) { collectionFailedAt.remove(uri) }
                 ApiResult.SignedOut -> collectionNeedsSignIn(uri, flow)
@@ -346,19 +368,30 @@ internal class MusicPicksImpl(
             is ApiResult.Network -> return r
             ApiResult.SignedOut -> return ApiResult.SignedOut
         }
-        val first = detail.page
+        // No page in the object, or one without songs (car test 2026-11-24: a playlist with songs showed "0 songs", the
+        // object's page named differently or filtered empty): the songs are asked for on their own, and its total
+        // is not trusted.
+        val first = detail.page?.takeIf { CollectionMapping.songsOf(it).isNotEmpty() }
         val more = ArrayList<Song>()
-        // No page in the object (a response that names it differently): the songs are asked for on their own.
         var total = first?.total
         var offset = first?.items?.size ?: 0
         var next = first == null || first.next != null
+        val viaObject = first != null
+        val shownDetail = if (first == null) detail.copy(tracks = null, items = null) else detail
         fun current(complete: Boolean): CollectionState {
-            val c = CollectionMapping.playlist(uri, detail, more, complete)
+            val c = CollectionMapping.playlist(uri, shownDetail, more, complete)
             return CollectionState.Ready(total?.let { c.copy(total = it) } ?: c)
         }
         flow.value = current(complete = !next)
         while (next && offset < CollectionMapping.MAX_SONGS) {
-            val page = (api.playlistTracks(id, offset, PLAYLIST_PAGE) as? ApiResult.Ok)?.value ?: break
+            val r = api.playlistTracks(id, offset, PLAYLIST_PAGE)
+            val page = (r as? ApiResult.Ok)?.value ?: run {
+                log("Playlist page failed: ${r.javaClass.simpleName}${(r as? ApiResult.Http)?.code?.let { " $it" } ?: ""}")
+                null
+            } ?: break
+            if (offset == 0 && CollectionMapping.songsOf(page).isEmpty()) {
+                log("Playlist page: ${page.items?.size ?: 0} entries, none with a song (total ${page.total ?: "?"})")
+            }
             val items = page.items.orEmpty()
             if (total == null) total = page.total
             more += CollectionMapping.songsOf(page)
@@ -367,6 +400,7 @@ internal class MusicPicksImpl(
             flow.value = current(complete = !next || offset >= CollectionMapping.MAX_SONGS)
         }
         flow.value = current(complete = true)
+        log("Playlist: ${CollectionMapping.songsOf(first).size + more.size} songs of ${total ?: "?"} (${if (viaObject) "object" else "pages"})")
         return ApiResult.Ok(Unit)
     }
 
@@ -412,6 +446,34 @@ internal class MusicPicksImpl(
         uris.forEach { collection(it) }
     }
 
+    /** Bluetooth songs' cover URLs by "title|artist" ("" = not found), so a song is looked up once a session. */
+    private val btArtUrls = android.util.LruCache<String, String>(BT_ART_MEMORY)
+
+    override suspend fun artFor(title: String, artist: String?, sizePx: Int): ImageBitmap? {
+        if (!account.isConfigured || title.isBlank()) return null
+        val key = title.trim().lowercase() + "|" + artist?.trim()?.lowercase().orEmpty()
+        val url = synchronized(btArtUrls) { btArtUrls.get(key) } ?: run {
+            val r = try {
+                api.searchTrack(title, artist)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("Bluetooth art lookup failed: ${e.javaClass.simpleName}")
+                return null
+            }
+            if (r !is ApiResult.Ok) {
+                log("Bluetooth art lookup: ${r.javaClass.simpleName}${(r as? ApiResult.Http)?.code?.let { " $it" } ?: ""}")
+                return null
+            }
+            val found = PicksMapping.bestImage(r.value?.album?.images).orEmpty()
+            synchronized(btArtUrls) { btArtUrls.put(key, found) }
+            log(if (found.isEmpty()) "Bluetooth art: no match" else "Bluetooth art: found")
+            found
+        }
+        if (url.isEmpty()) return null
+        return covers.cover(url, sizePx)
+    }
+
     override suspend fun cover(url: String, sizePx: Int): ImageBitmap? {
         if (url.startsWith(PicksMapping.QUEUE_ART_SCHEME)) return PicksMapping.queueArt(queue, url)
         return covers.cover(url, sizePx)
@@ -448,13 +510,14 @@ internal class MusicPicksImpl(
         }
         val lock = fetching.getValue(tab)
         if (!lock.tryLock()) return
+        var accountMoved = false
         try {
             when (val scopes = api.grantedScopes()) {
                 is ApiResult.Ok -> if (!scopes.value.containsAll(requiredScopes(tab))) return needsSignIn(tab, "scope missing", wipe = true)
                 ApiResult.SignedOut -> return needsSignIn(tab, "signed out", wipe = true)
                 else -> return failedForNow(tab) // the Keystore isn't ready yet (just after boot): try again shortly
             }
-            val becameLoadable = flow.value == PickList.NeedsSignIn || trigger == Trigger.SIGN_IN
+            val becameLoadable = flow.value == PickList.NeedsSignIn || trigger == Trigger.SIGN_IN || trigger == Trigger.ACCOUNT
             // A retry, or the network coming back, may run sooner than the minute for a list that has no fresh copy.
             val catchingUp = (trigger == Trigger.RETRY || trigger == Trigger.ONLINE) && !flow.value.isFresh()
             val interval = if (tab == PickTab.PLAYLISTS && trigger == Trigger.TRACK) PLAYLISTS_BACKGROUND_INTERVAL_MS else RefreshGate.MIN_INTERVAL_MS
@@ -463,7 +526,13 @@ internal class MusicPicksImpl(
                 return
             }
             if (flow.value == PickList.NeedsSignIn) flow.value = PickList.Loading
-            apply(tab, fetch(tab))
+            val generation = accountGeneration.get()
+            val result = fetch(tab)
+            if (generation != accountGeneration.get()) {
+                accountMoved = true // the account changed meanwhile: this list is the previous account's
+                return
+            }
+            apply(tab, result)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -471,6 +540,8 @@ internal class MusicPicksImpl(
             markStale(tab, keepLoading = false)
         } finally {
             lock.unlock()
+            // The new account's own fetch found this one running and skipped: fetch for it now.
+            if (accountMoved) scope.launch(io) { refreshNow(tab, Trigger.ACCOUNT) }
         }
     }
 
@@ -567,6 +638,28 @@ internal class MusicPicksImpl(
         if (wipe) persist(tab, emptyList())
     }
 
+    /**
+     * Another phone connected and brought its own Spotify account: the lists, the opened playlists and what plays
+     * belong to the previous one. Drop them (memory and disk) and fetch the new account's at once.
+     */
+    private suspend fun onAccountChanged() {
+        accountGeneration.incrementAndGet()
+        WEB_TABS.forEach {
+            cancelRetry(it)
+            lists.getValue(it).value = PickList.Loading
+        }
+        synchronized(saved) { saved.clear() }
+        synchronized(collections) {
+            collections.clear()
+            collectionFailedAt.clear()
+        }
+        playingNow.value = null
+        runCatching { store.clear() }
+        log("Spotify account changed: lists cleared, fetching again")
+        coroutineScope { WEB_TABS.forEach { tab -> launch { refreshNow(tab, Trigger.ACCOUNT) } } }
+        if (media.state.value?.appPackage == Packages.SPOTIFY) askPlaying(force = true)
+    }
+
     private fun onSignedOut() {
         WEB_TABS.forEach {
             cancelRetry(it)
@@ -602,7 +695,7 @@ internal class MusicPicksImpl(
 
     private data class TrackKey(val app: String, val title: String, val artist: String?)
 
-    private enum class Trigger { START, CHIP, TRACK, VISIBLE, SIGN_IN, RETRY, ONLINE }
+    private enum class Trigger { START, CHIP, TRACK, VISIBLE, SIGN_IN, RETRY, ONLINE, ACCOUNT }
 
     private val PickTab.label: String
         get() = when (this) {
@@ -612,6 +705,8 @@ internal class MusicPicksImpl(
         }
 
     companion object {
+        /** Bluetooth songs whose cover URL is remembered (a long drive's worth). */
+        const val BT_ART_MEMORY = 64
         private const val TAG = "MusicPicks"
 
         /** Opened playlists and albums kept in memory. */
@@ -696,6 +791,7 @@ private class HandoffBackedSpotify(
 
     override val isConfigured: Boolean get() = handoff?.isConfigured == true
     override val isSignedIn: StateFlow<Boolean> get() = graph.spotify.isSignedIn
+    override val accountId: StateFlow<String?> get() = handoff?.activeAccount ?: super.accountId
 
     override fun openSignIn() {
         graph.env.scope.launch(main) {

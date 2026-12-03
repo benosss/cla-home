@@ -90,7 +90,8 @@ class InputMapperTest {
             assertEquals(p.name, UiAction.Activate, m.map(ev(InputKey.PRESS, ButtonState.UP), home.copy(page = p)))
         }
         assertNull(m.map(ev(InputKey.PRESS, ButtonState.DOWN), home))
-        assertTrue(knobPressPlaysMusic(Page.HOME) && knobPressPlaysMusic(Page.MEDIA))
+        assertTrue(knobPressPlaysMusic(Page.HOME))
+        assertFalse("the push enters the Media page (owner 2026-11-24)", knobPressPlaysMusic(Page.MEDIA))
         assertFalse(knobPressPlaysMusic(Page.SETTINGS))
     }
 

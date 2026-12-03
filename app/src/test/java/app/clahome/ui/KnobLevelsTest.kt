@@ -166,8 +166,27 @@ class KnobLevelsTest {
     }
 
     @Test
-    fun homeAndMediaHaveNoPageLevelAndThePushPlaysOrPauses() {
-        for (p in listOf(Page.HOME, Page.MEDIA)) {
+    fun theMediaPushEntersThePageAndTheTurnMovesInsideIt() {
+        open(Page.MEDIA)
+        fake.mediaCommands.clear()
+        knob(UiAction.Activate)
+        assertTrue("the push entered the Media page (owner 2026-11-24)", focus.inPage)
+        assertEquals(0, focus.index)
+        knob(UiAction.FocusNext)
+        assertEquals(Page.MEDIA, page())
+        assertEquals(1, focus.index)
+        knob(UiAction.Activate)
+        assertEquals(listOf(1), activated)
+        assertTrue(fake.mediaCommands.isEmpty())
+        knob(UiAction.Back)
+        assertFalse(focus.inPage)
+        knob(UiAction.FocusNext)
+        assertEquals("back at tab level the turn walks the rail again", Page.CAR, page())
+    }
+
+    @Test
+    fun homeHasNoPageLevelAndThePushPlaysOrPauses() {
+        for (p in listOf(Page.HOME)) {
             open(p)
             fake.mediaCommands.clear()
             knob(UiAction.Activate) // the mapper sends every push as Activate; here it plays/pauses
@@ -197,15 +216,15 @@ class KnobLevelsTest {
     }
 
     @Test
-    fun aPushDuringASpinThatEndsOnMediaPlaysOrPauses() {
+    fun aPushDuringASpinThatEndsOnMediaEntersIt() {
         open(Page.APPS)
         fake.mediaCommands.clear()
         knob(UiAction.FocusPrev) // Car shows
         assertTrue(knob(UiAction.FocusPrev, gapMs = 100)) // Media pending
         knob(UiAction.Activate, gapMs = 50)
         assertEquals(Page.MEDIA, page())
-        assertFalse(focus.inPage)
-        assertEquals(listOf("playPause"), fake.mediaCommands)
+        assertTrue(focus.inPage)
+        assertTrue(fake.mediaCommands.isEmpty())
     }
 
     @Test

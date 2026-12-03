@@ -213,6 +213,8 @@ internal class FakeMedia(initial: MediaState? = null) : MediaRepository {
 internal class FakeAccount(signedIn: Boolean = true, override val isConfigured: Boolean = true) : PicksAccount, CarSpotify {
     val signedInFlow = MutableStateFlow(signedIn)
     override val isSignedIn: StateFlow<Boolean> = signedInFlow
+    val accountFlow = MutableStateFlow<String?>("owner")
+    override val accountId: StateFlow<String?> = accountFlow
     var signInOpened = 0
     var spotifyStarts = 0
     var startResult = true

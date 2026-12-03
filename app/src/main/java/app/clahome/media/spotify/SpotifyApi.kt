@@ -40,6 +40,12 @@ interface SpotifyLibraryApi {
     /** `GET /me/playlists?limit=[limit]`: the owner's own and followed playlists. */
     suspend fun playlists(limit: Int): ApiResult<PlaylistsResponse>
 
+    /**
+     * `GET /search?type=track&limit=1`: the best match for a song known only by [title] and [artist] (the phone's
+     * Bluetooth audio, whose module sends no art), for its album cover. No scope needed.
+     */
+    suspend fun searchTrack(title: String, artist: String?): ApiResult<SpotifyTrack?> = ApiResult.SignedOut
+
     suspend fun devices(): ApiResult<List<SpotifyDevice>>
 
     /** `PUT /me/player/play?device_id=[deviceId]`: transfers to that device if needed and plays [request] there. */
@@ -66,6 +72,31 @@ interface SpotifyLibraryApi {
     suspend fun albumTracks(id: String, offset: Int, limit: Int): ApiResult<AlbumTrackPage> = ApiResult.SignedOut
 }
 
+/** Both slices, as one signed-in account's client ([OkHttpSpotifyApi]) or the one in use ([ActiveAccountApi]). */
+interface SpotifyClient : SpotifyApi, SpotifyLibraryApi
+
+/**
+ * The client of whichever account is in use, looked up per call ([current]), so a Bluetooth phone change switches every
+ * caller (the handoff, the music card, the Media page) at once. Each account keeps its own client and token store, so
+ * a token refresh that is in flight while the account changes still writes to the account it belongs to.
+ */
+class ActiveAccountApi(private val current: () -> SpotifyClient) : SpotifyClient {
+    override suspend fun player() = current().player()
+    override suspend fun devices() = current().devices()
+    override suspend fun transfer(deviceId: String) = current().transfer(deviceId)
+    override suspend fun grantedScopes() = current().grantedScopes()
+    override suspend fun recentlyPlayed(limit: Int) = current().recentlyPlayed(limit)
+    override suspend fun playlists(limit: Int) = current().playlists(limit)
+    override suspend fun searchTrack(title: String, artist: String?) = current().searchTrack(title, artist)
+    override suspend fun play(deviceId: String, request: PlayRequest) = current().play(deviceId, request)
+    override suspend fun shuffle(deviceId: String, on: Boolean) = current().shuffle(deviceId, on)
+    override suspend fun currentPlayback() = current().currentPlayback()
+    override suspend fun playlist(id: String) = current().playlist(id)
+    override suspend fun playlistTracks(id: String, offset: Int, limit: Int) = current().playlistTracks(id, offset, limit)
+    override suspend fun album(id: String) = current().album(id)
+    override suspend fun albumTracks(id: String, offset: Int, limit: Int) = current().albumTracks(id, offset, limit)
+}
+
 /**
  * OkHttp client for the Web API and the accounts token endpoint. HTTPS only (the manifest disables cleartext),
  * the platform trust store, no interceptors, nothing logged: tokens, the client id and response bodies never
@@ -80,7 +111,7 @@ class OkHttpSpotifyApi(
     private val apiBase: HttpUrl = "https://api.spotify.com/v1/".toHttpUrl(),
     private val tokenUrl: HttpUrl = Pkce.TOKEN_URL.toHttpUrl(),
     private val http: OkHttpClient = sharedClient,
-) : SpotifyApi, SpotifyLibraryApi {
+) : SpotifyClient {
 
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false; coerceInputValues = true }
     private val refreshLock = Mutex()
@@ -113,6 +144,21 @@ class OkHttpSpotifyApi(
             .build()
         return authorized(Request.Builder().url(url).get().build()) { body, _ ->
             json.decodeFromString(RecentlyPlayedResponse.serializer(), body)
+        }
+    }
+
+    override suspend fun searchTrack(title: String, artist: String?): ApiResult<SpotifyTrack?> {
+        val q = buildString {
+            append("track:").append(title.trim())
+            artist?.trim()?.takeIf { it.isNotEmpty() }?.let { append(" artist:").append(it) }
+        }
+        val url = apiBase.resolve("search")!!.newBuilder()
+            .addQueryParameter("q", q)
+            .addQueryParameter("type", "track")
+            .addQueryParameter("limit", "1")
+            .build()
+        return authorized(Request.Builder().url(url).get().build()) { body, _ ->
+            json.decodeFromString(SearchResponse.serializer(), body).tracks?.items?.firstOrNull { it != null }
         }
     }
 
@@ -160,9 +206,16 @@ class OkHttpSpotifyApi(
             .build()
         val parse = { body: String, _: Int -> json.decodeFromString(PlaylistTrackPage.serializer(), body) }
         val result = authorized(Request.Builder().url(page("tracks", PAGE_FIELDS)).get().build(), parse)
-        // Spotify renamed the endpoint to /items: when /tracks is gone, ask the new one (unfiltered, its field names differ).
-        if (result is ApiResult.Http && (result.code == 404 || result.code == 410)) {
+        // Spotify renamed the endpoint to /items: when /tracks is gone or refused, ask the new one (unfiltered, its field
+        // names differ). Car test 2026-11-24: /tracks answered 403 for the owner's own playlist.
+        if (result is ApiResult.Http && (result.code == 403 || result.code == 404 || result.code == 410)) {
             return authorized(Request.Builder().url(page("items", null)).get().build(), parse)
+        }
+        // /tracks answered but its entries came back without songs (the filter names fields the response renamed):
+        // the same page from /items, unfiltered.
+        if (result is ApiResult.Ok && !result.value.items.isNullOrEmpty() && result.value.items!!.none { it?.song != null }) {
+            val again = authorized(Request.Builder().url(page("items", null)).get().build(), parse)
+            if (again is ApiResult.Ok) return again
         }
         return result
     }
@@ -184,6 +237,9 @@ class OkHttpSpotifyApi(
 
     /** A Spotify id as one path segment: base-62 only, so nothing in it can change the path. */
     private fun segment(id: String): String = id.filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }
+
+    /** `GET /me`: the account these tokens belong to (its user id and display name). */
+    suspend fun me(): ApiResult<SpotifyUser> = authorized(get("me")) { body, _ -> json.decodeFromString(SpotifyUser.serializer(), body) }
 
     /** Exchanges the authorization code from the clahome://callback redirect and stores the tokens. */
     suspend fun exchangeCode(code: String, verifier: String): ApiResult<Unit> = token(

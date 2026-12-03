@@ -46,8 +46,7 @@ import kotlinx.coroutines.withContext
 internal object OutsideOverlayRules {
     /**
      * While another app is in front (Waze or CarPlay full screen are normal driving states, A12/B11/B12) the safety
-     * banner (G1.2) and the volume pill (B8) must still be seen. The call card is left to the stock BT call window,
-     * which the stock launcher shows over other apps (a second call UI would duplicate it; DEVICE-VERIFY).
+     * banner (G1.2) and the volume pill (B8) must still be seen. Calls are [CallBarWindow]'s, on every screen.
      */
     fun shown(event: OverlayEvent?, homeVisible: Boolean, standby: Boolean): OverlayEvent? = when {
         homeVisible || standby -> null
@@ -188,7 +187,7 @@ internal class OutsideOverlayWindow(private val context: Context, private val gr
     }
 
     /** Lifecycle and saved-state owner for a ComposeView that lives in a window outside any activity. */
-    private class OverlayOwner : SavedStateRegistryOwner {
+    internal class OverlayOwner : SavedStateRegistryOwner {
         private val registry = LifecycleRegistry(this)
         private val controller = SavedStateRegistryController.create(this).also { it.performRestore(null) }
 
