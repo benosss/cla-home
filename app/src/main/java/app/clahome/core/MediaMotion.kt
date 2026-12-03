@@ -4,31 +4,36 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * The song-driven motion formulas (docs/DESIGN.md "Background" and "Music card", docs/REQUIREMENTS.md A3/A4),
+ * The song-driven motion formulas (docs/DESIGN.md "Background" and "Music card", docs/REQUIREMENTS.md A3/A4/A11),
  * in one pure place so the UI and the media area agree and the numbers are unit-tested.
  *
- * - Glow: DESIGN's curve `0.42 + v/700` (capped at 0.6) is rescaled into the owner's A3 cap of 39 % (owner decision
- *   2026-11-21, after a visual comparison), so it still rises with speed: parked 0.273, 126 km/h and up 0.39.
- *   Night (A11) caps it at 0.15.
+ * - Glow (owner decision 2026-11-21, "at rest it is barely visible"): 0.39 parked, rising linearly with speed to
+ *   0.47 at [GLOW_FULL_SPEED_KMH] (126 km/h, where DESIGN's `0.42 + v/700` curve reaches its 0.6 cap) and above.
+ *   Night (A11) is 0.75 × the day value: 0.29 parked, 0.35 at most.
  * - Visualiser energy: `0.45 + 0.55 · min(1, v/100)` multiplies the bar amplitude (D3).
  * - Motion never stops while the screen is on (A4): the phase rate and amplitude only grow with speed.
  */
 object MediaMotion {
-    /** A3: glow opacity never exceeds this (owner decision 2026-11-21). */
-    const val MAX_GLOW = 0.39f
+    /** A3: glow opacity when parked (owner decision 2026-11-21). */
+    const val MIN_GLOW = 0.39f
 
-    /** A11: glow cap at night (low beam on). */
-    const val NIGHT_GLOW = 0.15f
+    /** A3: glow opacity never exceeds this; reached at [GLOW_FULL_SPEED_KMH] (owner decision 2026-11-21). */
+    const val MAX_GLOW = 0.47f
 
-    private const val DESIGN_GLOW_BASE = 0.42f
-    private const val DESIGN_GLOW_MAX = 0.6f
+    /** The speed at which the glow reaches [MAX_GLOW]. */
+    const val GLOW_FULL_SPEED_KMH = 126f
 
-    /** Opacity of blob 1; blob 2 is x0.75 and blob 3 x0.45 of this (DESIGN). Always in 0..[MAX_GLOW]. */
+    /** A11: at night (low beam on) the glow is this fraction of the day value. */
+    const val NIGHT_FACTOR = 0.75f
+
+    /** A11: the highest glow at night (0.75 × [MAX_GLOW] ≈ 0.35). */
+    const val NIGHT_GLOW = MAX_GLOW * NIGHT_FACTOR
+
+    /** Opacity of blob 1; blob 2 is x0.75 and blob 3 x0.45 of this (DESIGN). Always in [MIN_GLOW]·0.75..[MAX_GLOW]. */
     fun glowAlpha(speedKmh: Float, night: Boolean): Float {
-        val v = max(0f, speedKmh)
-        val design = min(DESIGN_GLOW_MAX, DESIGN_GLOW_BASE + v / 700f)
-        val day = MAX_GLOW * design / DESIGN_GLOW_MAX
-        return if (night) min(NIGHT_GLOW, day) else day
+        val t = min(1f, max(0f, speedKmh) / GLOW_FULL_SPEED_KMH)
+        val day = MIN_GLOW + (MAX_GLOW - MIN_GLOW) * t
+        return if (night) day * NIGHT_FACTOR else day
     }
 
     /** Multiplier for the visualiser bar amplitude: 0.45 parked, 1.0 from 100 km/h. */

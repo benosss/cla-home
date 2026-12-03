@@ -8,7 +8,7 @@
 #   - Idempotent: re-running converges on the same state.
 #   - No secrets on screen or on a command line. Only ntfy_topic_check reads a secret (the Send-to-CLA topic in
 #     ~/.config/cla-home/ntfy_topic), and it prints a status word, never the value. The topic reaches the unit
-#     only through adb's stdin (deploy/provision-ntfy.sh).
+#     only through adb's stdin or a mode-600 adb push, never argv (deploy/provision-ntfy.sh).
 
 # shellcheck disable=SC2034  # variables are used by the sourcing scripts
 
@@ -131,8 +131,14 @@ latest_backup() {
 # /system read-write. adbd already runs as root on this unit; remount needs no reboot (SELinux permissive).
 remount_system() {
   [[ $DRY_RUN -eq 1 ]] && { info "[dry-run] adb remount"; return 0; }
-  adb root >/dev/null 2>&1 || true
-  adb wait-for-device
+  # Only ask for root when adbd isn't root already. On this unit `adb root` restarts adbd even when it already runs as
+  # root, which drops a Wi-Fi (TCP) connection for good: `adb wait-for-device` never returns for a TCP device that
+  # isn't re-connected (seen on the car 2026-11-21). So reconnect instead of waiting.
+  if [[ "$(q id -u)" != "0" ]]; then
+    adb root >/dev/null 2>&1 || true
+    sleep 2
+  fi
+  connect_device_retry
   if ! adb remount >/dev/null 2>&1; then
     adb shell mount -o rw,remount /system >/dev/null 2>&1 || adb shell mount -o rw,remount / >/dev/null 2>&1 || true
   fi
@@ -194,3 +200,127 @@ ntfy_topic_check() {
     echo invalid
   fi
 }
+
+# ---------------------------------------------------------------------------------------------------------
+# APK facts (host side). The build tools come from the Android SDK (ANDROID_HOME, default ~/Library/Android/sdk).
+BUILD_TOOLS_VERSION="34.0.0"
+build_tools() { echo "${ANDROID_HOME:-$HOME/Library/Android/sdk}/build-tools/$BUILD_TOOLS_VERSION"; }
+
+# Every signer SHA-1 of an APK (lower case, one per line).
+apk_signers() {
+  "$(build_tools)/apksigner" verify --print-certs "$1" 2>/dev/null | grep -i 'certificate SHA-1 digest' | awk '{print tolower($NF)}' | sort -u
+}
+
+# Dies unless the APK is signed by the platform key only (and the tools to check it exist).
+require_platform_signed() {
+  local apk="$1" signers
+  [[ -x "$(build_tools)/apksigner" ]] || die "apksigner not found in $(build_tools) (needed to verify the platform signature)"
+  signers="$(apk_signers "$apk" || true)"
+  [[ "$signers" == "$EXPECTED_SHA1" ]] || die "APK must be signed only by the platform key $EXPECTED_SHA1 (found: ${signers:-none}): $apk"
+}
+
+# One field of the APK's `aapt2 dump badging` package line: name, versionCode or versionName.
+apk_badging() {
+  "$(build_tools)/aapt2" dump badging "$1" 2>/dev/null | sed -n "/^package:/s/.* $2='\([^']*\)'.*/\1/p" | head -n 1
+}
+
+# The permissions the APK requests (aapt2), one per line.
+apk_permissions() {
+  "$(build_tools)/aapt2" dump permissions "$1" | sed -n "s/^uses-permission: name='\([^']*\)'.*/\1/p" | sort -u
+}
+
+# The permission names of a privapp-permissions XML (its text in $1), one per line.
+privapp_names() { sed -n 's/.*<permission name="\([^"]*\)".*/\1/p' <<<"$1" | sort -u; }
+
+# The permissions this DEVICE marks privileged, one per line (read-only). From `dumpsys package permissions` first:
+# `pm list permissions -f` crashes on this unit's ROM partway through its output (NullPointerException in
+# PackageManagerShellCommand.getResources for a permission whose package has no ApplicationInfo, com.autonavi.amapauto;
+# seen on the car 2026-11-21), so it is only the fallback.
+device_privileged_permissions() {
+  local levels
+  levels="$( { q dumpsys package permissions || true; } | awk '
+    /^  Permission \[/ { name = $2; gsub(/[][]/, "", name); next }
+    /^    .* prot=/ { if (name != "" && $0 ~ /prot=[^ ]*privileged/) print name; name = "" }' | sort -u)"
+  if [[ -z "$levels" ]]; then
+    levels="$( { q pm list permissions -f || true; } | awk '
+      /^\+ permission:/ { name = substr($0, index($0, ":") + 1); next }
+      /protectionLevel:/ { if (name != "" && $0 ~ /privileged/) print name; name = "" }' | sort -u)"
+  fi
+  [[ -z "$levels" ]] || printf '%s\n' "$levels"
+}
+
+# ---------------------------------------------------------------------------------------------------------
+# Installed package facts, parsed from `dumpsys package app.clahome` text (so they are unit-tested on fixtures).
+# Android 9 lists the active package under "Packages:" and, for an updated system app, the /system copy under
+# "Hidden system packages:". Every top-level section header starts in column 0.
+
+# The block of $OUR_PKG under section header $2 ("Packages:" or "Hidden system packages:") of dumpsys text $1.
+pkg_block() {
+  awk -v hdr="$2" -v pkg="Package [$OUR_PKG]" '
+    /^[^ \t]/ { insec = ($0 == hdr); inpkg = 0; next }
+    insec && /^  [^ ]/ { inpkg = (index($0, pkg) == 3) }
+    insec && inpkg { print }' <<<"$1"
+}
+
+# First value of "<field>=" in a package block: versionCode=1025 minSdk=28 -> 1025.
+pkg_field() { sed -n "s/^ *$2=\([^ ]*\).*/\1/p" <<<"$1" | head -n 1; }
+
+# The flags inside "<pkgFlags|privateFlags>=[ A B C ]" of a package block, space separated.
+pkg_flags() { sed -n "s/^ *$2=\[\(.*\)\].*/\1/p" <<<"$1" | head -n 1 | tr -s ' ' | sed 's/^ //; s/ $//'; }
+
+# none | system | system+update | data, from dumpsys text $1.
+pkg_state() {
+  local active flags
+  active="$(pkg_block "$1" "Packages:")"
+  if [[ -z "$active" ]]; then echo none; return 0; fi
+  flags=" $(pkg_flags "$active" pkgFlags) "
+  if [[ "$flags" == *" UPDATED_SYSTEM_APP "* ]]; then
+    echo system+update
+  elif [[ "$flags" == *" SYSTEM "* ]]; then
+    echo system
+  else
+    echo data
+  fi
+}
+
+# Checks an update of the privileged system app took (dumpsys text $1): versionCode $2, the SYSTEM, UPDATED_SYSTEM_APP
+# and PRIVILEGED flags, and every permission in $3 (newline separated) granted=true. Prints one line per problem;
+# returns 1 if there is any.
+pkg_verify_update() {
+  local active vc flags pflags perm bad=0
+  active="$(pkg_block "$1" "Packages:")"
+  vc="$(pkg_field "$active" versionCode)"
+  flags=" $(pkg_flags "$active" pkgFlags) "
+  pflags=" $(pkg_flags "$active" privateFlags) "
+  [[ "$vc" == "$2" ]] || { echo "versionCode is '${vc:-none}', expected $2"; bad=1; }
+  [[ "$flags" == *" SYSTEM "* ]] || { echo "not flagged SYSTEM"; bad=1; }
+  [[ "$flags" == *" UPDATED_SYSTEM_APP "* ]] || { echo "not flagged UPDATED_SYSTEM_APP (not an update of the /system app)"; bad=1; }
+  [[ "$pflags" == *" PRIVILEGED "* ]] || { echo "not flagged PRIVILEGED"; bad=1; }
+  while IFS= read -r perm; do
+    [[ -z "$perm" ]] && continue
+    grep -qE "^ +$perm: granted=true" <<<"$active" || { echo "$perm is not granted"; bad=1; }
+  done <<<"$3"
+  return "$bad"
+}
+
+# The read-only dumpsys text of our package (empty if it isn't installed).
+our_package_dump() { q dumpsys package "$OUR_PKG"; }
+
+# Device paths of the active APK (`pm path`), first one.
+our_active_path() { q pm path "$OUR_PKG" | sed -n 's/^package://p' | head -n 1; }
+
+# AOT-compiles CLA Home fully (docs/MOTION.md, Performance): the first animations after an install or update are not
+# interpreted or JIT-compiled. Undo: `cmd package compile --reset app.clahome` (deploy/rollback.sh runs it).
+aot_compile() {
+  if ! mut "cmd package compile -m speed -f $OUR_PKG"; then
+    warn "AOT compile failed; CLA Home still runs (interpreted/JIT at first). Re-run: adb shell cmd package compile -m speed -f $OUR_PKG"
+  fi
+}
+
+# The resumed activity line of `dumpsys activity activities` (read-only), e.g. "app.clahome/.HomeActivity".
+resumed_activity() {
+  q dumpsys activity activities | sed -n 's/.*mResumedActivity: ActivityRecord{[^ ]* [^ ]* \([^ ]*\) .*/\1/p' | head -n 1
+}
+
+# True if CarCoreService runs (read-only `dumpsys activity services app.clahome`).
+core_service_running() { q dumpsys activity services "$OUR_PKG" | grep -q "$OUR_PKG/.system.CarCoreService"; }

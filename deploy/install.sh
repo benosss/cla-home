@@ -11,22 +11,30 @@
 #   --freeform        also enable freeform windows (Waze panel fallback 2; takes effect after the reboot)
 #   --multidisplay    add the activities_on_secondary_displays feature if this ROM lacks it (needed by the
 #                     embedded Waze panel, strategy 1). Our own XML in /system/etc/permissions; rollback removes it.
-#   --keep-zlink-hidden  don't unhide ZLink (CarPlay). Default: unhide it, so the Apps page can open it.
+#   --unhide-zlink    leave ZLink (CarPlay) unhidden, so it can open by itself whenever the iPhone connects. Default:
+#                     keep it hidden (the stock firmware's state); CLA Home unhides it only when CarPlay is tapped.
 #   --no-reboot       stop before the reboot (permissions, listener and HOME then need a second run)
 #
 # What it does, in order (idempotent: a second run converges and skips what is already in place):
 #   1. Checks: ANDROID_SERIAL set, the APK is signed with the AOSP test platform key (SHA-1 27196e38…), the device
 #      is the rooted Android 9 unit, and every permission the APK requests that the DEVICE marks privileged is in
 #      the privapp whitelist (a missing entry makes an enforcing system_server crash at every boot, and adb here
-#      runs over Wi-Fi, which lives in system_server). Over Wi-Fi adb it asks you to confirm a non-Wi-Fi recovery path.
+#      runs over Wi-Fi, which lives in system_server). Stops if the unit holds a /data update of CLA Home (from
+#      deploy/update.sh) whose versionCode is >= this APK's: Android would keep that update over the new /system copy
+#      (use deploy/update.sh, or deploy/update.sh --revert). Over Wi-Fi adb it asks you to confirm a non-Wi-Fi
+#      recovery path.
 #   2. Backs up to deploy/backups/<time>-install/: HOME, package states (disabled, ZLink hidden), every setting
 #      it changes, the notification listeners, any previous CLA Home files, the stock launcher APK hash.
 #   3. Pushes the APK to /system/priv-app/ClaHome/ and the privapp-permissions XML to /system/etc/permissions/, and
 #      verifies both on the device (SHA-1) before anything else changes or the unit reboots.
-#   4. Unhides ZLink; optionally enables freeform / multi-display.
-#   5. Reboots so the package manager scans the new privileged app.
+#   4. Keeps ZLink (CarPlay) hidden (pm hide, as the stock firmware ships it; --unhide-zlink to unhide it instead):
+#      CLA Home's CarPlay tile unhides it on a tap and hides it again at standby and boot (REQUIREMENTS B12).
+#      Optionally enables freeform / multi-display.
+#   5. Reboots so the package manager scans the new privileged app, then AOT-compiles it
+#      (cmd package compile -m speed -f app.clahome; skipped when it is already compiled with speed), so the first
+#      animations aren't interpreted (docs/MOTION.md). Undo: cmd package compile --reset (rollback.sh runs it).
 #   6. Provisions the "Send to CLA" ntfy topic with deploy/provision-ntfy.sh: from ~/.config/cla-home/ntfy_topic into
-#      CLA Home's device-protected storage, through adb's stdin, never printed (REQUIREMENTS C6; the topic is not in
+#      CLA Home's device-protected storage, through adb's stdin or a mode-600 adb push, never on argv or printed (REQUIREMENTS C6; the topic is not in
 #      the APK). No topic file: skipped with a warning (Send to CLA stays off). A malformed one stops the install at
 #      step 1, before anything changes.
 #   7. Grants the runtime permissions, notification access (next-turn chip), clears CLA Home's crash-loop safe mode
@@ -43,10 +51,10 @@ PRIVAPP_XML="$DEPLOY_DIR/privapp-permissions-clahome.xml"
 MULTIDISPLAY_XML="$DEPLOY_DIR/clahome-multidisplay.xml"
 FREEFORM=0
 MULTIDISPLAY=0
-UNHIDE_ZLINK=1
+UNHIDE_ZLINK=0
 REBOOT=1
 
-usage() { sed -n '2,36p' "$0"; exit "${1:-0}"; }
+usage() { sed -n '2,44p' "$0"; exit "${1:-0}"; }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -55,12 +63,15 @@ while [[ $# -gt 0 ]]; do
     --yes) ASSUME_YES=1; shift ;;
     --freeform) FREEFORM=1; shift ;;
     --multidisplay) MULTIDISPLAY=1; shift ;;
-    --keep-zlink-hidden) UNHIDE_ZLINK=0; shift ;;
+    --unhide-zlink) UNHIDE_ZLINK=1; shift ;;
     --no-reboot) REBOOT=0; shift ;;
     -h|--help) usage 0 ;;
     *) echo "Unknown option: $1" >&2; usage 2 ;;
   esac
 done
+
+# ZLink's (CarPlay) `pm hide` state for user 0: true, false, or empty when unknown.
+zlink_hidden_state() { q dumpsys package "$ZLINK_PKG" | grep -m1 -o 'hidden=[a-z]*' | cut -d= -f2 || true; }
 
 RUNTIME_PERMISSIONS=(RECORD_AUDIO READ_PHONE_STATE ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION)
 
@@ -85,6 +96,9 @@ info "Signer OK (platform key)"
 [[ -x "$BUILD_TOOLS/aapt2" ]] || die "aapt2 not found in $BUILD_TOOLS (needed to check the privapp whitelist against the APK)"
 requested="$("$BUILD_TOOLS/aapt2" dump permissions "$APK" | sed -n "s/^uses-permission: name='\([^']*\)'.*/\1/p" | sort -u)"
 [[ -n "$requested" ]] || die "aapt2 found no permissions in $APK (unexpected; refusing to guess)"
+APK_VC="$(apk_badging "$APK" versionCode)"
+[[ "$APK_VC" =~ ^[0-9]+$ ]] || die "Could not read the APK's versionCode (aapt2 dump badging $APK)"
+info "APK versionCode $APK_VC ($(apk_badging "$APK" versionName))"
 whitelisted="$(sed -n 's/.*<permission name="\([^"]*\)".*/\1/p' "$PRIVAPP_XML" | sort -u)"
 # The harmless direction: a stale entry grants nothing.
 while IFS= read -r perm; do
@@ -101,10 +115,10 @@ check_device
 # this ROM marks privileged must be whitelisted, whatever ro.control_privapp_permissions says today.
 step "Privileged permissions (boot-loop guard)"
 info "ro.control_privapp_permissions=$(q getprop ro.control_privapp_permissions | sed 's/^$/<unset>/')"
-device_privileged="$(q pm list permissions -f | awk '
-  /^\+ permission:/ { name = substr($0, index($0, ":") + 1); next }
-  /protectionLevel:/ { if (name != "" && $0 ~ /privileged/) print name; name = "" }' | sort -u)"
-[[ -n "$device_privileged" ]] || die "Could not read protection levels from the device (pm list permissions -f); refusing to install blind"
+# From `dumpsys package permissions`, falling back to `pm list permissions -f` (common.sh: the latter crashes on this
+# unit's ROM).
+device_privileged="$(device_privileged_permissions)"
+[[ -n "$device_privileged" ]] || die "Could not read protection levels from the device (dumpsys package permissions, pm list permissions -f); refusing to install blind"
 missing_privileged=""
 while IFS= read -r perm; do
   [[ -z "$perm" ]] && continue
@@ -115,6 +129,24 @@ done <<<"$requested"
 [[ -z "$missing_privileged" ]] ||
   die "The APK requests privileged permission(s) not in $PRIVAPP_XML: ${missing_privileged}(an enforcing ROM would boot-loop). Whitelist them and rebuild."
 info "Every privileged permission the APK requests is whitelisted"
+
+# A /data update (deploy/update.sh) wins over the /system copy unless the /system copy has the higher versionCode.
+step "Installed CLA Home (stale-update guard)"
+INSTALLED_DUMP="$(our_package_dump || true)"
+INSTALLED_STATE="$(pkg_state "$INSTALLED_DUMP")"
+INSTALLED_VC="$(pkg_field "$(pkg_block "$INSTALLED_DUMP" "Packages:")" versionCode)"
+case "$INSTALLED_STATE" in
+  none) info "CLA Home is not installed yet" ;;
+  system) info "CLA Home on /system, versionCode ${INSTALLED_VC:-?}" ;;
+  *)
+    if [[ "$INSTALLED_VC" =~ ^[0-9]+$ ]] && ((INSTALLED_VC >= APK_VC)); then
+      warn "The unit holds a /data update of CLA Home (versionCode $INSTALLED_VC) that is >= this APK ($APK_VC)."
+      warn "Android keeps that update over a /system copy that isn't newer, so this install would leave the old build running."
+      die "Stopped before changing anything. Install this build with: ANDROID_SERIAL=$ANDROID_SERIAL deploy/update.sh --apk $APK (or go back first with deploy/update.sh --revert)."
+    fi
+    info "A /data update (versionCode ${INSTALLED_VC:-?}) older than this APK: Android drops it at the reboot and runs the new /system copy"
+    ;;
+esac
 
 if [[ "$ANDROID_SERIAL" == *:* && $DRY_RUN -eq 0 ]]; then
   warn "adb runs over Wi-Fi. If system_server ever fails to boot, Wi-Fi (and this adb) go with it."
@@ -136,7 +168,8 @@ backup_put "$BACKUP" freeform "$(q settings get global enable_freeform_support)"
 backup_put "$BACKUP" screen_off_timeout "$(q settings get system screen_off_timeout)"
 backup_put "$BACKUP" stay_on_while_plugged_in "$(q settings get global stay_on_while_plugged_in)"
 backup_put "$BACKUP" notification_listeners "$(q settings get secure enabled_notification_listeners)"
-backup_put "$BACKUP" zlink_hidden "$(q dumpsys package "$ZLINK_PKG" | grep -m1 -o 'hidden=[a-z]*' | cut -d= -f2)"
+ZLINK_HIDDEN_BEFORE="$(zlink_hidden_state)"
+backup_put "$BACKUP" zlink_hidden "$ZLINK_HIDDEN_BEFORE"
 backup_put "$BACKUP" multidisplay_feature "$(q pm list features | grep -c 'android.software.activities_on_secondary_displays' || true)"
 backup_put "$BACKUP" stock_launcher_apk_sha1 "$(q "sha1sum /system/app/BenzLauncher/*.apk" | awk '{print $1}' | head -n 1)"
 if [[ $DRY_RUN -eq 0 ]]; then
@@ -194,12 +227,17 @@ fi
 
 # ---------------------------------------------------------------------------------------------------------
 step "4/8 ZLink and window settings"
-if [[ $UNHIDE_ZLINK -eq 1 ]]; then
-  if q pm list packages -u | grep -qx "package:$ZLINK_PKG"; then
-    mut "pm unhide $ZLINK_PKG"
-  else
-    warn "$ZLINK_PKG is not installed; CarPlay stays unavailable"
-  fi
+if ! q pm list packages -u | grep -qx "package:$ZLINK_PKG"; then
+  warn "$ZLINK_PKG is not installed; CarPlay stays unavailable"
+elif [[ $UNHIDE_ZLINK -eq 1 ]]; then
+  warn "--unhide-zlink: ZLink stays visible and may open CarPlay by itself whenever the iPhone connects"
+  mut "pm unhide $ZLINK_PKG"
+elif [[ "$ZLINK_HIDDEN_BEFORE" == "true" ]]; then
+  info "ZLink (CarPlay) already hidden; CLA Home unhides it when CarPlay is tapped"
+else
+  # Reversible: deploy/rollback.sh restores the state recorded in the backup (zlink_hidden).
+  mut "pm hide $ZLINK_PKG"
+  info "ZLink (CarPlay) hidden; CLA Home unhides it when CarPlay is tapped"
 fi
 if [[ $FREEFORM -eq 1 && "$(q settings get global enable_freeform_support)" != "1" ]]; then
   mut "settings put global enable_freeform_support 1"
@@ -227,6 +265,13 @@ fi
 if [[ $DRY_RUN -eq 0 ]]; then
   q pm path "$OUR_PKG" | grep -q "$PRIVAPP_DIR" || die "$OUR_PKG is not installed from $PRIVAPP_DIR after the reboot (check logcat for PackageManager)"
   q dumpsys package "$OUR_PKG" | grep -q 'PRIVILEGED' || warn "$OUR_PKG is not flagged PRIVILEGED; privileged permissions will be missing"
+fi
+# AOT compile once the package is scanned (a new APK, or one not compiled with speed yet).
+if [[ $need_reboot -eq 1 ]] || ! q dumpsys package "$OUR_PKG" | grep -qF 'status=speed]'; then
+  info "AOT compile: cmd package compile -m speed -f $OUR_PKG (takes up to a minute)"
+  aot_compile
+else
+  info "Already AOT-compiled (speed)"
 fi
 
 # ---------------------------------------------------------------------------------------------------------
@@ -273,6 +318,9 @@ step "8/8 Verify"
 if [[ $DRY_RUN -eq 0 ]]; then
   [[ "$(current_home)" == "$OUR_HOME" ]] || die "HOME is '$(current_home)', expected $OUR_HOME"
   q settings get secure enabled_notification_listeners | grep -q "$OUR_PKG" || warn "Notification listener not enabled (next-turn chip off)"
+  if [[ $UNHIDE_ZLINK -eq 0 ]] && ! q dumpsys package "$OUR_PKG" | grep -q 'android.permission.MANAGE_USERS: granted=true'; then
+    warn "MANAGE_USERS not granted: the CarPlay tile can't unhide ZLink. Check the privapp whitelist, or re-run with --unhide-zlink."
+  fi
   [[ "$(q "sha1sum /system/app/BenzLauncher/*.apk" | awk '{print $1}' | head -n 1)" == "$(backup_get "$BACKUP" stock_launcher_apk_sha1)" ]] ||
     warn "The stock launcher APK hash changed (this script never touches it; investigate)"
 fi

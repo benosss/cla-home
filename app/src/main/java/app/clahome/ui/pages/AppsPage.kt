@@ -2,6 +2,7 @@ package app.clahome.ui.pages
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
@@ -60,6 +62,8 @@ internal class AppTile(
     val image: ImageBitmap? = null,
     /** On the Waze tile while navigating: the next turn (C3). */
     val nextTurn: NextTurn? = null,
+    /** A short live status under the label while the tile is available, e.g. "Starting CarPlay…". */
+    val status: String? = null,
     val onClick: () -> Unit,
 )
 
@@ -75,10 +79,10 @@ internal fun appTileHeight(count: Int): Int {
 }
 
 /**
- * The 6-row cap while moving (A12) applies to the list in the middle: the pinned tiles and the last tile (our
- * Settings, with Screen off) always stay, however many other apps are installed.
+ * The 6-row cap while moving (A12) applies to the list in the middle: the pinned tiles (with Radio) and the last tile
+ * (our Settings, with Screen off) always stay, however many other apps are installed.
  */
-internal fun cappedWhileMoving(all: List<AppTile>, max: Int = AppCatalog.MAX_TILES, pinned: Int = AppCatalog.PINNED.size): List<AppTile> {
+internal fun cappedWhileMoving(all: List<AppTile>, max: Int = AppCatalog.MAX_TILES, pinned: Int = AppCatalog.PINNED_TILES): List<AppTile> {
     if (all.size <= max) return all
     val head = all.take(pinned)
     val last = all.last()
@@ -86,13 +90,25 @@ internal fun cappedWhileMoving(all: List<AppTile>, max: Int = AppCatalog.MAX_TIL
     return head + middle + last
 }
 
+/**
+ * Stable, unique grid keys: the label, with a suffix for a repeat (an owner app may share a label with another app or
+ * with a fixed tile, and a lazy grid refuses duplicate keys).
+ */
+internal fun tileKeys(tiles: List<AppTile>): List<String> {
+    val seen = HashMap<String, Int>()
+    return tiles.map { t ->
+        val n = seen.merge(t.label, 1, Int::plus)!!
+        if (n == 1) t.label else "${t.label}#$n"
+    }
+}
+
 /** A tile opens only if its app is there and, while moving, only if it isn't a full-screen app. */
 internal fun AppTile.enabled(moving: Boolean) = available && !(moving && fullScreen)
 
 /**
- * The Apps grid (DESIGN "Apps page"). While moving, tiles that open full-screen app UIs show a lock and don't
- * open (Waze full screen and CarPlay are allowed: both are driving interfaces), and the grid is capped at
- * 6 rows (A12).
+ * The Apps grid (DESIGN "Apps page"; which apps, in which order: AppCatalog). While moving, tiles that open
+ * full-screen app UIs show a lock and don't open (Waze full screen and CarPlay are allowed: both are driving
+ * interfaces; so is Radio, the car's own screen), and the grid is capped at 6 rows (A12).
  */
 @Composable
 internal fun AppsPage(all: List<AppTile>, moving: Boolean) {
@@ -127,7 +143,8 @@ internal fun AppsPage(all: List<AppTile>, moving: Boolean) {
             horizontalArrangement = Arrangement.spacedBy(Tokens.GAP.px),
             verticalArrangement = Arrangement.spacedBy(Tokens.GAP.px),
         ) {
-            itemsIndexed(tiles, key = { _, t -> t.label }) { i, t ->
+            val keys = tileKeys(tiles)
+            itemsIndexed(tiles, key = { i, _ -> keys[i] }) { i, t ->
                 Tile(t, t.enabled(moving), locked = moving && t.fullScreen && t.available, focused = focus.isFocused(i), Modifier.fillMaxWidth().height(tileH.px))
             }
         }
@@ -145,7 +162,7 @@ private fun Tile(t: AppTile, enabled: Boolean, locked: Boolean, focused: Boolean
                 when {
                     turn != null -> Icon(maneuverIcon(turn.maneuver), 88, ink.silver)
                     t.icon != null -> Icon(t.icon, 96, ink.silver.copy(alpha = alpha))
-                    t.image != null -> Image(t.image, null, Modifier.size(96.px), alpha = alpha)
+                    t.image != null -> AppIconPlate(t.image, alpha)
                     else -> Icon(Icons.Apps, 96, ink.silver.copy(alpha = alpha))
                 }
                 Spacer(Modifier.height(16.px))
@@ -171,7 +188,7 @@ private fun Tile(t: AppTile, enabled: Boolean, locked: Boolean, focused: Boolean
                     val hint = when {
                         !t.available -> t.hint
                         locked -> "When parked"
-                        else -> null
+                        else -> t.status
                     }
                     if (hint != null) {
                         Spacer(Modifier.height(6.px))
@@ -185,5 +202,23 @@ private fun Tile(t: AppTile, enabled: Boolean, locked: Boolean, focused: Boolean
                 }
             }
         }
+    }
+}
+
+/** Plate behind an owner-installed app's own icon: the same size, shape and surface for every app (AppCatalog.iconBitmap). */
+internal const val APP_PLATE_PX = 96
+private const val APP_PLATE_RADIUS = Radius.CONTROL
+
+@Composable
+private fun AppIconPlate(image: ImageBitmap, alpha: Float) {
+    val shape = RoundedCornerShape(APP_PLATE_RADIUS.px)
+    Box(
+        Modifier
+            .size(APP_PLATE_PX.px)
+            .clip(shape)
+            .background(Tokens.Button, shape)
+            .border(1.px, Tokens.CardBorder, shape),
+    ) {
+        Image(image, null, Modifier.fillMaxSize(), alpha = alpha)
     }
 }

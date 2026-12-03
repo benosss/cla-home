@@ -33,6 +33,32 @@ val spotifyClientId: String = providers
 // the APK. deploy/provision-ntfy.sh (run by deploy/install.sh) writes it into the app's device-protected storage on
 // the unit, and the relay reads it at runtime (system/sendtocar/NtfyTopicStore.kt).
 
+// Monotonic version (docs/CAR-TEST.md "Fast iteration"): versionCode = 1000 + the number of commits on HEAD.
+// deploy/update.sh installs new builds as an update of the /system app (kept in /data/app). Android keeps a /data
+// update over the /system copy unless the /system copy has the higher versionCode, so every later build, wherever it
+// is installed, must carry a higher code than every earlier one. providers.exec is configuration-cache safe (Gradle
+// re-runs the command to check a cached configuration). No git (a source tarball): versionCode 1000, with a warning;
+// the build never fails over this.
+val gitCommitCount: Int? = runCatching {
+    providers.exec {
+        commandLine("git", "rev-list", "--count", "HEAD")
+        workingDir(rootDir)
+        isIgnoreExitValue = true
+    }.standardOutput.asText.get().trim().toIntOrNull()
+}.getOrNull()
+val gitShortSha: String? = runCatching {
+    providers.exec {
+        commandLine("git", "rev-parse", "--short=8", "HEAD")
+        workingDir(rootDir)
+        isIgnoreExitValue = true
+    }.standardOutput.asText.get().trim().takeIf { it.matches(Regex("[0-9a-f]{4,40}")) }
+}.getOrNull()
+val claHomeVersionCode: Int = 1000 + (gitCommitCount ?: 0)
+val claHomeVersionName: String = "0.1.${gitCommitCount ?: 0}-${gitShortSha ?: "nogit"}"
+if (gitCommitCount == null) {
+    logger.warn("CLA Home: git unavailable, versionCode falls back to 1000. deploy/update.sh and install.sh compare versionCodes: build from a git checkout before deploying.")
+}
+
 android {
     namespace = "app.clahome"
     compileSdk = 34
@@ -42,8 +68,8 @@ android {
         applicationId = "app.clahome"
         minSdk = 28
         targetSdk = 28
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = claHomeVersionCode
+        versionName = claHomeVersionName
         buildConfigField("String", "SPOTIFY_CLIENT_ID", "\"$spotifyClientId\"")
         // MT6771 head unit: ARM only (the only native code is a tiny androidx.graphics helper).
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }

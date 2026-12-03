@@ -21,10 +21,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -37,11 +40,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import app.clahome.core.CarAudioSource
 import app.clahome.core.CarState
 import app.clahome.core.ConnectionKind
 import app.clahome.core.ConnectivityState
 import app.clahome.core.MediaColors
 import app.clahome.core.MediaState
+import app.clahome.core.MediaTargets
 import app.clahome.core.Packages
 import app.clahome.core.WeatherCondition
 import app.clahome.core.WeatherState
@@ -57,22 +62,32 @@ import app.clahome.ui.components.Figures
 import app.clahome.ui.components.IconTile
 import app.clahome.ui.components.MetalCircle
 import app.clahome.ui.components.ProgressBar
+<<<<<<< HEAD
 import app.clahome.ui.components.SignalBars
 import app.clahome.ui.components.StatusPill
+=======
+>>>>>>> main
 import app.clahome.ui.components.VisualizerBars
 import app.clahome.ui.components.visualizerEnergy
 import app.clahome.ui.components.tap
 import app.clahome.ui.is24Hour
 import app.clahome.ui.theme.Icon
 import app.clahome.ui.theme.Icons
+import app.clahome.ui.theme.LocalAnimate
 import app.clahome.ui.theme.LocalInk
 import app.clahome.ui.theme.Radius
 import app.clahome.ui.theme.Tokens
 import app.clahome.ui.theme.bodyStyle
 import app.clahome.ui.theme.clockStyle
 import app.clahome.ui.theme.px
+<<<<<<< HEAD
 import app.clahome.ui.theme.secondaryStyle
 import app.clahome.ui.theme.titleStyle
+=======
+import app.clahome.ui.theme.sub
+import app.clahome.ui.theme.text
+import kotlinx.coroutines.delay
+>>>>>>> main
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -138,6 +153,7 @@ private const val INFO_INSET = 32
 @Composable
 private fun TimeAndWeather(m: HomeModel, modifier: Modifier) {
     val ink = LocalInk.current
+<<<<<<< HEAD
     // Two groups: the status line, clock and date at the top (the status line level with the music card's source
     // line), the weather at the bottom of the half, one gap above the car card.
     Column(modifier.padding(start = INFO_INSET.px, end = INFO_INSET.px, top = INFO_INSET.px, bottom = Tokens.GAP.px)) {
@@ -179,6 +195,33 @@ private fun StatusItems(c: ConnectivityState) {
             Icon(Icons.Smartphone, 24, Tokens.Sub)
             Spacer(Modifier.width(8.px))
             BasicText(phone, style = secondaryStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+=======
+    ClaCard(modifier, paddingTop = 26) {
+        Column(Modifier.fillMaxSize()) {
+            // Connection and phone; a tap opens the quick controls (Wi-Fi, mobile data, phone Bluetooth).
+            app.clahome.ui.components.QuickControlsStatusLine(m.connectivity)
+            Spacer(Modifier.height(10.px))
+            BasicText(Format.time(m.wallMs, is24Hour()), style = text(88, FontWeight.SemiBold, letterSpacing = -3f))
+            Spacer(Modifier.height(4.px))
+            BasicText(Format.date(m.wallMs), style = sub(24))
+            Spacer(Modifier.height(20.px))
+            Divider()
+            Spacer(Modifier.height(18.px))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(weatherIcon(m.weather), 46, ink.silver)
+                Spacer(Modifier.width(16.px))
+                // The car's own outside temperature wins over the forecast.
+                val temp = m.car.outsideTempC ?: m.weather?.tempC
+                BasicText(Format.temp(temp) ?: "—", style = text(46, FontWeight.SemiBold))
+                Spacer(Modifier.width(16.px))
+                BasicText(
+                    m.weather?.label ?: if (temp != null) "Outside" else "No weather",
+                    style = text(24),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+>>>>>>> main
         }
     }
 }
@@ -219,6 +262,7 @@ private fun CarCard(car: CarState, status: CarStatus, modifier: Modifier) {
                 Spacer(Modifier.weight(1f))
                 StatusPill(status.text, attentionColor(status.attention))
             }
+<<<<<<< HEAD
             // The body sits centred in the room under the header. Stale values (E6) stay readable but dimmed; the
             // pill says "No signal".
             Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.CenterStart) {
@@ -240,6 +284,33 @@ private fun CarCard(car: CarState, status: CarStatus, modifier: Modifier) {
                             if (car.tpmsSupported) Stat("Tyres", if (lowTyre(car)) "Low" else "OK", null)
                             else Stat("Trip time", Format.hoursMinutes(car.tripTimeMin), null)
                         }
+=======
+            Spacer(Modifier.height(24.px))
+            // Stale values (E6) stay readable but dimmed; the pill says "No signal".
+            Row(Modifier.then(if (car.stale) Modifier.alpha(STALE_ALPHA) else Modifier), verticalAlignment = Alignment.CenterVertically) {
+                CarOutline(car.doors, 62.px, 142.px)
+                Spacer(Modifier.width(24.px))
+                Column(verticalArrangement = Arrangement.spacedBy(20.px)) {
+                    Row {
+                        // The odometer, since this car never reports range; a nonzero range takes the slot back (B6).
+                        val distance = app.clahome.ui.pages.distanceStat(car)
+                        Stat(distance.label, distance.value, distance.unit, Modifier.width(STAT_COL_W.px))
+                        // This car's CAN box has no fuel field (B6, docs/car-data.md): the slot shows the average
+                        // speed instead, unless a CAN box ever reports consumption.
+                        val fuel = car.fuelL100
+                        if (fuel != null) Stat("Fuel", String.format(java.util.Locale.UK, "%.1f", fuel), "L/100")
+                        else app.clahome.ui.pages.avgSpeedStat(car).let {
+                            // A value, or the short reason there is none yet (never a bare "—").
+                            if (it.unit.isEmpty() && it.value != null) app.clahome.ui.pages.StatReason(it.label, it.value)
+                            else Stat(it.label, it.value, it.unit)
+                        }
+                    }
+                    Row {
+                        // The driver's side (right, RHD) set point, or "Off" (B7).
+                        Stat("Climate", car.climate?.let { if (it.on) Format.temp(it.rightC) else "Off" }, null, Modifier.width(STAT_COL_W.px))
+                        if (car.tpmsSupported) Stat("Tyres", if (lowTyre(car)) "Low" else "OK", null)
+                        else Stat("Trip time", Format.hoursMinutes(car.tripTimeMin), null)
+>>>>>>> main
                     }
                 }
             }
@@ -325,6 +396,8 @@ private fun MusicCard(m: HomeModel, a: HomeActions, modifier: Modifier) {
 @Composable
 private fun NowPlaying(m: HomeModel, media: MediaState, a: HomeActions, c1: State<Color>, c2: State<Color>) {
     val ink = LocalInk.current
+    // The unit is only heard while the car is on AUX: say so, with the way to the car's own audio screen.
+    val audioHint = carAudioHint(m.car, media)
     Column(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             // Recomposes only when the notice flips, not on every tick.
@@ -334,6 +407,7 @@ private fun NowPlaying(m: HomeModel, media: MediaState, a: HomeActions, c1: Stat
             BasicText(if (handoff) "Continued from iPhone" else media.appLabel, style = secondaryStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.height(18.px))
+<<<<<<< HEAD
         val artShape = RoundedCornerShape(Radius.CONTROL.px)
         Box(
             Modifier
@@ -363,9 +437,17 @@ private fun NowPlaying(m: HomeModel, media: MediaState, a: HomeActions, c1: Stat
                 Icon(Icons.Music, 64, ink.silver.copy(alpha = 0.35f))
             }
         }
+=======
+        Artwork(m, media, a, c1, height = if (audioHint != null) ART_H_WITH_HINT else ART_H)
+>>>>>>> main
         Spacer(Modifier.height(18.px))
-        val energy = remember { derivedStateOf { visualizerEnergy(m.speedKmh.value) } }
-        VisualizerBars(m.levels, bars = 40, barWidth = 8, maxHeight = 44, energy = energy, c1 = c1, c2 = c2)
+        if (audioHint != null) {
+            // In place of the visualiser: what it would show isn't reaching the speakers anyway.
+            CarAudioHint(audioHint) { a.openApp(MediaTargets.CAR_AUDIO) }
+        } else {
+            val energy = remember { derivedStateOf { visualizerEnergy(m.speedKmh.value) } }
+            VisualizerBars(m.levels, bars = 40, barWidth = 8, maxHeight = 44, energy = energy, c1 = c1, c2 = c2)
+        }
         Spacer(Modifier.height(20.px))
         BasicText(media.title, style = titleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.height(8.px))
@@ -384,6 +466,140 @@ private fun NowPlaying(m: HomeModel, media: MediaState, a: HomeActions, c1: Stat
         }
     }
 }
+
+/** Artwork heights on the music card: normal, and with the car-audio hint below it. */
+private const val ART_H = 200
+private const val ART_H_WITH_HINT = 136
+
+/** How long the "Opens when you're parked" hint stays on the artwork after a tap while moving. */
+internal const val ART_LOCKED_HINT_MS = 2_500L
+
+/**
+ * The album art. A tap opens the song in its app ([artworkTarget]); while moving, full app screens are locked (A12),
+ * so the tap shows the lock hint on the art instead ([artworkLocked]).
+ */
+@Composable
+private fun Artwork(m: HomeModel, media: MediaState, a: HomeActions, c1: State<Color>, height: Int) {
+    val ink = LocalInk.current
+    val artShape = RoundedCornerShape(20.px)
+    val locked = artworkLocked(media.appPackage, m.moving)
+    var lockedTapped by remember { mutableStateOf(false) }
+    val animate = LocalAnimate.current
+    LaunchedEffect(lockedTapped, animate) {
+        // Screenshot tests (no animation) keep the hint up so it can be captured.
+        if (lockedTapped && animate) {
+            delay(ART_LOCKED_HINT_MS)
+            lockedTapped = false
+        }
+    }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(height.px)
+            // Soft shadow in c1; the colour is read in the layer block so the crossfade doesn't recompose.
+            .graphicsLayer {
+                shadowElevation = 28f
+                shape = artShape
+                clip = true
+                ambientShadowColor = c1.value
+                spotShadowColor = c1.value
+            }
+            .background(Color(0xFF1A1A1F))
+            .semantics { contentDescription = "Open ${media.appLabel}" }
+            .tap { if (locked) lockedTapped = true else a.openApp(artworkTarget(media.appPackage)) },
+        contentAlignment = Alignment.Center,
+    ) {
+        val art = media.art
+        if (art != null) {
+            Image(
+                bitmap = art,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alpha = if (m.night) 0.7f else 1f,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Icon(Icons.Music, 64, ink.silver.copy(alpha = 0.35f))
+        }
+        if (locked && lockedTapped) {
+            Box(Modifier.fillMaxSize().background(Color(0xB30A0A0C)), contentAlignment = Alignment.Center) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Lock, 28, ink.silver)
+                    Spacer(Modifier.width(12.px))
+                    BasicText(ARTWORK_LOCKED_HINT, style = text(24, FontWeight.SemiBold))
+                }
+            }
+        }
+    }
+}
+
+/** The lock hint on the artwork while moving (the same words as the empty card's app buttons). */
+internal const val ARTWORK_LOCKED_HINT = "Opens when you're parked"
+
+/** "The car is on Radio…" with the button to the car's own audio screen, where the owner picks AUX. */
+@Composable
+private fun CarAudioHint(message: String, onOpen: () -> Unit) {
+    val ink = LocalInk.current
+    val shape = RoundedCornerShape(20.px)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(Color(0x0FFFFFFF), shape)
+            .border(1.px, Tokens.Warning.copy(alpha = 0.45f), shape)
+            .padding(horizontal = 18.px, vertical = 14.px),
+    ) {
+        Row(verticalAlignment = Alignment.Top) {
+            Icon(Icons.VolumeMute, 28, Tokens.Warning)
+            Spacer(Modifier.width(12.px))
+            BasicText(message, style = text(22, FontWeight.SemiBold), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        Spacer(Modifier.height(12.px))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(80.px)
+                .background(Tokens.Button, RoundedCornerShape(24.px))
+                .tap(onClick = onOpen),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Radio, 28, ink.silver)
+            Spacer(Modifier.width(12.px))
+            BasicText(CAR_AUDIO_BUTTON, style = text(24, FontWeight.SemiBold))
+        }
+    }
+}
+
+internal const val CAR_AUDIO_BUTTON = "Open the car's radio"
+
+/**
+ * The music card's car-audio hint, or null. The unit's sound only reaches the speakers while the car's own audio
+ * system is on AUX, so while something plays on the unit and the car reports another source, the card says which one.
+ * No hint while paused, on AUX, for a source we can't name (unknown code, or a code that names a screen rather than a
+ * source), or while the car data is stale (the source may have changed since).
+ */
+internal fun carAudioHint(car: CarState, media: MediaState?): String? {
+    if (media == null || !media.isPlaying || car.stale) return null
+    val source = car.audioSource ?: return null
+    return when {
+        source == CarAudioSource.AUX -> null
+        source == CarAudioSource.POWER_OFF -> "The car's audio is off. Switch it to AUX to hear this."
+        else -> source.label?.let { "The car is on $it. Switch it to AUX to hear this." }
+    }
+}
+
+/**
+ * What a tap on the artwork opens: the app playing (at the current song, see `MediaRepository.openApp`), or for the
+ * phone's Bluetooth audio the stock BT music screen.
+ */
+internal fun artworkTarget(pkg: String): String = if (isBluetoothSource(pkg)) Packages.BT_AUDIO else pkg
+
+/**
+ * The artwork tap is locked while moving (A12: full app screens only when parked), except for the stock BT music
+ * screen (a car driving UI, like the Media page's Bluetooth source) and CarPlay (owner decision).
+ */
+internal fun artworkLocked(pkg: String, moving: Boolean): Boolean =
+    moving && !isBluetoothSource(pkg) && pkg != Packages.ZLINK
 
 @Composable
 private fun EmptyMusic(a: HomeActions, moving: Boolean) {
@@ -437,3 +653,6 @@ internal fun isBluetoothSource(pkg: String?): Boolean =
         pkg == Packages.BT_AUDIO || pkg == Packages.STOCK_LAUNCHER || pkg == "com.android.bluetooth" ||
             pkg.contains("bluetooth", ignoreCase = true)
         )
+
+/** The car card's first stat column: fits "70,129 km" (the odometer) with a clear gap before the second column. */
+private const val STAT_COL_W = 146

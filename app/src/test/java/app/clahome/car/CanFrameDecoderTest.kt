@@ -121,6 +121,27 @@ class CanFrameDecoderTest {
     }
 
     @Test
+    fun realClimateFramesFromTheCarWithTheEngineRunning() {
+        // 2026-11-21, engine running: the owner switched the climate on (stock UI: AUTO, 20/20), then off ("Air OFF").
+        val on = (CanFrameDecoder.decode("2e030790400a0a00000011") as CanUpdate.Air).climate
+        assertTrue(on.on) // b3 = 0x90: bit7 on
+        assertTrue(on.auto) // bit4 auto
+        assertFalse(on.ac) // bit6 A/C compressor not reported on
+        assertFalse(on.defrost)
+        assertTrue(on.recirc) // bit5 = 0: stock iInnerLoop
+        assertEquals(20.0f, on.leftC, 0.01f) // b5 = 0x0a: 15 + 10/2
+        assertEquals(20.0f, on.rightC, 0.01f)
+        assertEquals(0, on.fan) // b4 = 0x40: face vents (not modelled), level 0
+
+        val off = (CanFrameDecoder.decode("2e030710400a0a00000091") as CanUpdate.Air).climate
+        assertFalse(off.on) // b3 = 0x10: bit7 clear = "Air OFF"
+        assertTrue(off.auto)
+        assertEquals(20.0f, off.leftC, 0.01f)
+        assertEquals(20.0f, off.rightC, 0.01f)
+        assertEquals(on.copy(on = false), off)
+    }
+
+    @Test
     fun climateRadarViewAndVersion() {
         val air = (CanFrameDecoder.decode("2e030710000a0a000000d1") as CanUpdate.Air).climate
         assertEquals(20.0f, air.leftC, 0.01f)

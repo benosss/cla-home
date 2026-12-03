@@ -23,6 +23,8 @@ import app.clahome.core.AppServices
 import app.clahome.core.CallLogEntry
 import app.clahome.core.CallSource
 import app.clahome.core.CallState
+import app.clahome.core.CarPlay
+import app.clahome.core.CarPlayState
 import app.clahome.core.CarDataSource
 import app.clahome.core.CarState
 import app.clahome.core.Clock
@@ -41,6 +43,7 @@ import app.clahome.core.InputRouter
 import app.clahome.core.InputSource
 import app.clahome.core.MediaRepository
 import app.clahome.core.MediaState
+import app.clahome.core.QueueItem
 import app.clahome.core.NextTurn
 import app.clahome.core.NextTurnSource
 import app.clahome.core.OverlayQueue
@@ -162,6 +165,9 @@ internal class FakeServices(context: Context) : AppServices {
         override fun openApp(packageName: String) {
             mediaCommands += "open:$packageName"
         }
+        override fun skipToQueueItem(item: QueueItem) {
+            mediaCommands += "skipTo:${item.id}"
+        }
     }
     // A plausible spectrum: strong lows, a mid bump, falling highs (the screenshot shows real-looking bars).
     val levelsState = MutableStateFlow(FloatArray(VisualizerSource.BANDS) { i -> sampleLevel(i) })
@@ -249,6 +255,16 @@ internal class FakeServices(context: Context) : AppServices {
         override fun openCarPlay(): Boolean {
             if (carPlayAvailable) carPlayOpened++
             return carPlayAvailable
+        }
+    }
+
+    /** CarPlay on demand (B12): the tile's state, and the taps that reached it. */
+    val carPlayState = MutableStateFlow(CarPlayState())
+    var carPlayTaps = 0
+    override val carPlay = object : CarPlay {
+        override val state = carPlayState
+        override fun open() {
+            carPlayTaps++
         }
     }
 

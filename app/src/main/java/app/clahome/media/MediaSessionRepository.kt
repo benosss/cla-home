@@ -1,5 +1,6 @@
 package app.clahome.media
 
+import android.app.PendingIntent
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.ContentResolver
@@ -27,6 +28,7 @@ import app.clahome.core.HandoffStatus
 import app.clahome.core.MediaColors
 import app.clahome.core.MediaRepository
 import app.clahome.core.MediaState
+import app.clahome.core.MediaTargets
 import app.clahome.core.Packages
 import app.clahome.core.QueueItem
 import app.clahome.media.bt.BtAudioSource
@@ -39,6 +41,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -55,6 +59,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * Session callbacks run on the main looper and stay cheap; art decoding and Palette run on background
  * dispatchers with bounded sizes (J4); transport commands run on a serial background dispatcher.
+ *
+ * Up next (D6) is the session queue after the current item ([UpNext]); a tap plays it with `skipToQueueItem`
+ * ([MediaCommands.skipTo]), re-checked against the live queue so a renumbered queue never plays the wrong song.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 internal class MediaSessionRepository(private val graph: AppServices) : MediaRepository {
@@ -84,6 +91,12 @@ internal class MediaSessionRepository(private val graph: AppServices) : MediaRep
     // Main thread only.
     private val callbacks = HashMap<MediaSession.Token, Pair<MediaController, MediaController.Callback>>()
     private val queues = HashMap<MediaSession.Token, List<MediaSession.QueueItem>>()
+
+    /** The active queue id we last re-read a session's queue for (see [cachedQueue]). */
+    private val queueReadFor = HashMap<MediaSession.Token, Long>()
+
+    /** Last Up next summary logged (counts only), so the log line appears on changes, not on every callback. */
+    private var loggedUpNext: String? = null
     private val lastPlayingAt = HashMap<MediaSession.Token, Long>()
     private val activeTokens = HashSet<MediaSession.Token>()
     private val labels = HashMap<String, String>()
@@ -108,6 +121,21 @@ internal class MediaSessionRepository(private val graph: AppServices) : MediaRep
         startCombiner()
         main.post(::register)
         bt.start()
+        logCarAudioSource()
+    }
+
+    /**
+     * One fixed-string line whenever the car's audio source or "playing on the unit" changes, so a car test can see
+     * why the music card asks for AUX (the unit is only heard on AUX).
+     */
+    private fun logCarAudioSource() {
+        scope.launch {
+            combine(
+                graph.carData.state.map { it.audioSource }.distinctUntilChanged(),
+                state.map { it?.isPlaying == true }.distinctUntilChanged(),
+            ) { source, playing -> source to playing }
+                .collect { (source, playing) -> Log.i(TAG, "Car audio source ${source?.name ?: "unknown"}, unit playing $playing") }
+        }
     }
 
     /** Creates [state] (and its eager combiner), so transport routing works before any screen collects it. */
@@ -135,6 +163,7 @@ internal class MediaSessionRepository(private val graph: AppServices) : MediaRep
         callbacks.keys.filter { it !in tokens }.forEach { token ->
             callbacks.remove(token)?.let { (c, cb) -> runCatching { c.unregisterCallback(cb) } }
             queues.remove(token)
+            queueReadFor.remove(token)
             lastPlayingAt.remove(token)
             activeTokens.remove(token)
         }
@@ -146,13 +175,14 @@ internal class MediaSessionRepository(private val graph: AppServices) : MediaRep
                     override fun onMetadataChanged(metadata: MediaMetadata?) = reselect()
                     override fun onQueueChanged(queue: MutableList<MediaSession.QueueItem>?) {
                         queues[token] = queue?.toList().orEmpty()
+                        queueReadFor.remove(token)
                         reselect()
                     }
                     override fun onSessionDestroyed() = reselect()
                 }
                 c.registerCallback(cb, main)
                 callbacks[token] = c to cb
-                queues[token] = runCatching { c.queue?.toList() }.getOrNull().orEmpty()
+                queues[token] = readQueue(c)
             }
         }
         order = active.map { it.sessionToken }
@@ -198,6 +228,8 @@ internal class MediaSessionRepository(private val graph: AppServices) : MediaRep
         ensureArt(trackKey, md)
 
         val custom = ps?.customActions.orEmpty().map { it.action.lowercase() }
+        val queue = cachedQueue(c, ps)
+        val current = CurrentTrack(title, artist, md.getString(MediaMetadata.METADATA_KEY_MEDIA_ID))
         session.value = SessionNow(
             media = MediaState(
                 appPackage = c.packageName,
@@ -214,7 +246,8 @@ internal class MediaSessionRepository(private val graph: AppServices) : MediaRep
                 isPlaying = active,
                 playbackSpeed = if (playing) ps?.playbackSpeed?.takeIf { it > 0f } ?: 1f else 0f,
                 colors = colors,
-                queue = upNext(c, ps),
+                queue = upNext(queue, ps, current),
+                queueShared = queue.isNotEmpty(),
                 shuffle = if (custom.any { "shuffle" in it }) false else null,
                 repeat = null,
                 liked = likedFrom(custom),
@@ -325,20 +358,53 @@ internal class MediaSessionRepository(private val graph: AppServices) : MediaRep
         null
     }
 
-    /** Up to [MAX_QUEUE] items after the playing one, from the cached session queue; art scaled once and cached. */
-    private fun upNext(c: MediaController, ps: PlaybackState?): List<QueueItem> {
-        val queue = queues[c.sessionToken].orEmpty()
-        if (queue.isEmpty()) return emptyList()
+    /** The session's queue; `null`-safe and never throws (a dead session reads as no queue). */
+    private fun readQueue(c: MediaController): List<MediaSession.QueueItem> =
+        runCatching { c.queue?.toList() }.getOrNull().orEmpty()
+
+    /**
+     * The cached queue, re-read once per active item when that item isn't in it: some apps change the active id before
+     * (or without) a fresh onQueueChanged, which left Up next on a stale list.
+     */
+    private fun cachedQueue(c: MediaController, ps: PlaybackState?): List<MediaSession.QueueItem> {
+        val token = c.sessionToken
+        val cached = queues[token].orEmpty()
         val activeId = ps?.activeQueueItemId ?: MediaSession.QueueItem.UNKNOWN_ID.toLong()
-        val start = queue.indexOfFirst { it.queueId == activeId }.let { if (it < 0) 0 else it + 1 }
-        return queue.drop(start).take(MAX_QUEUE).mapNotNull { item ->
-            val d = item.description
-            val title = d.title?.toString()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val artKey = "${item.queueId}|$title"
-            val art = queueArt.get(artKey) ?: d.iconBitmap?.let(::softwareCopy)?.scaledToFit(QUEUE_ART_PX)?.asImageBitmap()
-                ?.also { queueArt.put(artKey, it) }
-            QueueItem(title = title, artist = d.subtitle?.toString(), art = art)
+        if (activeId == MediaSession.QueueItem.UNKNOWN_ID.toLong() || cached.any { it.queueId == activeId }) return cached
+        if (queueReadFor[token] == activeId) return cached
+        queueReadFor[token] = activeId
+        return readQueue(c).also { queues[token] = it }
+    }
+
+    /** Up to [MAX_QUEUE] items after the playing one ([UpNext]); art scaled once and cached. */
+    private fun upNext(queue: List<MediaSession.QueueItem>, ps: PlaybackState?, current: CurrentTrack): List<QueueItem> {
+        if (queue.isEmpty()) {
+            logUpNext("Up next: the app shares no queue")
+            return emptyList()
         }
+        val entries = queue.map { item ->
+            val d = item.description
+            SessionQueueEntry(item.queueId, d.title?.toString(), d.subtitle?.toString(), d.mediaId)
+        }
+        val activeId = ps?.activeQueueItemId ?: QueueItem.NO_ID
+        val at = UpNext.currentIndex(entries, activeId, current)
+        val next = UpNext.after(entries, activeId, current, MAX_QUEUE)
+        logUpNext("Up next: ${next.size} shown of ${entries.size} queued, current item ${if (at >= 0) "at $at" else "not in the queue"}")
+        val byId = queue.associateBy { it.queueId }
+        return next.map { e ->
+            val title = e.title.orEmpty()
+            val artKey = "${e.id}|$title"
+            val art = queueArt.get(artKey) ?: byId[e.id]?.description?.iconBitmap?.let(::softwareCopy)?.scaledToFit(QUEUE_ART_PX)?.asImageBitmap()
+                ?.also { queueArt.put(artKey, it) }
+            QueueItem(title = title, artist = e.subtitle, art = art, id = e.id)
+        }
+    }
+
+    /** Counts and positions only: never titles (release logs carry no PII). */
+    private fun logUpNext(summary: String) {
+        if (summary == loggedUpNext) return
+        loggedUpNext = summary
+        Log.i(TAG, summary)
     }
 
     private fun labelOf(pkg: String): String = labels.getOrPut(pkg) {
@@ -391,16 +457,64 @@ internal class MediaSessionRepository(private val graph: AppServices) : MediaRep
 
     override fun toggleLike() = customAction { it.isLikeAction() }
 
-    override fun openApp(packageName: String) {
-        if (packageName == Packages.BT_AUDIO) {
-            graph.stockLauncher.openBtMusic()
-            return
+    override fun skipToQueueItem(item: QueueItem) {
+        if (target != MediaSourceKind.SESSION || !item.playable) return
+        scope.launch(commands) {
+            val result = MediaCommands.skipTo(transport?.let(::ControllerControls), item)
+            Log.i(TAG, "Up next tap: ${result.name.lowercase()}")
         }
-        val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return
-        try {
+    }
+
+    override fun openApp(packageName: String) {
+        when (packageName) {
+            Packages.BT_AUDIO -> return graph.stockLauncher.openBtMusic()
+            MediaTargets.CAR_AUDIO -> return graph.stockLauncher.openOriginalScreen()
+        }
+        // The card's session, when it is this app: its sessionActivity opens the app at the current song.
+        val session = transport?.takeIf { target == MediaSourceKind.SESSION && it.packageName == packageName }?.let(::ControllerControls)
+        if (!MediaCommands.openApp(packageName, session, ::launch)) Log.w(TAG, "No activity for the media app")
+    }
+
+    /** The package's launch intent, as a new task. */
+    private fun launch(packageName: String): Boolean {
+        val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
+        return try {
             context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
+            true
         } catch (e: ActivityNotFoundException) {
-            Log.w(TAG, "No activity for the media app")
+            false
+        }
+    }
+
+    /** [SessionControls] over a real controller. Binder failures read as "nothing" rather than throwing. */
+    private inner class ControllerControls(private val c: MediaController) : SessionControls {
+        override val packageName: String get() = c.packageName
+
+        override fun queue(): List<SessionQueueEntry> = readQueue(c).map {
+            SessionQueueEntry(it.queueId, it.description.title?.toString(), it.description.subtitle?.toString(), it.description.mediaId)
+        }
+
+        override fun activeQueueItemId(): Long =
+            runCatching { c.playbackState?.activeQueueItemId }.getOrNull() ?: QueueItem.NO_ID
+
+        override fun currentTrack(): CurrentTrack? = runCatching {
+            val md = c.metadata ?: return@runCatching null
+            CurrentTrack(c.trackTitle(), md.getString(MediaMetadata.METADATA_KEY_ARTIST), md.getString(MediaMetadata.METADATA_KEY_MEDIA_ID))
+        }.getOrNull()
+
+        override fun skipToQueueItem(id: Long): Boolean = runCatching { c.transportControls.skipToQueueItem(id) }
+            .onFailure { Log.w(TAG, "Skip to queue item failed: ${it.javaClass.simpleName}") }
+            .isSuccess
+
+        override fun openSessionActivity(): Boolean {
+            val activity = runCatching { c.sessionActivity }.getOrNull() ?: return false
+            return try {
+                activity.send()
+                true
+            } catch (e: PendingIntent.CanceledException) {
+                Log.w(TAG, "The media app's session activity was cancelled; opening the app instead")
+                false
+            }
         }
     }
 

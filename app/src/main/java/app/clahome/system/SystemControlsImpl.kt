@@ -7,6 +7,7 @@ import android.content.Intent
 import android.util.Log
 import app.clahome.core.AppServices
 import app.clahome.core.Packages
+import app.clahome.core.QuickToggles
 import app.clahome.core.StockEvent
 import app.clahome.core.StockHooks
 import app.clahome.core.StockMenu
@@ -55,8 +56,8 @@ internal object ControlRules {
 }
 
 /**
- * [SystemControls]: stock screens in front of our HOME (B13, B15 and the phone / BT pages), screen off (B14)
- * and CarPlay (B12). Fire-and-forget from any thread.
+ * [SystemControls]: stock screens in front of our HOME (B13, B15 and the phone / BT pages), screen off (B14),
+ * CarPlay (B12) and the Home quick controls (Wi-Fi, mobile data, phone Bluetooth). Fire-and-forget from any thread.
  */
 internal class SystemControlsImpl(private val graph: AppServices) : SystemControls {
 
@@ -70,6 +71,9 @@ internal class SystemControlsImpl(private val graph: AppServices) : SystemContro
     @Volatile private var zlinkSentBackAtMs: Long? = null
     private var wakeJob: Job? = null
 
+    /** Wi-Fi, mobile data and the phone's Bluetooth for the Home quick-controls panel. */
+    override val quickToggles: QuickToggles by lazy { QuickTogglesImpl(graph) }
+
     /** Called once from SystemModule.start. */
     fun start() {
         if (!started.compareAndSet(false, true)) return
@@ -81,7 +85,9 @@ internal class SystemControlsImpl(private val graph: AppServices) : SystemContro
                     e.status == "CONNECTED" -> zlinkConnectedAtMs = now
                     e.status == "DISCONNECT" -> zlinkConnectedAtMs = null
                     ControlRules.isZlinkShown(e.status) &&
-                        ControlRules.isUnrequestedZlink(now, zlinkConnectedAtMs, lastCarPlayTapAtMs) -> {
+                        ControlRules.isUnrequestedZlink(now, zlinkConnectedAtMs, lastCarPlayTapAtMs) &&
+                        // A CarPlay the driver started from its tile may take longer than the tap grace to connect.
+                        !graph.carPlay.isUserSession() -> {
                         zlinkConnectedAtMs = null // Only the first auto-launch after a connect is sent back.
                         if (ControlRules.maySendBack(now, zlinkSentBackAtMs)) {
                             Log.i(TAG, "CarPlay came up on its own after the phone connected; back to Home")

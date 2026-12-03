@@ -13,17 +13,29 @@
 3. **Merge (2026-11-21).** The branches were merged into `main` in the order system, car, media, ui (merge commits `0176986`, `f0abd36`, `395c492`, `0fb89ca`). The cross-area requests were then applied (below), and one new owner decision was put in: CarPlay can open while moving (A12/B12).
 4. **Expert review (2026-11-21).** Four reviewers (car-OS platform, HMI/UX, mobile security, requirements audit) reviewed `cd77d32`: 1 P0, 23 P1, 42 P2 (66 findings). Every finding was verified against the code and the decompiled stock launcher; the real P0/P1s and the cheap, safe P2s were fixed in one commit ("fix: expert review findings"). `docs/REVIEW.md` has every verdict and every finding with its outcome.
 
-Nothing was installed on, pushed to or run on the head unit. The deploy scripts were not run.
+5. **Send-to-CLA provisioning (2026-11-21, `feat/ntfy-provision`).** The topic left the APK: deploy-time provisioning
+   into device-protected storage (owner question 4 below).
+6. **Car-test kit (2026-11-21, `feat/car-test-kit`).** Everything needed to start testing on the car quickly and
+   safely: `deploy/preflight.sh` (read-only readiness), `deploy/update.sh` (a new build in about a minute, `--revert`),
+   `deploy/collect.sh` (read-only evidence into `deploy/captures/`), a monotonic versionCode, AOT compile at install
+   and update, the service dump (`system/diag/`), install.sh's stale-update guard, and `docs/CAR-TEST.md` (the staged
+   on-car plan).
 
-## Gates (run on the tree with the review fixes)
+Nothing was installed on, pushed to or run on the head unit by the build agents. The deploy scripts were only
+rehearsed with `--dry-run` against the fake adb (`deploy/testing/`). (One device finding came from the car on
+2026-11-21: `pm list permissions -f` crashes on this ROM, so the privileged-permission guard reads
+`dumpsys package permissions` first.)
+
+## Gates (run on `feat/car-test-kit`)
 
 | Gate | Result |
 | --- | --- |
-| `scripts/gradle-locked.sh clean assembleDebug testDebugUnitTest lintDebug` | Green. 364 JVM tests, 0 failures, 0 skipped (40 of them are screenshot tests). Lint: no issues (0 errors, 0 warnings). |
-| `scripts/gradle-locked.sh recordRoborazziDebug` | 41 goldens in `app/src/test/screenshots/` (core harness + 40 UI). The glow colours changed every background, so every UI golden changed; the ones the fixes target were viewed (Home, engine off, call card, active call, volume, safety, Media, Apps moving, Car focus, climate off, Settings, Settings moving, setup code, Phone moving). New: `home_engine_off`, `settings_moving`, `phone_moving`. |
-| `scripts/gradle-locked.sh assembleRelease` | Green: R8 and lint-vital, then `signReleaseWithPlatformKey`. Signer SHA-1 `27196e386b875e76adf700e7ea84e4c6eee33dfa`, confirmed again with `apksigner verify --print-certs`. `app/build/outputs/apk/release/ClaHome-release.apk`, 2,499,156 bytes (budget 4 MiB). `ManifestPolicyTest` re-run with the release merged manifest present: green. |
-| Secret scan | Neither the ntfy topic nor the Spotify client id appears in any tracked or new file, or anywhere in the git history (checked without printing them). |
-| Deploy scripts | `bash -n` passes for `deploy/*.sh` and `scripts/*.sh`. shellcheck isn't installed on this machine, so it wasn't run. `aapt2 dump permissions` on the release APK checked against the parser `install.sh` uses. |
+| `scripts/gradle-locked.sh assembleDebug testDebugUnitTest lintDebug assembleRelease` | Green. 419 JVM tests, 0 failures, 0 skipped (40 of them are screenshot tests). Lint: no issues. |
+| Release APK | R8 and lint-vital, then `signReleaseWithPlatformKey`. Signer SHA-1 `27196e386b875e76adf700e7ea84e4c6eee33dfa` (unchanged), confirmed again with `apksigner verify --print-certs`. `app/build/outputs/apk/release/ClaHome-release.apk`, 2,515,540 bytes (budget 4 MiB). |
+| Version | `aapt2 dump badging` on the tree before the commit: `versionCode='1025' versionName='0.1.25-a2fd25f4'` (1000 + `git rev-list --count HEAD`, `0.1.<count>-<short sha>`); the branch's commit builds 1026. |
+| `recordRoborazziDebug` | 41 goldens in `app/src/test/screenshots/` (core harness + 40 UI); not re-recorded here (no UI change on this branch). |
+| Secret scan | Neither the ntfy topic nor the Spotify client id appears in any tracked or new file (checked without printing them). The deploy tests prove a fake topic never reaches an adb argument or a script's output. |
+| Deploy scripts | `bash -n` for every `deploy/*.sh` and the fakes. `--dry-run` rehearsals of preflight, install, update, update `--revert`, collect and rollback through the fake adb, which records every argv; preflight and collect issue no mutating command (`CarTestKitScriptsTest`). shellcheck isn't installed on this machine. |
 
 **Tests by area:**
 
@@ -32,7 +44,7 @@ Nothing was installed on, pushed to or run on the head unit. The deploy scripts 
 | ui | 102 |
 | car | 100 |
 | media | 85 |
-| system | 54 (includes the crash guard's `GuardRulesTest`) |
+| system | 109 (includes `GuardRulesTest`, the deploy-script tests and the service dump) |
 | core | 21 |
 | AppGraph smoke | 2 |
 
@@ -85,11 +97,12 @@ The main changes; `docs/REVIEW.md` lists every finding.
 | UI polish | UK exits never draw as a right turn; the next-turn chip goes back to the map; seek strip 80 px with drag; filled heart; labelled phone call buttons; knob ring 4 px, cleared on touch and after 8 s; the Waze tile keeps its label; climate-off set points grey; obstacle line colour; Send-to-CLA setup steps on screen. |
 | Car data honesty | Fuel never comes from this CAN box: the Home card shows the average speed instead, and the goldens use real-car-shaped data. A6/B6/E3 are PARTIAL (hardware). |
 | Deploy | `install.sh`: aapt2 mandatory, every permission the device marks privileged must be whitelisted, pushes verified before the reboot, a non-Wi-Fi recovery path confirmed. `bootanim-off.sh` installs its own init file instead of editing `build.prop`. `ManifestPolicyTest` checks the merged manifests. The release build enforces a 4 MiB APK budget. |
-| Security | Relay rate limit and replay watermark; sign-in cookies cleared on every exit, main-frame POSTs to other hosts blocked, old WebView refused; topic exactly 32 chars, and a malformed file disables the feature instead of breaking the build; `docs/SECURITY.md`. |
+| Security | Relay rate limit and replay watermark; sign-in cookies cleared on every exit, main-frame POSTs to other hosts blocked, old WebView refused; `docs/SECURITY.md`. The topic rules from this review (exactly 32 chars in the build; a malformed file disables the feature) are **superseded**: the topic is no longer in the build at all, it is provisioned at deploy time, and the rule is 24–64 chars of `[A-Za-z0-9_-]` (REQUIREMENTS C6; `docs/REVIEW.md` findings 46 and 63). |
 
 ## Still needs the car (DEVICE-VERIFY)
 
-The code is complete and has a runtime fallback, but its behaviour on the unit hasn't been observed:
+The code is complete and has a runtime fallback, but its behaviour on the unit hasn't been observed. `docs/CAR-TEST.md`
+maps every item below to a session step and to the evidence `deploy/collect.sh` captures:
 
 - **Waze panel:**
   - ActivityView embedding and touch/pinch forwarding on the MT6771 ROM. `install.sh` reports `activities_on_secondary_displays`, and `--multidisplay` adds it.
@@ -126,7 +139,7 @@ The code is complete and has a runtime fallback, but its behaviour on the unit h
 - **SIM data usage:** the `READ_NETWORK_USAGE_HISTORY` grant, and NetworkStatsManager mobile totals.
 - **Boot:** whether the MTK boot animation honours `debug.sf.nobootanimation` (H7, prepared, not run). How long the stock launcher flashes at boot.
 - **Performance:** cold start, 60 fps, CPU and memory, and the two logcat children (commands in `docs/PERFORMANCE.md`).
-- **Deploy guard:** the `pm list permissions -f` output format the privileged-permission check parses.
+- **Deploy guard:** the `dumpsys package permissions` output the privileged-permission check parses (`pm list permissions -f`, the fallback, crashes on this ROM).
 - **Brightness:** whether the backlight is Android-driven (then a slider replaces the stock path, B14).
 
 ## Known limitations
@@ -193,33 +206,54 @@ map's right edge (B8/G3); the glow cap is 39 % (A3).
 - **The ntfy topic** protects "Send to CLA". It is no longer in the APK: it sits in the app's private storage (app uid, mode 600), which other apps can't read but root (and so the open root adb) can, and provisioning sends it over adb (unencrypted over Wi-Fi: use USB or a trusted network). Anyone who learns it can send a route (never a URL to open, and at most one per 30 s). Rotation needs no rebuild: `docs/SEND-TO-CAR.md` section 7.
 - The Spotify client id is compiled into BuildConfig. It is a public PKCE client id, kept out of git and logs.
 
-## How to deploy (scripts written, NOT run)
+## How to deploy (scripts written; rehearsed only with --dry-run)
+
+`docs/CAR-TEST.md` is the step-by-step plan for the car sessions. In short, from the repo root:
 
 1. Build on the Mac:
    ```sh
-   scripts/gradle-locked.sh clean assembleDebug testDebugUnitTest lintDebug assembleRelease --console=plain
+   scripts/gradle-locked.sh assembleDebug testDebugUnitTest lintDebug assembleRelease --console=plain
    ```
-   Release output: `app/build/outputs/apk/release/ClaHome-release.apk`, platform-signed and verified.
-2. With the car parked and the ignition on, from the repo root:
+   Release output: `app/build/outputs/apk/release/ClaHome-release.apk`, platform-signed and verified. Its versionCode
+   is 1000 + the git commit count, so every later build is higher (a /system copy only wins over a /data update with
+   a higher code).
+2. Readiness, with the car parked and the ignition on (read-only, one OK/WARN/FAIL line per check, exit 0 = ready):
    ```sh
-   ANDROID_SERIAL=192.168.100.15:5678 deploy/install.sh --dry-run   # see every change first
-   ANDROID_SERIAL=192.168.100.15:5678 deploy/install.sh             # add --freeform / --multidisplay for the Waze fallbacks
+   export ANDROID_SERIAL=192.168.100.15:5678
+   deploy/preflight.sh
+   ```
+3. First install (or when /system files change):
+   ```sh
+   deploy/install.sh --dry-run   # see every change first
+   deploy/install.sh             # add --freeform / --multidisplay for the Waze fallbacks
    ```
    The script:
-   - Checks the signer, the privapp whitelist and the device.
+   - Checks the signer, the privapp whitelist against the unit's permission levels, and the device.
+   - Stops if the unit holds a /data update (from `update.sh`) whose versionCode is >= the APK: use `update.sh`.
    - Backs up to `deploy/backups/<time>-install/`.
-   - Pushes the priv-app and the whitelist.
-   - Unhides ZLink (unless `--keep-zlink-hidden`).
-   - Reboots.
-   - Provisions the Send-to-CLA topic from `~/.config/cla-home/ntfy_topic` (`deploy/provision-ntfy.sh`; through adb's stdin, never printed). Re-run that script alone to provision a new or rotated topic.
-   - Grants the runtime permissions and notification access.
-   - Sets CLA Home as HOME.
+   - Pushes the priv-app and the whitelist, verified, then keeps ZLink hidden (unless `--unhide-zlink`; CLA Home unhides it on a CarPlay tap).
+   - Reboots, then AOT-compiles CLA Home (`cmd package compile -m speed -f`).
+   - Provisions the Send-to-CLA topic from `~/.config/cla-home/ntfy_topic` (`deploy/provision-ntfy.sh`, through adb's
+     stdin, never printed). Re-run that script alone for a new or rotated topic.
+   - Grants the runtime permissions and notification access, and sets CLA Home as HOME.
 
-   It never disables or uninstalls the stock launcher.
-3. Check Apps → Settings → About and diagnostics: "Car data" should say `logcat ok` with a frame rate, and "CAN box" should show a version. Then run the on-device measurements in `docs/PERFORMANCE.md`.
-4. To undo:
+   It never disables, hides or uninstalls the stock launcher.
+4. A new build after that (about a minute, no reboot, no /system remount):
    ```sh
-   ANDROID_SERIAL=192.168.100.15:5678 deploy/rollback.sh [--backup deploy/backups/<time>-install]
+   deploy/update.sh              # backs up the active APK, adb install -r -d, verifies flags and grants, compiles, restarts
+   deploy/update.sh --revert     # the previous build back, the same way
    ```
-   It restores the stock HOME and the keep-awake settings, removes our files and reboots.
-5. Last, and only with the owner: `deploy/bootanim-off.sh` (undo with `deploy/bootanim-restore.sh`).
+5. Evidence after every test (read-only; local only, git-ignored):
+   ```sh
+   deploy/collect.sh --label <session>-<moment> [--reset-gfx] [--framestats] [--screenshot]
+   ```
+   Writes `deploy/captures/<time>-<label>/`: `summary.txt`, the service dump, logcat, gfxinfo, meminfo, top, activity
+   and window stacks, package flags and grants, DEVICE-VERIFY probes. The service dump alone:
+   `adb shell dumpsys activity service app.clahome/.system.CarCoreService`.
+6. To undo:
+   ```sh
+   deploy/rollback.sh [--backup deploy/backups/<time>-install]
+   ```
+   It restores the stock HOME and the keep-awake settings, resets the AOT compile, removes a /data update and our
+   files, and reboots.
+7. Last, and only with the owner: `deploy/bootanim-off.sh` (undo with `deploy/bootanim-restore.sh`).

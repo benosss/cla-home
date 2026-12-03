@@ -87,16 +87,30 @@ class ArtColorsAndBandsTest {
     }
 
     @Test
-    fun glowNeverExceeds39PercentAndRisesWithSpeed() {
-        // Owner decision 2026-11-21 (A3): 39 % cap, about 27 % parked.
-        assertEquals(0.273f, MediaMotion.glowAlpha(0f, night = false), 1e-4f)
-        assertTrue(MediaMotion.glowAlpha(60f, false) > MediaMotion.glowAlpha(0f, false))
-        for (v in listOf(0f, 30f, 100f, 126f, 200f, 300f)) {
-            assertTrue("$v km/h", MediaMotion.glowAlpha(v, false) <= MediaMotion.MAX_GLOW + 1e-6f)
-            assertTrue("$v km/h at night", MediaMotion.glowAlpha(v, true) <= MediaMotion.NIGHT_GLOW + 1e-6f)
+    fun glowIs39PercentParkedRisingTo47AndNightIsThreeQuarters() {
+        // Owner decision 2026-11-21 (A3/A11, "at rest it is barely visible"): 0.39 parked, 0.47 from 126 km/h.
+        assertEquals(0.39f, MediaMotion.glowAlpha(0f, night = false), 1e-6f)
+        assertEquals(0.43f, MediaMotion.glowAlpha(63f, night = false), 1e-5f)
+        assertEquals(0.47f, MediaMotion.glowAlpha(126f, night = false), 1e-6f)
+        assertEquals(0.47f, MediaMotion.glowAlpha(200f, night = false), 1e-6f)
+        assertEquals(0.39f, MediaMotion.glowAlpha(-5f, night = false), 1e-6f)
+        // Night = 0.75 x day: about 0.29 parked, about 0.35 at most.
+        assertEquals(0.2925f, MediaMotion.glowAlpha(0f, night = true), 1e-5f)
+        assertEquals(0.3525f, MediaMotion.glowAlpha(126f, night = true), 1e-5f)
+        assertEquals(0.3525f, MediaMotion.NIGHT_GLOW, 1e-5f)
+        var lastDay = 0f
+        var lastNight = 0f
+        for (v in 0..300 step 6) {
+            val day = MediaMotion.glowAlpha(v.toFloat(), false)
+            val night = MediaMotion.glowAlpha(v.toFloat(), true)
+            assertTrue("$v km/h rises", day >= lastDay && night >= lastNight)
+            assertTrue("$v km/h", day <= MediaMotion.MAX_GLOW + 1e-6f)
+            assertTrue("$v km/h at night", night <= MediaMotion.NIGHT_GLOW + 1e-6f)
+            assertEquals("$v km/h night ratio", day * 0.75f, night, 1e-6f)
+            lastDay = day
+            lastNight = night
         }
-        assertEquals(0.39f, MediaMotion.glowAlpha(200f, false), 1e-6f)
-        assertEquals(0.273f, MediaMotion.glowAlpha(-5f, false), 1e-4f)
+        assertTrue(MediaMotion.glowAlpha(60f, false) > MediaMotion.glowAlpha(0f, false))
     }
 
     @Test

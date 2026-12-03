@@ -9,7 +9,10 @@ The app is platform-signed and installed in `/system/priv-app/ClaHome/`. It does
 | `MEDIA_CONTENT_CONTROL` | signature\|privileged | `MediaSessionManager.getActiveSessions(null)`: now playing and transport control for Spotify and YT Music. |
 | `ACTIVITY_EMBEDDING` | signature\|privileged | Probably redundant on Android 9 (security review 2026-11-21): AOSP pie's `isCallerAllowedToLaunchOnDisplay` already allows a caller holding `INTERNAL_SYSTEM_WINDOW`, and `ACTIVITY_EMBEDDING` is only consulted for activities with `allowEmbedded`, which Waze doesn't set. Kept until the embedded panel is seen working without it on the unit (DEVICE-VERIFY), then removed from the manifest, the privapp XML and `ManifestPolicyTest`. |
 | `MANAGE_ACTIVITY_STACKS` | signature\|privileged | `ActivityView.initVirtualDisplay` registers a TaskStackListener, which needs it. We also read the activity stacks with it (`IActivityManager.getAllStackInfos` / `getFocusedStackInfo`): to check that Waze really landed in the panel, to bring it back after full screen, and to see which app is in front for the parked-only guard (A12). The freeform launch path doesn't check it. |
+| `MANAGE_USERS` | signature\|privileged | CarPlay on demand (B12): `PackageManager.setApplicationHiddenSettingAsUser` / `getApplicationHiddenSettingAsUser` (hidden API, reflection) to unhide ZLink when the CarPlay tile is tapped and hide it again at standby and boot. Only ever for `com.zjinnova.zlink`, only for our own user. |
+| `MODIFY_PHONE_STATE` | signature\|privileged | Home quick controls: mobile data on/off (`TelephonyManager.setDataEnabled`). Nothing else. |
 | `READ_NETWORK_USAGE_HISTORY` | signature\|privileged | SIM data used this month (REQUIREMENTS H9): `NetworkStatsManager.querySummaryForDevice` over the mobile networks (device summary only, no per-app data). |
+| `CHANGE_WIFI_STATE` | normal | Home quick controls: Wi-Fi on/off (`WifiManager.setWifiEnabled`). |
 | `INJECT_EVENTS` | signature | Needed by `ActivityView` itself (`InputManager.createInputForwarder` forwards touches into the embedded Waze display). No app code injects events. |
 | `INTERNAL_SYSTEM_WINDOW` | signature | Launch activities onto our own virtual display (`ActivityView`). Also the permission the MCU broadcast receivers require from their sender (only the system uid holds it). |
 | `SYSTEM_ALERT_WINDOW` | signature\|appop (granted by the platform certificate; not privileged, no whitelist entry) | `OutsideOverlayWindow`: the safety banner (G1.2) and the volume pill (B8) over Waze / CarPlay full screen, in a not-focusable, not-touchable `TYPE_APPLICATION_OVERLAY` window sized to the element. |
@@ -41,7 +44,7 @@ must hold `INTERNAL_SYSTEM_WINDOW`, which only the system uid, i.e. the stock la
 
 ## Deploy-time steps these imply (all done by `deploy/install.sh`)
 
-- Install `deploy/privapp-permissions-clahome.xml` to `/system/etc/permissions/`. It whitelists exactly the five
+- Install `deploy/privapp-permissions-clahome.xml` to `/system/etc/permissions/`. It whitelists exactly the six
   signature|privileged permissions above. On an enforcing Android 9 a privileged permission without a whitelist entry
   makes system_server throw at every boot, and adb on this unit runs over Wi-Fi, which lives in system_server. Two
   guards cover that direction:
@@ -61,7 +64,9 @@ must hold `INTERNAL_SYSTEM_WINDOW`, which only the system uid, i.e. the stock la
   `install.sh` checks it and adds `deploy/clahome-multidisplay.xml` with `--multidisplay` if the ROM lacks it.
 - Optional, for the freeform Waze fallback only: `settings put global enable_freeform_support 1` (`--freeform`;
   takes effect after a reboot).
-- Unhide ZLink (CarPlay): `pm unhide com.zjinnova.zlink` (default; `--keep-zlink-hidden` to skip).
+- Keep ZLink (CarPlay) hidden: `pm hide com.zjinnova.zlink` when it isn't (the stock firmware ships it hidden; CLA Home
+  unhides it on a tap). `--unhide-zlink` leaves it visible instead. `rollback.sh` restores the state the install backup
+  recorded (`zlink_hidden`).
 
 ## Network security
 

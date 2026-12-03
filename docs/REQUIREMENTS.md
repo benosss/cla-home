@@ -25,7 +25,7 @@ If a source and this file disagree, this file wins. Each item has an ID and an o
 - **A3** Only the music card follows the song: its tint, the visualiser, and 3 soft glows in the song's colours drifting behind the cards.
   - Text is always white or grey, never tinted.
   - Tint behind text stays dark.
-  - Glow is at most 39% opacity (owner decision, 2026-11-21, after a visual comparison). DESIGN's speed curve min(0.6, 0.42 + v/700) is scaled by 0.39/0.6: about 27% parked, 39% from about 126 km/h. Night caps it at 15%.
+  - Glow opacity (owner decision, 2026-11-21: "at rest it is barely visible"): 39% parked, rising linearly with speed to 47% at 126 km/h and above (where DESIGN's min(0.6, 0.42 + v/700) curve tops out). Night is 0.75 × the day value: about 29% parked, 35% at most (A11).
 - **A4** Motion is always a gentle drift, even when parked, and gets livelier with speed using the DESIGN.md formulas (glow, phase rate, amplitude, visualiser energy). It never freezes while driving; the owner overrode the reviewer on this.
 - **A5** Left side rail, icons only with no labels, exactly 5 items: Home, Media, Phone, Car, Apps.
   - 112 px wide, 80×80 targets.
@@ -40,29 +40,30 @@ If a source and this file disagree, this file wins. Each item has an ID and an o
 - **A8** Secondary text is at least 22–26 px. Targets are at least 80 px: previous/next 88, heart 80, map button 80. Shuffle and repeat are not on Home.
 - **A9** Outside temperature is shown once, from the car. Weather shows conditions, not a second temperature.
 - **A10** Status tiles are flat and don't look like buttons. Trip time replaces RPM. The climate card is read-only.
-- **A11** Night mode follows the car's low-beam signal: art dims to 70%, glow to 15%, whites to #E0E0E0.
+- **A11** Night mode follows the car's low-beam signal: art dims to 70%, the glow to 0.75 × the day value (about 29% parked, 35% at most; owner decision 2026-11-21), whites to #E0E0E0.
 - **A12** Lockouts above 5 km/h: no video, no keyboard, full app screens only when parked, lists capped at 6 rows. Waze and CarPlay are exceptions: both are driving interfaces and can open while moving (owner decision, 2026-11-21). The stock phone screen (dialpad, contacts) stays locked while moving except during a call; calls work from the wheel and the call card (owner decision, 2026-11-21).
 - **A13** Pages follow DESIGN.md: Home, Media, Phone, Car, Apps, Settings. Every page and overlay has a Roborazzi screenshot test.
 - **A14** Hidden pages and panels draw nothing. For example, the Waze card must not show on other pages.
 
 ## B. Where each Mercedes feature lives [ui + car + system]
 - **B1** Car radio and the Audio 20 screen: Media source "Car radio" and a Car page "Original screen" button. Both send the stock changeMenu broadcast (`main_original` / `main_radio`). Home brings you back.
-- **B2** Reverse and 360° camera: automatic in reverse (hardware, untouched). The Car page "Cameras" button sends `open360` / `360left` / `360right` / `360back` / `360qian` / `close360`.
+- **B2** Reverse camera: automatic in reverse (the MCU's hardware layer, untouched). This car has no accessible 360°/camera views (owner decision, 2026-11-21; the stock launcher has no camera configuration), so the Car page offers no camera buttons or knob actions.
 - **B3** Doors, boot and bonnet appear on the Home car card and the Car page outline, with a red alert if one opens while moving. Right front is the DRIVER door (right-hand drive).
 - **B4** Tyre pressures: TPMS reads a fixed 260 on all wheels, so treat it as unsupported and hide tyre stats. Show them automatically only if the values ever vary plausibly.
 - **B5** Seatbelt, handbrake, lights, ESP and Sport go on the Car page. Seatbelt and handbrake raise alerts while moving. ESP and Sport show only if the CAN box reports them.
-- **B6** Range, fuel, odometer, outside temperature, average speed and trip time appear live on the Home car card and the Car page. They come from the 0x35 running-info frame. This car's CAN box never reports fuel level, so the Home car card shows average speed in the fuel slot (owner decision, 2026-11-21).
-- **B7** Climate status shows on Home and the Car page. The climate overlay appears when the climate panel is used and hides 4 s after the last change.
+- **B6** Range, fuel, odometer, outside temperature, average speed and trip time appear live on the Home car card and the Car page. They come from the 0x35 running-info frame. This car's CAN box never reports fuel level, so the Home car card shows average speed in the fuel slot (owner decision, 2026-11-21). It never reports range either (0 even with the engine running), so the Home card's range slot shows the odometer in whole km with grouped digits ("70,129 km", the stock launcher's totalMileage / 10) and the Car page drops the Range cell; a nonzero range, if one ever arrives, shows again (owner decision, 2026-11-21). Average speed shows a value or a one-word reason ("Parked", "Starting", "No signal"), never a bare "—".
+- **B7** Climate status shows on Home and the Car page. The climate overlay appears when the climate panel is used and hides 4 s after the last change. The CAN box sends the climate frame only on a change, so the last state the car reported is kept with its time in device-protected storage and shown after an app restart or reboot; "—" only if the car never reported one.
 - **B8** Car volume: an overlay bar on the driver's side (right edge) while the volume changes, hiding after 1.5 s. It may overlap the right edge of the Waze map for that time but never dims it. This is an owner-approved exception to G3 (2026-11-21).
 - **B9** Bluetooth calls and contacts live on the Phone page (stock BT via `main_phone`). The incoming-call overlay can appear on any page.
 - **B10** Bluetooth music is a Media source, showing track and artist from the phone.
 - **B11** Waze full screen: the expand button on the panel. Home puts it back in the panel.
-- **B12** CarPlay (ZLink) lives in Apps and opens only when tapped. It can open while moving, like Waze (owner decision, 2026-11-21).
+- **B12** CarPlay (ZLink) lives in Apps and opens only when tapped. It can open while moving, like Waze (owner decision, 2026-11-21). ZLink stays hidden: the tap unhides and opens it, and it is hidden again at standby and boot unless a CarPlay session is connected (owner decision, 2026-11-21).
 - **B13** Sound (bass, treble, balance, fader): Apps → Settings → Sound opens the stock sound settings. The "tuned EQ" is DEVICE-STAGE.
 - **B14** Screen off and brightness live in Apps → Settings. Long-pressing Home on the rail turns the screen off with the stock `main_close_screen` command.
 - **B15** Stock system settings: Apps → Settings → "Mercedes system" (`main_setting`).
 - **B16** Parking sensors: inside the reverse-camera view (stock) and on the Car page (radar frames 0x04/0x05).
 - **B17** The Apps page lists the launchable apps (Waze, Spotify, YT Music, Google Maps, etc.). Disabled bloatware is excluded. Full app screens open only when parked.
+  - Owner decision, 2026-11-21 (a clean UI): Waze, Spotify, YT Music, CarPlay, Google Maps, Radio (the car's own radio screen, `main_radio`), Play Store, the owner's own apps, then Settings. Stock-ROM apps never show (an allow-list for system apps, not a deny-list; rule in `ui/AppCatalog.kt`); UI only, nothing is disabled on the unit.
 - **B18** WhatsApp: not for now. The voice key is unused but must not break stock behaviour.
 
 ## C. Waze [system + ui]
@@ -122,7 +123,7 @@ If a source and this file disagree, this file wins. Each item has an ID and an o
   5. Feedback: the climate card (4 s) and the volume bar (1.5 s).
   6. Everything else.
 - **G2** One overlay shows at a time. The others queue and come back in order.
-- **G3** Nothing except reverse covers the Waze panel or dims the map; the only exception is the slim volume bar (B8). Banners cover only the left and middle.
+- **G3** Nothing except reverse covers the Waze panel or dims the map; the only exceptions are the slim volume bar (B8) and the panel's own two buttons, expand and search (owner request 2026-11-21: search opens Waze full screen, where its "Where to?" has room). Alerts (safety, warnings, "Route from iPhone") and the climate card are one compact pill at the top, centred in the part of the screen without the map: on Home between the rail and the Waze panel, on the other pages across the whole screen, above the Home clock's digits (owner decision, 2026-11-21: "centered on the screen but not in the way of anything important"). The call card and the volume bar keep their places.
 - **G4** After reverse, you're back on the exact page you were on. Music ducks (stock behaviour).
 
 ## H. System and deploy [system]
@@ -139,7 +140,7 @@ If a source and this file disagree, this file wins. Each item has an ID and an o
     1. Back up first.
     2. Push the priv-app and the privapp-permissions XML.
     3. Set HOME.
-    4. Unhide ZLink.
+    4. Keep ZLink hidden (`--unhide-zlink` to opt out; B12).
     5. Keep the stock services.
   - `deploy/rollback.sh`:
     1. Restore the stock HOME.
@@ -164,7 +165,7 @@ If a source and this file disagree, this file wins. Each item has an ID and an o
 
 ## J. Performance [all]
 - **J1** Fast cold start to the first frame. Lazy init; nothing heavy in `onCreate`.
-- **J2** The glow and visualiser animate without recomposing the tree every frame, and hold 60 fps on the MT6771.
+- **J2** The glow and visualiser animate without recomposing the tree every frame, and hold the display's full rate on the MT6771 (the panel runs at 47.35 Hz: a 21.1 ms frame budget, docs/PERFORMANCE.md).
 - **J3** The logcat reader is efficient: filtered by tag, low CPU, bounded buffers.
 - **J4** Bitmap sizes are bounded, the APK size is checked, and there are R8 keep rules for reflection.
 
@@ -185,6 +186,6 @@ If a source and this file disagree, this file wins. Each item has an ID and an o
 - **L4** While moving: no overshoot, crossfades instead of travel for pages and tracks, halved overlay travel, no staggers. Safety alerts and warnings are legible within 150 ms, moving or parked. Values that update faster than once a second never animate.
 - **L5** Lists and grids: 1:1 drag, iOS deceleration and rubber-band edges.
 - **L6** The Waze panel never animates (G3, and it is a separate surface).
-- **L7** Smooth: transform and alpha only, draw-phase reads, bounded recomposition during transitions, 60 fps on the MT6771, and AOT compile at install.
+- **L7** Smooth: transform and alpha only, draw-phase reads, bounded recomposition during transitions, the display's full 47.35 Hz (21.1 ms per frame) on the MT6771, and AOT compile at install.
 - **L8** Respects the system animator duration scale (0 = alpha-only crossfades).
 - **L9** Verified with recordings of the real app (GIF plus filmstrip per moment, parked and moving) for the owner's sign-off, and with goldens that are unchanged at rest.

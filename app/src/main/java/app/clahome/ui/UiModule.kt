@@ -57,6 +57,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import app.clahome.BuildConfig
 import app.clahome.core.AppServices
+import app.clahome.core.CarPlayFailure
+import app.clahome.core.CarPlayPhase
+import app.clahome.core.CarPlayState
 import app.clahome.core.CarState
 import app.clahome.core.ConnectDevice
 import app.clahome.core.Clock
@@ -71,6 +74,7 @@ import app.clahome.core.Page
 import app.clahome.core.SendToCarRelay
 import app.clahome.core.SharedRoute
 import app.clahome.core.StockHooks
+import app.clahome.core.StockMenu
 import app.clahome.core.UiAction
 import app.clahome.ui.components.BlobBackground
 import app.clahome.ui.components.ClaCard
@@ -161,7 +165,13 @@ object UiModule {
         SetupCodeTimeout(ui, page, moving)
 
         val toHome = remember(graph) { { graph.navigator.navigate(Page.HOME) } }
-        CompositionLocalProvider(LocalInk provides if (night) Ink.Night else Ink.Day, LocalNextTurnClick provides toHome) {
+        // The Home status line opens the quick controls (system area); safety, call and warning overlays close them.
+        val quickControls = remember(graph) { app.clahome.ui.components.QuickControlsBinding(graph.systemControls.quickToggles, graph.overlays.visible) }
+        CompositionLocalProvider(
+            LocalInk provides if (night) Ink.Night else Ink.Day,
+            LocalNextTurnClick provides toHome,
+            app.clahome.ui.components.LocalQuickControls provides quickControls,
+        ) {
             Box(
                 Modifier
                     .fillMaxSize()
@@ -191,9 +201,8 @@ object UiModule {
 }
 
 /**
- * UI-only state that outlives a page: the Send-to-CLA setup code. (A 360 camera view opened from the Car page is
- * tracked by the car area: its key policy turns knob Back/star into close360 while the view covers our screen,
- * so those keys never reach [handleKnob] then.)
+ * UI-only state that outlives a page: the Send-to-CLA setup code. (The Car page opens no camera views:
+ * REQUIREMENTS B2, no cameras on this car.)
  */
 @Stable
 internal class UiState {
@@ -284,6 +293,7 @@ private fun PageContent(graph: AppServices, page: Page, now: State<Long>, drivin
                 shuffle = graph.media::toggleShuffle,
                 repeat = graph.media::cycleRepeat,
                 like = graph.media::toggleLike,
+                skipToQueueItem = graph.media::skipToQueueItem,
             ),
         )
         Page.PHONE -> {
@@ -298,7 +308,7 @@ private fun PageContent(graph: AppServices, page: Page, now: State<Long>, drivin
                 car,
                 warnings,
                 turn,
-                CarActions(openCamera = stock::open360, openOriginal = stock::openOriginalScreen),
+                CarActions(openOriginal = stock::openOriginalScreen),
             )
         }
         Page.APPS -> {
@@ -310,7 +320,8 @@ private fun PageContent(graph: AppServices, page: Page, now: State<Long>, drivin
                         .getOrDefault(emptyList())
                 }
             }
-            val tiles = remember(installed, turn) { appTiles(installed, turn, graph, context) }
+            val carPlay by graph.carPlay.state.collectAsStateWithLifecycle()
+            val tiles = remember(installed, turn, carPlay) { appTiles(installed, turn, carPlay, graph, context) }
             AppsPage(tiles, moving)
         }
         Page.SETTINGS -> {
@@ -415,27 +426,47 @@ internal fun displayed(c: CarState): CarState =
     c.copy(speedKmh = null, rpm = null, lastFrameAtMs = c.lastFrameAtMs?.let { 0L })
 
 /**
- * Apps page tiles: the pinned apps in DESIGN order (always shown; a missing one says why), the other
- * launchable apps, then our Settings. [installed] null = still loading (pinned tiles show as available).
+ * Apps page tiles (AppCatalog has the rule): Waze, Spotify, YT Music, CarPlay, Google Maps, Radio, Play Store (always
+ * shown; a missing app says why), the apps the owner installed, then our Settings. [installed] null = still loading
+ * (pinned tiles show as available). [carPlay] is the CarPlay tile's state (B12): ZLink is hidden until it is tapped,
+ * so its tile never depends on [installed].
  */
-internal fun appTiles(installed: List<LaunchableApp>?, turn: NextTurn?, graph: AppServices, context: Context): List<AppTile> {
+internal fun appTiles(installed: List<LaunchableApp>?, turn: NextTurn?, carPlay: CarPlayState, graph: AppServices, context: Context): List<AppTile> {
     val present = installed?.map { it.packageName }?.toSet()
     fun has(pkg: String) = present == null || pkg in present
     val pinned = listOf(
         AppTile("Waze", Icons.Navigation, fullScreen = false, available = has(Packages.WAZE), hint = "Not installed", nextTurn = turn, onClick = graph.waze::openFullScreen),
         AppTile("Spotify", Icons.Spotify, fullScreen = true, available = has(Packages.SPOTIFY), hint = "Not installed") { graph.media.openApp(Packages.SPOTIFY) },
         AppTile("YT Music", Icons.Youtube, fullScreen = true, available = has(Packages.YT_MUSIC), hint = "Not installed") { graph.media.openApp(Packages.YT_MUSIC) },
-        // Through SystemControls, which records the tap: ZLink coming up on its own right after a phone connects
-        // is sent back behind Home, a tapped one is not (B12). Hidden/disabled ZLink has no launch intent.
-        // CarPlay is a driving interface, so like Waze it can open while moving (owner decision, A12/B12).
-        AppTile("CarPlay", Icons.Smartphone, fullScreen = false, available = has(Packages.ZLINK) && graph.systemControls.isCarPlayAvailable(), hint = "Not enabled yet") { graph.systemControls.openCarPlay() },
+        // CarPlay on demand (system/carplay): the tap unhides ZLink, waits until it can be launched and opens it through
+        // SystemControls (which records the tap). A driving interface, so like Waze it opens while moving (A12/B12).
+        AppTile(
+            "CarPlay",
+            Icons.Smartphone,
+            fullScreen = false,
+            available = carPlay.phase != CarPlayPhase.MISSING,
+            hint = "Not installed",
+            status = carPlayStatus(carPlay),
+            onClick = graph.carPlay::open,
+        ),
         AppTile("Google Maps", Icons.Map, fullScreen = true, available = has(Packages.GOOGLE_MAPS), hint = "Not installed") { launch(context, Packages.GOOGLE_MAPS) },
+        // The car's own radio screen through the stock launcher (`main_radio`; its ChangeMenuReceiver treats it exactly like
+        // `main_original`), never Android's FM radio app. Not an Android app screen, so it opens while moving (B1).
+        AppTile("Radio", Icons.Radio, fullScreen = false) { graph.stockLauncher.changeMenu(StockMenu.RADIO) },
         AppTile("Play Store", Icons.Store, fullScreen = true, available = has(Packages.PLAY_STORE), hint = "Not installed") { launch(context, Packages.PLAY_STORE) },
     )
     val others = AppCatalog.arrange(installed.orEmpty()).filter { it.packageName !in AppCatalog.PINNED }.map { app ->
         AppTile(app.label, icon = null, fullScreen = true, image = app.icon) { launch(context, app.packageName) }
     }
     return pinned + others + AppTile("Settings", Icons.Settings, fullScreen = false) { graph.navigator.navigate(Page.SETTINGS) }
+}
+
+/** The CarPlay tile's status line; null when there's nothing to say. */
+internal fun carPlayStatus(s: CarPlayState): String? = when (s.phase) {
+    CarPlayPhase.STARTING -> "Starting CarPlay\u2026"
+    CarPlayPhase.CONNECTED -> "iPhone connected"
+    CarPlayPhase.FAILED -> if (s.failure == CarPlayFailure.NOT_ALLOWED) "Can't enable CarPlay" else "Didn't start, tap to retry"
+    CarPlayPhase.READY, CarPlayPhase.MISSING -> null
 }
 
 private fun launch(context: Context, pkg: String) {
@@ -503,7 +534,8 @@ private fun railIcon(p: Page) = when (p) {
  * The Waze panel. Its view lives as long as the activity: on other pages it is INVISIBLE and its container
  * draws nothing (A14), while the embedded display keeps running without a surface, so switching pages never
  * relaunches Waze. The panel rect is reported only while it is really on screen, and re-sent whenever the
- * panel comes back (the layout doesn't move, so a position callback alone wouldn't).
+ * panel comes back (the layout doesn't move, so a position callback alone wouldn't). On Home it also draws the
+ * search button next to HomePage's expand button.
  */
 @Composable
 private fun WazePanel(graph: AppServices, onHome: Boolean, night: Boolean) {
@@ -549,6 +581,8 @@ private fun WazePanel(graph: AppServices, onHome: Boolean, night: Boolean) {
                     drawRoundRect(Tokens.CardBorder, cornerRadius = CornerRadius(r), style = Stroke(1f))
                 },
             )
+            // Search, left of HomePage's expand button: Waze full screen, where its "Where to?" has room.
+            WazeSearchButton(graph.waze::openSearch, Modifier.offset(WAZE_SEARCH_X.px, WAZE_BUTTON_INSET.px))
         }
     }
 }

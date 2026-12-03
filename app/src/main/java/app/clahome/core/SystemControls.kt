@@ -38,6 +38,9 @@ interface SystemControls {
      */
     fun openCarPlay(): Boolean
 
+    /** Wi-Fi, mobile data and the phone's Bluetooth for the Home quick-controls panel. Inert unless overridden. */
+    val quickToggles: QuickToggles get() = QuickToggles.None
+
     /** Inert implementation for fakes and previews. */
     object None : SystemControls {
         override fun openStockScreen(menu: StockMenu) = Unit

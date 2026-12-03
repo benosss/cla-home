@@ -118,8 +118,9 @@ class ScreenshotTest {
 
     @Test
     fun homeParkedEngineOff() {
-        // What this car really reports parked with the engine off: no fuel at all, range 0 ("—"), no trip yet.
-        fake.withCar(Samples.carParked.copy(outsideTempC = 26f, fuelL100 = null, rangeKm = null, avgSpeedKmh = null, tripTimeMin = 0))
+        // What this car really reports parked (2026-11-21): no fuel, range 0 even with the engine running, so the
+        // odometer takes the range slot; no average speed yet ("Parked").
+        fake.withCar(Samples.carParked.copy(outsideTempC = 26f, fuelL100 = null, rangeKm = null, odometerKm = 70_129L, avgSpeedKmh = null, tripTimeMin = 0))
         shoot("home_engine_off")
     }
 
@@ -304,8 +305,16 @@ class ScreenshotTest {
     @Test
     fun carKnobFocus() {
         render(Page.CAR)
-        knob(UiAction.FocusNext, UiAction.ScrollDown, UiAction.ScrollDown, UiAction.ScrollDown, UiAction.ScrollDown) // → Cameras
+        knob(UiAction.FocusNext) // → Original screen, the only action (no cameras on this car)
         capture("car_focus")
+    }
+
+    @Test
+    fun carEngineOff() {
+        // What this car really reports (2026-11-21): range 0 even at 702 rpm (no Range cell), the odometer, no
+        // average speed yet ("Parked"), no trip yet.
+        fake.withCar(Samples.carParked.copy(outsideTempC = 26f, rangeKm = null, rpm = 702, odometerKm = 70_129L, avgSpeedKmh = null, tripTimeMin = 0))
+        shoot("car_engine_off", Page.CAR)
     }
 
     @Test
@@ -322,6 +331,48 @@ class ScreenshotTest {
         render(Page.APPS)
         knob(UiAction.FocusNext, UiAction.FocusNext) // Spotify: locked
         capture("apps_moving")
+    }
+
+    @Test
+    fun appsWithOwnerApps() {
+        // The owner's own apps keep their icons, drawn on one standard plate (AppCatalog.iconBitmap): an adaptive icon
+        // loses its own background, a legacy one keeps its shape at the same size. ROM utilities never show.
+        installApps()
+        val pm = shadowOf(RuntimeEnvironment.getApplication().packageManager)
+        val glyph = Bitmap.createBitmap(108, 108, Bitmap.Config.ARGB_8888).also { b ->
+            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt(); style = Paint.Style.STROKE; strokeWidth = 7f }
+            Canvas(b).apply { drawCircle(54f, 54f, 22f, p); drawCircle(54f, 54f, 8f, p) }
+        }
+        val res = RuntimeEnvironment.getApplication().resources
+        val adaptive = android.graphics.drawable.AdaptiveIconDrawable(
+            android.graphics.drawable.ColorDrawable(0xFFF43E37.toInt()),
+            android.graphics.drawable.BitmapDrawable(res, glyph),
+        )
+        val legacy = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888).also { b ->
+            val c = Canvas(b)
+            c.drawCircle(48f, 48f, 46f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF2563EB.toInt() })
+            c.drawCircle(48f, 48f, 16f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() })
+        }
+        listOf(
+            Triple("au.com.shiftyjelly.pocketcasts", "Pocket Casts", adaptive),
+            Triple("com.owner.weather", "Weather", android.graphics.drawable.BitmapDrawable(res, legacy)),
+            Triple("com.android.calculator2", "Calculator", android.graphics.drawable.ColorDrawable(0xFF888888.toInt())),
+        ).forEach { (pkg, label, icon) ->
+            val info = ResolveInfo().apply {
+                activityInfo = ActivityInfo().apply {
+                    packageName = pkg
+                    name = "$pkg.Main"
+                    applicationInfo = ApplicationInfo().apply {
+                        packageName = pkg
+                        flags = if (pkg.startsWith("com.android.")) ApplicationInfo.FLAG_SYSTEM else 0
+                    }
+                }
+                nonLocalizedLabel = label
+            }
+            pm.addResolveInfoForIntent(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), info)
+            pm.setUnbadgedApplicationIcon(pkg, icon)
+        }
+        shoot("apps_owner_apps", Page.APPS)
     }
 
     @Test
@@ -398,6 +449,13 @@ class ScreenshotTest {
     }
 
     @Test
+    fun lowTyreWarningOnAPageWithoutTheMap() {
+        // No map on the Car page: the alert is centred on the whole screen.
+        fake.overlays.post(OverlayEvent.Warning("tyre", WarningKind.LOW_TYRE, "Low tyre pressure", "Front right 1.8 bar"))
+        shoot("overlay_warning_car", Page.CAR)
+    }
+
+    @Test
     fun climateFeedback() {
         fake.overlays.post(OverlayEvent.ClimateFeedback(Climate(21.5f, 22f, fan = 4, auto = true, ac = true, recirc = false, defrost = false)))
         shoot("overlay_climate")
@@ -430,8 +488,8 @@ class ScreenshotTest {
 
     private fun installApps() {
         val pm = shadowOf(RuntimeEnvironment.getApplication().packageManager)
-        // ZLink (CarPlay) installed and unhidden, as deploy/install.sh leaves it.
-        listOf(Packages.WAZE, Packages.SPOTIFY, Packages.YT_MUSIC, Packages.ZLINK, Packages.GOOGLE_MAPS, Packages.PLAY_STORE).forEach { pkg ->
+        // ZLink (CarPlay) hidden, as deploy/install.sh leaves it: no launcher entry, and its tile is still there.
+        listOf(Packages.WAZE, Packages.SPOTIFY, Packages.YT_MUSIC, Packages.GOOGLE_MAPS, Packages.PLAY_STORE).forEach { pkg ->
             val info = ResolveInfo().apply {
                 activityInfo = ActivityInfo().apply {
                     packageName = pkg

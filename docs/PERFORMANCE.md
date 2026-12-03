@@ -33,6 +33,19 @@ What was checked at the merge of the audited areas (2026-11-21), what each area 
 - The theme's window background is `#060608`, so there is no white flash.
 - The stock-launcher check runs from `CarCoreService` after a 6 s grace period, so the boot-time flash of the stock `Launcher` never competes with Home's first frame.
 
+## Display and frame budget
+
+The head unit's panel refreshes at **47.35 Hz**, not 60 Hz (read on the car, 2026-11-21: 1920x720 at density 240).
+One vsync is therefore **21.1 ms** (1000 / 47.35), and that is the budget for a frame from input to the end of
+RenderThread work; "full rate" in J2/L7 means 47.35 fps. Consequences:
+
+- Choreographer, Compose animations and `withFrameNanos` tick at 47.35 Hz, so springs and the A4 drift sample at
+  21.1 ms steps. Motion is time-based (dp/dt per second), so speeds are the same as at 60 Hz; only the sampling is
+  coarser.
+- `gfxinfo` judges jank against the reported refresh period: a "janky" frame here is one over 21.1 ms. When reading
+  `deploy/collect.sh` output, compare the 90th/95th percentiles with 21.1 ms, not 16.7 ms.
+- Per-frame costs measured as "under 2 ms" (blob background) are under a tenth of the budget.
+
 ## Rendering
 
 ### Background blobs (`ui/components/BlobBackground.kt`)
@@ -174,18 +187,43 @@ What was checked at the merge of the audited areas (2026-11-21), what each area 
   - `Log.d/v` are stripped in release (I4).
 - The release build passes R8 and lint-vital.
 
-## Still to measure on the car (commands for the supervised deployment step)
+## Still to measure on the car (device check, `docs/CAR-TEST.md` session 3)
+
+**AOT compile.** `deploy/install.sh` (after the reboot) and `deploy/update.sh` run
+`cmd package compile -m speed -f app.clahome`, so the first animations aren't interpreted or JIT-compiled (L7).
+Check: `adb shell dumpsys package app.clahome | grep status=` shows `[status=speed]`. Undo:
+`cmd package compile --reset app.clahome` (`deploy/rollback.sh` runs it).
+
+**Per-moment frame stats** with `deploy/collect.sh` (read-only; `--reset-gfx` only resets CLA Home's frame stats, after
+the capture):
 
 ```sh
 export ANDROID_SERIAL=192.168.100.15:5678
-adb shell am start -W -n app.clahome/.HomeActivity          # TotalTime: first frame, target < 1500 ms
-adb shell dumpsys gfxinfo app.clahome reset; sleep 30; adb shell dumpsys gfxinfo app.clahome   # janky frames, 90th/99th pct
-adb shell top -n 1 | grep -E 'app.clahome|logcat'           # CPU while parked on Home with music, incl. both logcat children
-adb shell dumpsys meminfo app.clahome                       # PSS (expect < 100 MB)
+deploy/collect.sh --label before-moment --reset-gfx     # stats start from zero now
+# do one moment for ~30 s (Home idle with music, page changes, knob spins, driving)
+deploy/collect.sh --label moment --framestats          # gfxinfo.txt covers only that moment
+```
+
+`summary.txt` gives the janky-frame percentage and the 90th percentile; `gfxinfo.txt` has the full histogram (and
+per-frame timings with `--framestats`); `meminfo.txt` the PSS (expect < 100 MB); `top.txt` CPU; `checks.txt` lists
+CLA Home's processes and its logcat children (`ps -A`, both logcat followers should be children of app.clahome) and
+the log buffer sizes; `dump.txt` the per-CAN-frame-type rates (`car.frame.0x36` is the speed frame) and the overall
+frame rate.
+
+**Cold start** (restarts CLA Home; parked):
+
+```sh
+adb shell am force-stop app.clahome
+adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.HOME   # TotalTime: target < 1500 ms
 ```
 
 Things to watch:
-- Whether the `Visualizer` returns real data or silence on this unit's audio path. Diagnostics show `real` or `synthetic`.
-- How long the stock `Launcher` flash lasts at boot.
-- GPU time for the three layer-isolated blobs at 1920×720 on the Mali-G72. It should be far below the 2 ms budget, but it hasn't been measured.
-- CPU of the BT audio logcat child. If it ever shows up in `top`, share the car pipeline's lines instead (`docs/requests/media.md`).
+- Whether the `Visualizer` returns real data or silence on this unit's audio path (`dump.txt` `visualizer: REAL` or
+  `SYNTHETIC`).
+- How long the stock `Launcher` flash lasts at boot (stopwatch; `checks.txt` boot timing properties).
+- GPU time for the three layer-isolated blobs at 1920×720 on the Mali-G72. It should be far below the 2 ms budget, but
+  it hasn't been measured (`--framestats`).
+- CPU of the BT audio logcat child. If it ever shows up in `top.txt`, share the car pipeline's lines instead
+  (`docs/requests/media.md`).
+- The service dump itself costs nothing until it runs: its per-frame-type rates come from one `logcat -d` (capped at
+  3 s; `--no-frames` skips it).

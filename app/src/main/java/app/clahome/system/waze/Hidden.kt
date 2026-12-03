@@ -4,7 +4,11 @@ import android.annotation.SuppressLint
 import android.app.ActivityOptions
 import android.content.Context
 import android.content.Intent
+import android.graphics.Rect
+import android.hardware.display.VirtualDisplay
+import android.view.SurfaceView
 import android.view.View
+import java.lang.reflect.Field
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 
@@ -69,6 +73,34 @@ internal object Hidden {
         runCatching { activityViewRelease?.invoke(view) }
     }
 
+    private fun activityViewField(name: String): Field? =
+        activityViewClass?.let { c -> runCatching { c.getDeclaredField(name).apply { isAccessible = true } }.getOrNull() }
+
+    private val activityViewDisplayField: Field? by lazy { activityViewField("mVirtualDisplay") }
+    private val activityViewSurfaceField: Field? by lazy { activityViewField("mSurfaceView") }
+
+    /**
+     * The ActivityView's own virtual display (AOSP 9 `ActivityView.mVirtualDisplay`), null until its surface first
+     * exists, after release, or if the field can't be read on this ROM. [VirtualDisplay] itself is public API: its
+     * `resize` is what ActivityView calls when its surface changes size.
+     */
+    fun virtualDisplay(view: View): VirtualDisplay? = try {
+        activityViewDisplayField?.get(view) as? VirtualDisplay
+    } catch (e: ReflectiveOperationException) {
+        null
+    } catch (e: RuntimeException) {
+        null
+    }
+
+    /** The ActivityView's SurfaceView (`ActivityView.mSurfaceView`), to follow its surface's life. */
+    fun surfaceView(view: View): SurfaceView? = try {
+        activityViewSurfaceField?.get(view) as? SurfaceView
+    } catch (e: ReflectiveOperationException) {
+        null
+    } catch (e: RuntimeException) {
+        null
+    }
+
     private val activityManager: Any? by lazy {
         runCatching { android.app.ActivityManager::class.java.getMethod("getService").invoke(null) }.getOrNull()
     }
@@ -89,13 +121,18 @@ internal object Hidden {
     private val stackDisplayId by lazy { stackField("displayId") }
     private val stackTaskNames by lazy { stackField("taskNames") }
     private val stackTopActivity by lazy { stackField("topActivity") }
+    private val stackBounds by lazy { stackField("bounds") }
+    private val stackVisible by lazy { stackField("visible") }
+
+    /** One activity stack holding a task of the package: its display, bounds (null if unreadable) and visibility. */
+    data class StackSnapshot(val displayId: Int, val bounds: Rect?, val visible: Boolean?)
 
     /**
-     * Display ids of the activity stacks that hold a task of [pkg] (AOSP 9 `IActivityManager.getAllStackInfos`, needs
+     * The activity stacks that hold a task of [pkg] (AOSP 9 `IActivityManager.getAllStackInfos`, needs
      * MANAGE_ACTIVITY_STACKS). Empty = no such task (e.g. its process died and the task went with it). null = the
      * stack list can't be read on this ROM; callers then fall back to weaker evidence.
      */
-    fun displaysWithPackage(pkg: String): Set<Int>? {
+    fun stacksWithPackage(pkg: String): List<StackSnapshot>? {
         val am = activityManager ?: return null
         val m = getAllStackInfos ?: return null
         val displayField = stackDisplayId ?: return null
@@ -106,13 +143,19 @@ internal object Hidden {
                 val names = namesField.get(info) as? Array<*>
                 val top = stackTopActivity?.get(info) as? android.content.ComponentName
                 names.orEmpty().any { (it as? String)?.startsWith("$pkg/") == true } || top?.packageName == pkg
-            }.mapNotNull { displayField.get(it) as? Int }.toSet()
+            }.mapNotNull { info ->
+                val display = displayField.get(info) as? Int ?: return@mapNotNull null
+                StackSnapshot(display, (stackBounds?.get(info) as? Rect)?.let(::Rect), stackVisible?.get(info) as? Boolean)
+            }
         } catch (e: ReflectiveOperationException) {
             null
         } catch (e: RuntimeException) {
             null // SecurityException without the permission, or a ROM change.
         }
     }
+
+    /** Display ids of [stacksWithPackage]; same null/empty meaning. */
+    fun displaysWithPackage(pkg: String): Set<Int>? = stacksWithPackage(pkg)?.map { it.displayId }?.toSet()
 
     /** Package of the top activity of the focused stack (what the driver sees), or null if it can't be read. */
     fun focusedTopPackage(): String? {

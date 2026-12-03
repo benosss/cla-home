@@ -59,20 +59,36 @@ import app.clahome.ui.theme.titleStyle
 internal class OverlayActions(val answer: () -> Unit, val hangUp: () -> Unit, val dismiss: (String) -> Unit)
 
 /**
- * Overlay geometry (docs/DESIGN.md "Overlays"), in screen px. Everything sits left of the Waze panel
- * (x < 1168) and only that area is ever dimmed; the volume pill is the one element the approved design
- * (REQUIREMENTS B8, driver's side) places at the right edge.
+ * Overlay geometry (docs/DESIGN.md "Overlays"), in screen px.
+ *
+ * Alerts (safety, warning, "Route from iPhone") and the climate card are one compact pill at the top, centred in the
+ * part of the screen that isn't the map (owner, 2026-11-21: "centered on the screen but not in the way of anything
+ * important"): on Home between the rail and the Waze panel, on the other pages across the whole screen. The pill
+ * ends above the Home clock's digits, so the time stays readable under an alert, and on Home it never reaches the
+ * Waze panel (G3). The call card, the active-call banner and the volume pill keep their places.
  */
 internal object OverlayGeometry {
-    const val BANNER_X = Tokens.CONTENT_X // 160
-    const val BANNER_RIGHT = 1144
-    const val BANNER_TOP = Tokens.PAD
-    const val BANNER_H = 112
+    /** The area left of the Waze panel on Home: from the rail's right gap to the panel's left gap. */
+    const val HOME_AREA_LEFT = Tokens.CONTENT_X // 160
+    const val HOME_AREA_RIGHT = Tokens.WAZE_X - Tokens.GAP // 1144
+
+    const val BANNER_W = 760
+    const val BANNER_H = 80
+    const val BANNER_TOP = 16
+
+    /** Top of the Home clock's digits (88 px SemiBold in the info card, measured on the golden: y 104-167). */
+    const val HOME_CLOCK_DIGITS_TOP = 104
+
+    /** The answered-call banner keeps the original banner slot (the call UI doesn't move). */
+    const val CALL_BANNER_X = Tokens.CONTENT_X // 160
+    const val CALL_BANNER_TOP = Tokens.PAD
+    const val CALL_BANNER_W = 1144 - CALL_BANNER_X
+    const val CALL_BANNER_H = 112
+
     const val CALL_X = 520
     const val CALL_TOP = 48
     const val CALL_W = 640
     const val DIM_RIGHT = Tokens.WAZE_X // 1168
-    const val BANNER_W = BANNER_RIGHT - BANNER_X
     const val VOLUME_W = 104
     const val VOLUME_X = Tokens.SCREEN_W - Tokens.PAD - VOLUME_W // 1792
 
@@ -80,6 +96,10 @@ internal object OverlayGeometry {
     const val VOLUME_TOP = 152
     const val VOLUME_BOTTOM_MARGIN = 110
     const val VOLUME_H = Tokens.SCREEN_H - VOLUME_TOP - VOLUME_BOTTOM_MARGIN
+
+    /** Left edge of the alert pill: centred between the rail and the map on Home (272), on the screen elsewhere (580). */
+    fun bannerX(wazeOnScreen: Boolean): Int =
+        if (wazeOnScreen) (HOME_AREA_LEFT + HOME_AREA_RIGHT - BANNER_W) / 2 else (Tokens.SCREEN_W - BANNER_W) / 2
 }
 
 /** The safety banner's second line: a pink that follows the night whites (A11), never brighter than them. */
@@ -136,6 +156,7 @@ internal fun OverlayLayer(
     route: SharedRoute? = null,
     wazeOnScreen: Boolean = true,
 ) {
+    val bannerX = OverlayGeometry.bannerX(wazeOnScreen)
     AnimatedContent(
         targetState = event,
         contentKey = { it?.key },
@@ -150,9 +171,9 @@ internal fun OverlayLayer(
                 } else {
                     CallCard(e.call, nowMs, a, focus, dimRight = callDimRight(wazeOnScreen))
                 }
-                is OverlayEvent.SafetyAlert -> SafetyBanner(e)
-                is OverlayEvent.Warning -> WarningBanner(e, focus.isFocused(0)) { a.dismiss(e.key) }
-                is OverlayEvent.ClimateFeedback -> ClimateCard(e.climate)
+                is OverlayEvent.SafetyAlert -> SafetyBanner(e, bannerX)
+                is OverlayEvent.Warning -> WarningBanner(e, bannerX, focus.isFocused(0)) { a.dismiss(e.key) }
+                is OverlayEvent.ClimateFeedback -> ClimateCard(e.climate, bannerX)
                 is OverlayEvent.VolumeFeedback -> VolumePill(e)
                 null -> Unit
             }
@@ -160,7 +181,7 @@ internal fun OverlayLayer(
     }
     // Lowest priority ("everything else", G1.6): only while no overlay is up, so it never hides an alert.
     AnimatedVisibility(visible = route != null && event == null, enter = fadeIn(tween(150)), exit = fadeOut(tween(150))) {
-        route?.let { RouteBanner(it) }
+        route?.let { RouteBanner(it, bannerX) }
     }
 }
 
@@ -216,7 +237,7 @@ private fun CallCard(call: CallState, nowMs: State<Long>, a: OverlayActions, foc
 }
 
 /**
- * An answered call (G1/G3): a compact banner in the banner slot, with no dim and no touch swallowing, so the rail,
+ * An answered call (G1/G3): a compact banner in the original banner slot (the call UI keeps its place), with no dim and no touch swallowing, so the rail,
  * the pages and the music transport stay usable for the whole call. Hang up is a touch target here and on the wheel.
  */
 @Composable
@@ -225,8 +246,8 @@ private fun ActiveCallBanner(call: CallState.Active, nowMs: State<Long>, a: Over
     val shape = RoundedCornerShape(Radius.PANEL.px)
     Row(
         Modifier
-            .offset(OverlayGeometry.BANNER_X.px, OverlayGeometry.BANNER_TOP.px)
-            .size(OverlayGeometry.BANNER_W.px, OverlayGeometry.BANNER_H.px)
+            .offset(OverlayGeometry.CALL_BANNER_X.px, OverlayGeometry.CALL_BANNER_TOP.px)
+            .size(OverlayGeometry.CALL_BANNER_W.px, OverlayGeometry.CALL_BANNER_H.px)
             .background(Color(0xF718181C), shape)
             .border(1.px, Tokens.CardBorder, shape)
             .padding(start = 20.px, end = 12.px),
@@ -281,56 +302,64 @@ internal fun issueText(issues: List<SafetyIssue>): String {
     return if (names.size <= 1) names.firstOrNull().orEmpty() else "${names[0]} + ${names.size - 1} more"
 }
 
-/** Dark red banner while moving; stays until fixed, never flashes. */
+/** The pill shape every alert shares: fully rounded ends. */
+private val PillShape = RoundedCornerShape(percent = 50)
+
+/** "Title · detail" on one line: the title bold and bright, the detail in the secondary style. Ellipsised at the end. */
 @Composable
-private fun SafetyBanner(e: OverlayEvent.SafetyAlert) {
-    SafetyBannerBody(e, Modifier.offset(OverlayGeometry.BANNER_X.px, OverlayGeometry.BANNER_TOP.px))
+private fun TitleAndDetail(title: String, detail: String?, titleStyle: TextStyle, detailStyle: TextStyle, modifier: Modifier = Modifier) {
+    val line = buildAnnotatedString {
+        withStyle(titleStyle.toSpanStyle()) { append(title) }
+        if (!detail.isNullOrEmpty()) withStyle(detailStyle.toSpanStyle()) { append("  ·  "); append(detail) }
+    }
+    BasicText(line, modifier = modifier, style = titleStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
-/** The safety banner itself, [OverlayGeometry.BANNER_W] × [OverlayGeometry.BANNER_H] (also drawn outside Home). */
+/** Dark red pill while moving; stays until fixed, never flashes. */
+@Composable
+private fun SafetyBanner(e: OverlayEvent.SafetyAlert, x: Int) {
+    SafetyBannerBody(e, Modifier.offset(x.px, OverlayGeometry.BANNER_TOP.px))
+}
+
+/** The safety pill itself, [OverlayGeometry.BANNER_W] × [OverlayGeometry.BANNER_H] (also drawn outside Home). */
 @Composable
 internal fun SafetyBannerBody(e: OverlayEvent.SafetyAlert, modifier: Modifier = Modifier) {
     val ink = LocalInk.current
-    val shape = RoundedCornerShape(Radius.PANEL.px)
     Row(
         modifier
             .size(OverlayGeometry.BANNER_W.px, OverlayGeometry.BANNER_H.px)
-            .clip(shape)
+            .clip(PillShape)
             .background(Tokens.CriticalSurface)
-            .border(2.px, Tokens.Critical, shape),
+            .border(3.px, Tokens.Critical, PillShape)
+            .padding(start = 28.px, end = 32.px),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.width(10.px).fillMaxHeight().background(Tokens.Critical))
-        Spacer(Modifier.width(28.px))
-        Icon(Icons.Alert, 56, Tokens.Critical)
-        Spacer(Modifier.width(24.px))
-        Column {
-            BasicText(issueText(e.issues), style = titleStyle(color = ink.primary), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(4.px))
-            BasicText("You're moving at ${e.speedKmh} km/h", style = secondaryStyle(color = safetySubline(ink.primary)))
-        }
+        Icon(Icons.Alert, 44, Tokens.Critical)
+        Spacer(Modifier.width(18.px))
+        BasicText(issueText(e.issues), modifier = Modifier.weight(1f), style = titleStyle(color = ink.primary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.width(16.px))
+        Figures("${e.speedKmh} km/h", bodyStyle(bold = true, color = safetySubline(ink.primary)))
     }
 }
 
 @Composable
-private fun WarningBanner(e: OverlayEvent.Warning, focused: Boolean, onDismiss: () -> Unit) {
-    val shape = RoundedCornerShape(Radius.PANEL.px)
+private fun WarningBanner(e: OverlayEvent.Warning, x: Int, focused: Boolean, onDismiss: () -> Unit) {
+    val ink = LocalInk.current
     Row(
         Modifier
-            .offset(OverlayGeometry.BANNER_X.px, OverlayGeometry.BANNER_TOP.px)
-            .size((OverlayGeometry.BANNER_RIGHT - OverlayGeometry.BANNER_X).px, OverlayGeometry.BANNER_H.px)
-            .background(Tokens.WarningSurface, shape)
-            .border(2.px, Tokens.Warning, shape)
-            .padding(start = 32.px, end = 14.px),
+            .offset(x.px, OverlayGeometry.BANNER_TOP.px)
+            .size(OverlayGeometry.BANNER_W.px, OverlayGeometry.BANNER_H.px)
+            .background(Tokens.WarningSurface, PillShape)
+            .border(2.px, Tokens.Warning, PillShape)
+            .padding(start = 28.px),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Alert, 48, Tokens.Warning)
-        Spacer(Modifier.width(24.px))
-        Column(Modifier.weight(1f)) {
-            BasicText(e.title, style = titleStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            e.detail?.let {
-                Spacer(Modifier.height(4.px))
-                BasicText(it, style = secondaryStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Icon(Icons.Alert, 40, Tokens.Warning)
+        Spacer(Modifier.width(18.px))
+        TitleAndDetail(e.title, e.detail, ink.primary, Tokens.Sub, Modifier.weight(1f))
+        // The whole 80 x 80 end of the bar is the dismiss target (A8); the visible round button sits inside it.
+        Box(Modifier.size(OverlayGeometry.BANNER_H.px).tap(onClick = onDismiss), contentAlignment = Alignment.Center) {
+            IconTile(Icons.Close, size = 56, iconSize = 30, round = true, background = Tokens.Button, focused = focused, contentDescription = "Dismiss")
             }
         }
         IconTile(Icons.Close, size = 84, iconSize = 36, background = Tokens.Button, focused = focused, contentDescription = "Dismiss", onClick = onDismiss)
@@ -350,43 +379,40 @@ internal fun climateItems(c: Climate): List<String> = if (!c.on) listOf("Climate
 /** 7 fan steps (0 = off) shown as 5 bars. */
 internal fun fanBars(fan: Int): Int = ((fan.coerceIn(0, 7) * 5 + 6) / 7).coerceIn(0, 5)
 
-/** Read-only climate card over the info column, hidden 4 s after the last change. */
+/** Read-only climate pill in the alert slot, hidden 4 s after the last change. */
 @Composable
-private fun ClimateCard(c: Climate) {
+private fun ClimateCard(c: Climate, x: Int) {
     val ink = LocalInk.current
-    val shape = RoundedCornerShape(Radius.PANEL.px)
-    Column(
+    // With the system off the temperatures are only set points: grey, not live white (B7).
+    val tempColor = if (c.on) ink.primary else Tokens.Sub
+    Row(
         Modifier
-            .offset(Tokens.CONTENT_X.px, Tokens.PAD.px)
-            .size(Tokens.INFO_W.px, Tokens.USABLE_H.px)
-            .background(Color(0xFF18181C), shape)
-            .border(1.px, Tokens.CardBorder, shape)
-            .padding(36.px),
-        verticalArrangement = Arrangement.SpaceBetween,
+            .offset(x.px, OverlayGeometry.BANNER_TOP.px)
+            .size(OverlayGeometry.BANNER_W.px, OverlayGeometry.BANNER_H.px)
+            .background(Color(0xF718181C), PillShape)
+            .border(1.px, Tokens.CardBorder, PillShape)
+            .padding(horizontal = 32.px),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        BasicText("Climate", style = titleStyle())
-        Row(Modifier.fillMaxWidth()) {
-            listOf("Left" to c.leftC, "Right" to c.rightC).forEach { (side, t) ->
-                Column(Modifier.weight(1f)) {
-                    BasicText(side, style = secondaryStyle())
-                    Spacer(Modifier.height(4.px))
-                    // With the system off these are only set points: grey, not live white (B7).
-                    Figures(Format.temp(t) ?: "—", bigStyle(color = if (c.on) ink.primary else Tokens.Sub))
-                }
+        Icon(Icons.Fan, 34, ink.silver)
+        Spacer(Modifier.width(14.px))
+        val lit = fanBars(c.fan)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.px), verticalAlignment = Alignment.Bottom) {
+            repeat(5) { i ->
+                Box(Modifier.size(10.px, (12 + i * 6).px).background(if (i < lit) ink.silver else Color(0x33FFFFFF), RoundedCornerShape(percent = 25)))
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Fan, 40, ink.silver)
-            Spacer(Modifier.width(20.px))
-            val lit = fanBars(c.fan)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.px), verticalAlignment = Alignment.Bottom) {
-                repeat(5) { i ->
-                    Box(Modifier.size(14.px, (16 + i * 8).px).background(if (i < lit) ink.silver else Color(0x33FFFFFF), RoundedCornerShape(percent = 25)))
-                }
-            }
+        Spacer(Modifier.width(28.px))
+        // The two set points as separate items, the side as a short grey label before each (DESIGN-v3: no dots).
+        listOf("L" to c.leftC, "R" to c.rightC).forEach { (side, t) ->
+            BasicText(side, style = secondaryStyle(), modifier = Modifier.alignByBaseline())
+            Spacer(Modifier.width(8.px))
+            Figures(Format.temp(t) ?: "—", titleStyle(color = tempColor), Modifier.alignByBaseline())
+            Spacer(Modifier.width(24.px))
         }
-        Column(verticalArrangement = Arrangement.spacedBy(8.px)) {
-            climateItems(c).forEach { BasicText(it, style = bodyStyle(color = ink.silver)) }
+        // The settings as separate items with gaps; the last one gives way if the row is tight.
+        Row(Modifier.weight(1f).alignByBaseline(), horizontalArrangement = Arrangement.spacedBy(18.px)) {
+            climateItems(c).forEach { BasicText(it, style = secondaryStyle(color = ink.silver), maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
     }
 }
@@ -423,30 +449,25 @@ internal fun VolumePillBody(e: OverlayEvent.VolumeFeedback, modifier: Modifier =
 }
 
 /**
- * "Route from iPhone" (REQUIREMENTS C6): a short confirmation that Waze is starting the shared route, in the
- * banner slot (left and middle only, never over the map).
+ * "Route from iPhone" (REQUIREMENTS C6): a short confirmation that Waze is starting the shared route, in the alert
+ * slot (never over the map).
  */
 @Composable
-private fun RouteBanner(route: SharedRoute) {
+private fun RouteBanner(route: SharedRoute, x: Int) {
     val ink = LocalInk.current
-    val shape = RoundedCornerShape(Radius.PANEL.px)
     Row(
         Modifier
-            .offset(OverlayGeometry.BANNER_X.px, OverlayGeometry.BANNER_TOP.px)
-            .size((OverlayGeometry.BANNER_RIGHT - OverlayGeometry.BANNER_X).px, OverlayGeometry.BANNER_H.px)
-            .background(Color(0xF518181C), shape)
-            .border(2.px, Tokens.Ok, shape)
-            .padding(horizontal = 32.px),
+            .offset(x.px, OverlayGeometry.BANNER_TOP.px)
+            .size(OverlayGeometry.BANNER_W.px, OverlayGeometry.BANNER_H.px)
+            .background(Color(0xF518181C), PillShape)
+            .border(2.px, Tokens.Ok, PillShape)
+            .padding(start = 14.px, end = 32.px),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(64.px).background(Tokens.Ok.copy(alpha = 0.12f), RoundedCornerShape(Radius.CONTROL.px)), contentAlignment = Alignment.Center) {
-            Icon(Icons.Navigation, 34, Tokens.Ok)
+        Box(Modifier.size(52.px).background(Tokens.Ok.copy(alpha = 0.12f), RoundedCornerShape(Radius.CONTROL.px)), contentAlignment = Alignment.Center) {
+            Icon(Icons.Navigation, 30, Tokens.Ok)
         }
-        Spacer(Modifier.width(24.px))
-        Column(Modifier.weight(1f)) {
-            BasicText("Route from iPhone", style = titleStyle(color = ink.primary))
-            Spacer(Modifier.height(4.px))
-            BasicText(route.label, style = secondaryStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
+        Spacer(Modifier.width(18.px))
+        TitleAndDetail("Route from iPhone", route.label, text(30, FontWeight.Bold, color = ink.primary), sub(24), Modifier.weight(1f))
     }
 }

@@ -41,6 +41,7 @@ import app.clahome.core.MediaColors
 import app.clahome.core.MediaState
 import app.clahome.core.NextTurn
 import app.clahome.core.Packages
+import app.clahome.core.QueueItem
 import app.clahome.core.RepeatMode
 import app.clahome.ui.BindKnobFocus
 import app.clahome.ui.Format
@@ -91,6 +92,8 @@ internal class MediaActions(
     val shuffle: () -> Unit,
     val repeat: () -> Unit,
     val like: () -> Unit,
+    /** Plays an Up next entry (`MediaRepository.skipToQueueItem`). */
+    val skipToQueueItem: (QueueItem) -> Unit = {},
 )
 
 private const val SOURCES_W = 360
@@ -103,10 +106,16 @@ private val NEXT_W = Tokens.SCREEN_W - Tokens.PAD - NEXT_X
 internal fun MediaPage(m: MediaModel, a: MediaActions) {
     val focus = LocalKnobFocus.current
     val sources = mediaSources(m.media, m.moving, a)
-    // Knob order: the four sources, then the transport row left to right (only the controls that exist).
+    // Knob order: the four sources, the transport row left to right (only the controls that exist), then Up next.
     val transport = transportControls(m.media, a)
-    BindKnobFocus(sources.size + transport.size) { i ->
-        if (i < sources.size) sources[i].takeIf { !it.locked }?.onClick?.invoke() else transport[i - sources.size].action()
+    val queue = upNextRows(m.media)
+    val queueBase = sources.size + transport.size
+    BindKnobFocus(queueBase + queue.size) { i ->
+        when {
+            i < sources.size -> sources[i].takeIf { !it.locked }?.onClick?.invoke()
+            i < queueBase -> transport[i - sources.size].action()
+            else -> queue[i - queueBase].takeIf { it.playable }?.let(a.skipToQueueItem)
+        }
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -117,7 +126,7 @@ internal fun MediaPage(m: MediaModel, a: MediaActions) {
             }
         }
         NowPlayingCard(m, a, transport, Modifier.offset(NOW_X.px, Tokens.PAD.px).size(NOW_W.px, Tokens.USABLE_H.px), focusBase = sources.size)
-        UpNextCard(m, Modifier.offset(NEXT_X.px, Tokens.PAD.px).size(NEXT_W.px, Tokens.USABLE_H.px))
+        UpNextCard(m, queue, a, Modifier.offset(NEXT_X.px, Tokens.PAD.px).size(NEXT_W.px, Tokens.USABLE_H.px), focusBase = queueBase)
     }
 }
 
@@ -353,9 +362,23 @@ private fun NowPlayingCard(m: MediaModel, a: MediaActions, transport: List<Trans
     }
 }
 
+/** Up next rows on the Media page: at most [UP_NEXT_ROWS] (A12 caps lists at 6 while moving). */
+internal const val UP_NEXT_ROWS = 4
+
+internal fun upNextRows(media: MediaState?): List<QueueItem> = media?.queue.orEmpty().take(UP_NEXT_ROWS)
+
+/** What Up next says when it has no rows. */
+internal fun upNextEmptyText(media: MediaState?): String = when {
+    media == null -> "Nothing queued"
+    isBluetoothSource(media.appPackage) -> "The phone doesn't share its queue"
+    media.queueShared -> "Nothing after this song"
+    else -> "The app doesn't share its queue"
+}
+
 @Composable
-private fun UpNextCard(m: MediaModel, modifier: Modifier) {
+private fun UpNextCard(m: MediaModel, queue: List<QueueItem>, a: MediaActions, modifier: Modifier, focusBase: Int) {
     val ink = LocalInk.current
+    val focus = LocalKnobFocus.current
     ClaCard(modifier, padding = 28) {
         Column(Modifier.fillMaxSize()) {
             m.nextTurn?.let { turn ->
@@ -364,19 +387,25 @@ private fun UpNextCard(m: MediaModel, modifier: Modifier) {
             }
             BasicText("Up next", style = secondaryStyle())
             Spacer(Modifier.height(12.px))
-            val media = m.media
-            val queue = media?.queue.orEmpty().take(4)
             if (queue.isEmpty()) {
-                BasicText(if (media == null) "Nothing queued" else "${media.appLabel} doesn't share its queue", style = bodyStyle(color = LocalInk.current.silver), maxLines = 2)
+                BasicText(upNextEmptyText(m.media), style = bodyStyle(color = ink.silver), maxLines = 2)
             }
             // Thumbnails only when the app shares artwork: a column of empty placeholder squares says nothing.
             val showArt = queue.any { it.art != null }
-            queue.forEach { item ->
-                Row(Modifier.fillMaxWidth().height(88.px), verticalAlignment = Alignment.CenterVertically) {
+            queue.forEachIndexed { i, item ->
+                // A tap plays it in the app (skipToQueueItem); an entry without a queue id can't be played.
+                Row(
+                    Modifier
+                        .focusRing(focus.isFocused(focusBase + i), Radius.CONTROL)
+                        .fillMaxWidth()
+                        .height(88.px)
+                        .tap(enabled = item.playable) { a.skipToQueueItem(item) },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     if (showArt) {
                         Box(Modifier.size(64.px).clip(RoundedCornerShape(Radius.CONTROL.px)).background(Color(0xFF1A1A1F)), contentAlignment = Alignment.Center) {
                             val art = item.art
-                            if (art != null) Image(art, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                            if (art != null) Image(art, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alpha = if (m.night) 0.7f else 1f)
                             else Icon(Icons.Music, 28, ink.silver.copy(alpha = 0.35f))
                         }
                         Spacer(Modifier.width(18.px))

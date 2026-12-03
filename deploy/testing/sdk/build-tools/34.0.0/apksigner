@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# TEST DOUBLE for deploy/*.sh: a fake `apksigner verify --print-certs` (DeployScriptsTest and dry-run rehearsals set
+# ANDROID_HOME=deploy/testing/sdk). Prints the signer FAKE_APK_SIGNER (default: the AOSP test platform key) for any
+# existing file. Never used by the Gradle build, which uses the real SDK.
+set -euo pipefail
+[[ "${1:-}" == "verify" ]] || { echo "fake apksigner: only 'verify --print-certs' is supported" >&2; exit 2; }
+apk="${*: -1}"
+[[ -f "$apk" ]] || { echo "ERROR: $apk not found" >&2; exit 1; }
+echo "Signer #1 certificate DN: CN=Android, OU=Android, O=Android, L=Mountain View, ST=California, C=US"
+echo "Signer #1 certificate SHA-256 digest: 0000000000000000000000000000000000000000000000000000000000000000"
+echo "Signer #1 certificate SHA-1 digest: ${FAKE_APK_SIGNER:-27196e386b875e76adf700e7ea84e4c6eee33dfa}"

@@ -10,6 +10,7 @@ import app.clahome.core.AppEnvironment
 import app.clahome.core.AppServices
 import app.clahome.core.CallState
 import app.clahome.core.CallSource
+import app.clahome.core.CarPlay
 import app.clahome.core.CarDataSource
 import app.clahome.core.ConnectivityProvider
 import app.clahome.core.DataUsageProvider
@@ -32,6 +33,7 @@ import app.clahome.core.WazeHost
 import app.clahome.core.WeatherProvider
 import app.clahome.media.MediaModule
 import app.clahome.system.SystemModule
+import app.clahome.system.carplay.CarPlayModule
 import app.clahome.ui.UiModule
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -99,6 +101,7 @@ class AppGraph(context: Context) : AppServices {
     override val sendToCar: SendToCarRelay by lazy { SystemModule.sendToCarRelay(this) }
     override val systemControls: SystemControls by lazy { SystemModule.systemControls(this) }
     override val dataUsage: DataUsageProvider by lazy { SystemModule.dataUsageProvider(this) }
+    override val carPlay: CarPlay by lazy { CarPlayModule.carPlay(this) }
 
     // ui/
     override val navigator: Navigator by lazy { UiModule.navigator(this) }
@@ -148,6 +151,7 @@ class AppGraph(context: Context) : AppServices {
             CarModule.start(this@AppGraph)
             MediaModule.start(this@AppGraph)
             SystemModule.start(this@AppGraph)
+            CarPlayModule.start(this@AppGraph)
         }
     }
 

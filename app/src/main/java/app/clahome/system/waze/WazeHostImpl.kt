@@ -6,7 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Rect
+import android.hardware.display.DisplayManager
 import android.provider.Settings
+import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
 import android.view.View
@@ -36,7 +38,10 @@ import java.lang.ref.WeakReference
  * launch display and Waze would open full screen over Home, so the strategy is skipped (deploy/install.sh
  * checks the feature and can add it with --multidisplay).
  */
-internal class WazeHostImpl(private val graph: AppServices) : WazeHost {
+internal class WazeHostImpl(
+    private val graph: AppServices,
+    private val events: WazeEventLog = WazeEventLog(),
+) : WazeHost {
 
     private val context = graph.env.context
     private val prefs by lazy { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
@@ -113,7 +118,12 @@ internal class WazeHostImpl(private val graph: AppServices) : WazeHost {
             return false
         }
         when (_strategy.value) {
-            WazeStrategy.ACTIVITY_VIEW -> if (panel?.get()?.startInEmbedded(intent) == true) return true
+            WazeStrategy.ACTIVITY_VIEW -> {
+                val p = panel?.get()
+                // Full screen: the route goes to the Waze the driver sees, not into the hidden panel.
+                if (p != null && p.fullScreen) return start(intent, mainDisplayOptions())
+                if (p?.startInEmbedded(intent) == true) return true
+            }
             WazeStrategy.FREEFORM -> {
                 val rect = bounds ?: lastBounds
                 if (rect != null) {
@@ -131,19 +141,52 @@ internal class WazeHostImpl(private val graph: AppServices) : WazeHost {
     }
 
     /**
-     * Full screen (B11) without tearing the panel down first: releasing the ActivityView destroys its display and the
-     * Waze activity on it, asynchronously, racing this start. Android 9 moves the existing Waze task to the requested
-     * display instead ("reparentToDisplay"), keeping its state; the panel stays alive and takes Waze back when Home
-     * shows again (WazePanelView). DEVICE-VERIFY both directions on the unit.
+     * Full screen (B11) without tearing the panel down: the embedded panel resizes its display to the screen and then
+     * moves the Waze task to the main display, so the move doesn't change Waze's size ([WazeWindowMachine]); Home
+     * puts it back the same way. Other strategies, or no embedded Waze yet: a plain launch on the main display.
      */
     override fun openFullScreen() {
+        if (_strategy.value == WazeStrategy.ACTIVITY_VIEW && panel?.get()?.expand() == true) return
+        moveToMain()
+    }
+
+    /**
+     * The panel's search button: Waze full screen, where its own "Where to?" has room. Waze has no documented link that
+     * opens its search screen empty (`waze://?q=` needs a query and starts a search for it), so this is full screen.
+     */
+    override fun openSearch() {
+        log("Search: opening Waze full screen")
+        openFullScreen()
+    }
+
+    /**
+     * Waze onto the main display, full screen. Android 9 moves an existing task to the requested display
+     * ("reparentToDisplay") instead of relaunching it, so its state is kept.
+     */
+    internal fun moveToMain() {
         val intent = launchIntent() ?: return log("Waze is not installed")
         freeformShownFor = null
-        val options = ActivityOptions.makeBasic()
-        // Out of the virtual display / freeform stack, onto the main display, full screen.
-        options.launchDisplayId = Display.DEFAULT_DISPLAY
-        Hidden.setLaunchWindowingMode(options, WINDOWING_MODE_FULLSCREEN)
-        start(intent, options)
+        start(intent, mainDisplayOptions())
+    }
+
+    /** Out of the virtual display / freeform stack, onto the main display, full screen. */
+    private fun mainDisplayOptions(): ActivityOptions = ActivityOptions.makeBasic().apply {
+        launchDisplayId = Display.DEFAULT_DISPLAY
+        Hidden.setLaunchWindowingMode(this, WINDOWING_MODE_FULLSCREEN)
+    }
+
+    /** The main display's real size in pixels (1920x720 on the unit). */
+    internal fun screenSize(): Pair<Int, Int> = screenMetrics().let { it.widthPixels to it.heightPixels }
+
+    /** The main display's density: what ActivityView gives its own display. */
+    internal fun densityDpi(): Int = screenMetrics().densityDpi
+
+    private fun screenMetrics(): DisplayMetrics {
+        val dm = DisplayMetrics()
+        val display = context.getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)
+        @Suppress("DEPRECATION") // API 28 has no WindowMetrics
+        if (display != null) display.getRealMetrics(dm) else dm.setTo(context.resources.displayMetrics)
+        return dm
     }
 
     internal fun homeVisible(): Boolean = graph.homeVisible.value
@@ -160,14 +203,16 @@ internal class WazeHostImpl(private val graph: AppServices) : WazeHost {
         context.packageManager.getLaunchIntentForPackage(Packages.WAZE)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
     internal fun onStrategyWorked(s: WazeStrategy) {
-        _diagnostics.update { it.copy(active = s, lastError = null) }
-        log("$s is working")
+        val before = _diagnostics.value.active
+        // The tile "works" as the last fallback: keep the reason the better strategies failed for the dump.
+        _diagnostics.update { it.copy(active = s, lastError = if (s == WazeStrategy.TILE) it.lastError else null) }
+        if (before != s) log("$s is working")
     }
 
     internal fun onStrategyFailed(s: WazeStrategy, why: String) {
         failed += s
         _diagnostics.update { it.copy(active = null, lastError = "$s: $why") }
-        log("$s failed: $why")
+        warn("$s failed: $why")
         choose()
     }
 
@@ -246,23 +291,38 @@ internal class WazeHostImpl(private val graph: AppServices) : WazeHost {
         context.startActivity(intent, options?.toBundle())
         true
     } catch (e: ActivityNotFoundException) {
-        log("Launch failed: not found")
+        warn("Launch failed: not found")
         false
     } catch (e: SecurityException) {
-        log("Launch failed: ${e.javaClass.simpleName}")
+        warn("Launch failed: ${e.javaClass.simpleName}")
         false
     }
 
+    /**
+     * An event for logcat (Log.i: release builds strip Log.d) and the last [WazeEventLog.CAPACITY] in the diagnostics.
+     * Fixed texts only: no route, place or account data.
+     */
     internal fun log(message: String) {
         Log.i(TAG, message)
-        _diagnostics.update { it.copy(log = (it.log + message).takeLast(MAX_LOG)) }
+        record(message)
+    }
+
+    /** Like [log], for something that went wrong (Log.w). */
+    internal fun warn(message: String) {
+        Log.w(TAG, message)
+        record(message)
+    }
+
+    @Synchronized
+    private fun record(message: String) {
+        val list = events.add(message)
+        _diagnostics.update { it.copy(log = list) }
     }
 
     private companion object {
         const val TAG = "WazeHost"
         const val PREFS = "waze_host"
         const val KEY_PREFERRED = "preferred"
-        const val MAX_LOG = 20
         const val WINDOWING_MODE_FULLSCREEN = 1
         const val WINDOWING_MODE_FREEFORM = 5
 
